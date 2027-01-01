@@ -2,9 +2,10 @@
 import json
 import os
 import unittest
+from unittest import mock
 from urllib.parse import quote
 
-from supervisor import apns, app_api, artifacts, docexport, web_md
+from supervisor import apns, app_api, artifacts, docexport, docs, web_md
 from supervisor.tests import test_app_api
 
 
@@ -164,6 +165,22 @@ class WidgetTest(test_app_api.AppTest):
                 after = artifacts.summary("wisp", slug)
                 self.assertEqual((after["version"], after["mtime"]), (before["version"], before["mtime"]))
 
+    def test_a_document_saved_while_it_is_read_is_read_again(self):
+        (self.root / "docs" / "shop.md").write_text("- [ ] Milk\n")
+        real = docs.sharing_source
+        with mock.patch.object(docs, "sharing_source", side_effect=[docs.Refused("changed"), real("wisp", "shop.md")]):
+            self.assertEqual(self.get(self.endpoint + "?path=shop.md")["items"], ["Milk"])
+        with mock.patch.object(docs, "sharing_source", side_effect=docs.Refused("changed")):
+            self.error(self.api(self.endpoint + "?path=shop.md"), 409, "refused")
+
+    def test_a_markdown_page_over_the_document_limit_reports_a_problem(self):
+        page = self.root / "artifacts" / "long"
+        page.mkdir()
+        (page / "index.md").write_text("- [ ] Milk\n" + "x" * docs.MAX_BYTES)
+        got = self.get(self.endpoint + "?slug=long")
+        self.assertIn("more than", got["problem"])
+        self.assertIsNone(got["open"])
+
     def test_auth_parameters_and_missing_targets(self):
         for query in ("", "slug=", "path=", "slug=wish&path=", "slug=wish&slug=wish", "path=shop.md&x=1",
                       "slug=" + quote("../wish", safe=""), "path=" + quote("../summary.md", safe="")):
@@ -180,6 +197,14 @@ class WidgetTest(test_app_api.AppTest):
 
 
 class WidgetMarkdownTest(unittest.TestCase):
+    def test_every_task_the_page_shows_is_counted(self):
+        source = ("# Shopping\n\n    - [ ] Milk\n    - [x] Bread\n\n- [ ] Eggs\n\n  more about them\n\nSee[^1]\n\n"
+                  "[^1]: - [ ] Flour\n")
+        page = str(web_md.render(source))
+        items = web_md.widget_summary(source)["items"]
+        self.assertEqual([i["text"] for i in items], ["Milk", "Bread", "Eggs", "Flour"])
+        self.assertEqual(len(items), page.count('class="task"') + page.count('class="task done"'))
+
     def test_tasks_at_all_list_levels_skip_fenced_code(self):
         source = """---
 - [ ] Metadata
@@ -192,7 +217,7 @@ class WidgetMarkdownTest(unittest.TestCase):
 1. [ ] **Milk**
    - [x] `Bread`
      + [ ] [Butter](https://example.com)
-       3) [X] Flour
+       1) [X] Flour
    - ~~~md
      * [ ] Fenced too
      ~~~
@@ -210,9 +235,9 @@ class WidgetMarkdownTest(unittest.TestCase):
         ]})
 
     def test_first_paragraph_skips_other_blocks_and_ends_on_a_word(self):
-        source = ("---\nname: Shopping\n---\n# Shopping\n\nA setext heading\n===\n\n"
+        source = ("---\nname: Shopping\n---\n# Shopping\n\n"
                   "| A | B |\n| --- | --- |\n| Milk | Bread |\n\n"
-                  "```text\nMilk\n```\n\n    indented code\n\n"
+                  "```text\nMilk\n```\n\n- A list\n\n> A quote\n\n"
                   "**Milk** and [bread](https://example.com)\nare here. " + "more " * 70 + "\n\nLast.")
         expected = ("Milk and bread are here. " + "more " * 55).strip()
         self.assertEqual(web_md.widget_summary(source), {"text": expected})

@@ -1429,7 +1429,7 @@ def _read_widget(fd: int) -> tuple[dict | None, float | None, str]:
 
 def widget(name: str, s: str, *, markdown: bool = False) -> tuple[dict, float | None, str]:
     """The published summary, or one from a Markdown page when there is no widget.json."""
-    from . import web_md
+    from . import docs, web_md
     try:
         fd = _dir_fd(name, slug(s))
     except (OSError, UnsafePath) as e:
@@ -1437,7 +1437,7 @@ def widget(name: str, s: str, *, markdown: bool = False) -> tuple[dict, float | 
     try:
         summary, mtime, problem = _read_widget(fd)
         if summary is None and not problem and markdown:
-            raw, mtime, problem = _widget_file(fd, TEXT, MAX_PAGE)
+            raw, mtime, problem = _widget_file(fd, TEXT, docs.MAX_BYTES)     # as a document: rendered on each request
             if raw is not None:
                 summary = web_md.widget_summary(raw.decode(errors="replace"))
         return summary or {}, mtime, problem

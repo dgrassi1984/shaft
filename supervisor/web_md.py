@@ -301,11 +301,7 @@ def plain(text: str, page: bool = False, source: str = "") -> str:
                                      if label.casefold() in noted))
     if page and (dotted := points(line)):
         return "\n".join(plain(part) for part in [dotted[0], *dotted[1]])
-    return _plain_inline(line)
-
-
-def _plain_inline(text: str, references: dict[str, str] | None = None) -> str:
-    return html.unescape(re.sub(r"<[^>]*>", "", _inline(text, references=references)))
+    return html.unescape(re.sub(r"<[^>]*>", "", inline(line)))
 
 
 def first_line(text: str, quotes: bool = True) -> str:
@@ -333,87 +329,58 @@ def _first_line(text: str, quotes: bool) -> str:
     return ""
 
 
+class _WidgetText(HTMLParser):
+    """The task items and the first paragraph of a rendered page: what the widget counts is what the page shows."""
+    def __init__(self):
+        super().__init__()
+        self.tasks: list[tuple[list[str], bool]] = []
+        self.first: list[str] = []
+        self.into: list[str] | None = None      # what the text read now belongs to
+        self.inside = 0                         # list items, quotes and footnotes: no paragraph of the page's own
+        self.skip = False
+
+    def handle_starttag(self, tag, attrs):
+        cls = (dict(attrs).get("class") or "").split()
+        if tag in ("li", "blockquote", "section"):
+            self.inside += 1
+        if tag in ("li", "ul", "ol", "blockquote", "pre", "table", "section"):
+            self.into = None                    # a task's text ends where a list or a block inside it starts
+        if tag == "span" and "task" in cls:
+            self.tasks.append(([], "done" in cls))
+            self.into, self.skip = self.tasks[-1][0], True
+        elif tag == "sup" and "fnref" in cls:
+            self.skip = True
+        elif tag == "p" and not self.inside and not self.first:
+            self.into = self.first
+        elif tag == "br" and self.into is not None:
+            self.into.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in ("li", "blockquote", "section"):
+            self.inside -= 1
+        if tag in ("span", "sup"):
+            self.skip = False
+        elif tag in ("p", "li"):
+            self.into = None
+
+    def handle_data(self, data):
+        if self.into is not None and not self.skip:
+            self.into.append(data)
+
+
 def widget_summary(text: str) -> dict:
     """Task items in order, or the first paragraph as plain text."""
-    lines = _FRONT_MATTER.sub("", _source(text).removeprefix("\ufeff"), count=1).split("\n")
-    quotes = []
-    for i, line in enumerate(lines):
-        depth = 0
-        while quote := _QUOTE.match(line):
-            line = line[quote.end():]
-            depth += 1
-        quotes.append(depth)
-        indent = len(line) - len(line.lstrip(" \t"))
-        lines[i] = line[:indent].expandtabs(4) + line[indent:]
-    tasks, paragraph, first = [], [], []
-    references = {}
-    pads = []
-    close, fence_base, depth = None, 0, 0
-    table = False
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if quotes[i] != depth:
-            if close is not None and quotes[i] > depth:     # a > inside the fence is code
-                i += 1
-                continue
-            depth = quotes[i]
-            first = first or paragraph
-            paragraph, pads, close, table = [], [], None, False
-        i += 1
-        indent = len(line) - len(line.lstrip(" "))
-        if close is not None:
-            if not line.strip() or indent >= fence_base:
-                if close.match(line[fence_base:]):
-                    close = None
-                continue
-            close = None
-        if table and "|" in line:
-            continue
-        table = False
-        if paragraph and re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", line):
-            paragraph = []
-            continue
-        while pads and line.strip() and indent < pads[-1]:
-            pads.pop()
-        base = pads[-1] if pads else 0
-        body = line[base:]
-        item = _ITEM.match(line) if indent < base + 4 else None
-        task = _TASK.match(item[4]) if item else None
-        fence = _FENCE.match(item[4][task.end():] if task else item[4]) if item else _FENCE.match(body)
-        definition = _DEFINITION.match(body)
-        sized = _table_widths(lines, i - 1)
-        if sized or _is_table(lines, i - 1):
-            table = True
-            i = (sized[0] if sized else i - 1) + 2
-        elif definition:
-            references.setdefault(_reference_key(definition[1]), definition[2] if definition[2] is not None
-                                  else definition[3])
-        elif not (item or fence or base or indent >= 4 or _HEAD.match(line) or _HR.match(line)
-                  or _FN_DEF.match(line)) and line.strip():
-            paragraph.append(line.strip())
-            continue
-        if paragraph:
-            first = first or paragraph
-            paragraph = []
-        if item:
-            pads.append(item.start(4))
-            if task:
-                tasks.append((item[4][task.end():], task[1] != " "))
-        if fence:
-            close = _fence_close(fence[2])
-            fence_base = pads[-1] if pads else 0
-    def shown(markdown: str) -> str:
-        return " ".join(_plain_inline(markdown, references).split())
-
-    items = [{"text": label, "done": done} for text, done in tasks if (label := shown(text))]
+    page = _WidgetText()
+    page.feed(render(text))
+    page.close()
+    items = [{"text": label, "done": done} for parts, done in page.tasks if (label := " ".join("".join(parts).split()))]
     if items:
         return {"items": items}
-    text = shown(" ".join(first or paragraph))
-    if len(text) > 300:
-        cut = text[:300]
-        text = cut if text[300] == " " else cut.rpartition(" ")[0] or cut
-    return {"text": text}
+    line = " ".join("".join(page.first).split())
+    if len(line) > 300:
+        cut = line[:300]
+        line = cut if line[300] == " " else cut.rpartition(" ")[0] or cut
+    return {"text": line}
 
 
 def plain_lines(text: str) -> list[str]:

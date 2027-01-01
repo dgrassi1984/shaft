@@ -2198,7 +2198,8 @@ are ignored. `views` is reserved. A bad summary sent by a page gives `400 bad_re
 gives a `problem` and no summary text or items.
 
 Documents and Markdown artifacts without a widget file use their task items or the first paragraph, up to 300
-characters of plain text. Their `updated` is the Markdown file's modification time. Other artifacts without a
+characters of plain text. Their `updated` is the Markdown file's modification time. A Markdown artifact over 256 KB
+gives a `problem` instead. A document that cannot be read whole, even on a second try, gives `409 refused`. Other artifacts without a
 widget file show their title only.
 The widget only reads summaries. It runs no page scripts.
 

@@ -103,7 +103,7 @@ struct WidgetPageTests {
         #expect(await f.loader.loadPage(Self.artifact) == .gone)
         #expect(f.loader.keptPage(Self.artifact) == nil)
         f.server.setAnswer { _ in throw StubServer.NetworkDown() }
-        #expect(await f.loader.loadPage(Self.artifact) == .unavailable)
+        #expect(await f.loader.loadPage(Self.artifact) == .gone)
     }
 
     @Test func oldKeptFileDecodesAndKeepsItsSnapshotWhenAPageIsAdded() async throws {

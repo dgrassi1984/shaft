@@ -2777,7 +2777,13 @@ def _widget(req: Request, instance: str) -> Response:
         summary, mtime, problem = artifacts.widget(instance, target, markdown=found.get("source") == artifacts.TEXT)
     else:
         kind = "document"
-        info, source, digest = docs.sharing_source(instance, target)
+        for again in (True, False):
+            try:
+                info, source, digest = docs.sharing_source(instance, target)
+                break
+            except (docs.Refused, OSError) as e:        # saved while it was read: it is whole a moment later
+                if not again:
+                    raise Refusal(409, "refused", str(e)) from None
         if info is None:
             raise Refusal(404, "gone", gone)
         title, mtime = docs.shown_title(instance, target), info[2] / 1e9

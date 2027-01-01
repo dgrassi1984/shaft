@@ -257,6 +257,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_app_wording.py` | `AppWordingTest` | `offenders` |
 | `supervisor/tests/test_apple_reminders.py` | `Fake`, `PureTest`, `BrokerTest` | `item` |
 | `supervisor/tests/test_artifact_state.py` | `StateStoreTest`, `BridgeTest`, `StateRouteTest`, `WebStateRouteTest` | — |
+| `supervisor/tests/test_artifact_widget.py` | `WidgetTest`, `WidgetMarkdownTest` | — |
 | `supervisor/tests/test_artifacts.py` | `ArtifactsTest`, `SecuredTest`, `RoutesTest` | — |
 | `supervisor/tests/test_at_mac.py` | `AtMacTest`, `PresenceTest` | — |
 | `supervisor/tests/test_attachment_preview.py` | `AttachmentPreviewTest`, `PreviewCacheTest` | `png` |

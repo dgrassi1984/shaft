@@ -199,7 +199,8 @@ public struct WidgetLoader: Sendable {
                     prunePages(&kept, now: requestedAt)
                     let previous = kept.pages?[ref.id]
                     guard case .received(let received) = answer else {
-                        guard let previous, let page = previous.page else { return .unavailable }
+                        guard let previous else { return .unavailable }
+                        guard let page = previous.page else { return .gone }    // deleted, as far as is known
                         return .page(page, fetchedAt: previous.fetchedAt, unreachable: true)
                     }
                     if let previous, previous.fetchedAt > requestedAt {
