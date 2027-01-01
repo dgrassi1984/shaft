@@ -545,11 +545,12 @@ struct VoiceTurnTests {
         #expect(said(turn.run(tick(12), tick(21))) == ["Done."])
     }
 
-    /// The awaited answer came by the chat, and its stream broke before a word of it: the chat's text is said, once.
-    @Test func theAwaitedAnswerIsSaidWhenItsStreamBreaks() {
+    /// The awaited answer came by the chat, and its stream ended before a word of it: the chat's text is said, once.
+    @Test(arguments: [.streamClosed(message: "No connection", at: 3.2), .streamClosed(message: nil, at: 3.2),
+                      .stream(event(.end, r1, failure: "error: example"), at: 3.2)] as [VoiceInput])
+    func theAwaitedAnswerIsSaidWhenItsStreamBreaks(over: VoiceInput) {
         var turn = thinkingTurn()
-        _ = turn.run(.arrived(id: r1, text: "Sunny.", at: 3), .stream(event(.status, r1), at: 3.1),
-                     .streamClosed(message: "No connection", at: 3.2))
+        _ = turn.run(.arrived(id: r1, text: "Sunny.", at: 3), .stream(event(.status, r1), at: 3.1), over)
         #expect(said(turn.run(tick(4), started(1, 4.1), finished(1, 5), tick(6), tick(12))) == ["Sunny."])
     }
 

@@ -1277,6 +1277,7 @@ public struct VoiceTurn: Sendable {
         if flush && reply.running && !reply.dropStep && !talkingOver {
             finishStep()
         }
+        if failure != "stopped by you" { sayGiven() }
         resetChunker()
         if let id = reply.id {
             reply.ended = true
@@ -1286,6 +1287,12 @@ public struct VoiceTurn: Sendable {
         syncWorking(at: at)
         if let failure, failure != "stopped by you" { out.append(.showStatus(failure)) }
         settle()
+    }
+
+    /// The reply is over and its stream said nothing of it: the text the chat had brought is said instead.
+    private mutating func sayGiven() {
+        guard reply.running, !reply.spoke, let id = reply.id, let given = reply.given else { return }
+        arrive(id, given, own: true)
     }
 
     /// There will be no next character to resolve the held prefix.
@@ -1308,10 +1315,8 @@ public struct VoiceTurn: Sendable {
         out.append(.showStatus(message))
         // With a card's reply still to come, the next to begin may be that one: better one too many than that one lost.
         if replyOpen && !seenSinceSend { dropUnseen = expected.isEmpty }
-        if reply.running {
-            if let given = reply.given, !reply.spoke, let id = reply.id { arrive(id, given, own: true) }
-            reply.dropped = true
-        }
+        sayGiven()
+        if reply.running { reply.dropped = true }
         replyOpen = false
         latencyFrom = nil
         syncWorking(at: at)
