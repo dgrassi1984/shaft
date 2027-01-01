@@ -18,10 +18,14 @@ enum WidgetData {
     static func load() async -> WidgetContent {
         guard let loader = try? WidgetLoader.forExtension() else { return .unavailable }
         async let content = loader.load()
+        await registerPush(with: loader)
+        return await content
+    }
+
+    static func registerPush(with loader: WidgetLoader) async {
         if let token = await WidgetCenter.shared.currentPushInfo?.token, let topic {
             await loader.register(token: token, environment: .current(), topic: topic)
         }
-        return await content
     }
 
     /// What the widget gallery shows: the operator's own data, nothing made up; the last kept, at once, or before the

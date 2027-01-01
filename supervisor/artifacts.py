@@ -31,6 +31,11 @@ page's behalf (STATE limits) and by the instance with its own file tools; it is 
 neither the version nor the time the artifact last changed. Every device sees the same state: nothing is kept in the
 page.
 
+A page can publish an iPhone widget summary with `await SHAFT.widget(summary)`. The reserved state key
+`shaft.widget` writes or removes widget.json and leaves state.json alone. The instance can write widget.json with
+its file tools. It has optional text and task items. The `views` key is reserved. The file is outside the page's
+version and time. The widget reads it without running the page.
+
 A page can propose a message to the instance with `await SHAFT.propose(text)` (PROPOSE_JS), from a button. It never
 sends: the host shows the exact text in a sheet of its own, outside the page, and only the operator's Send delivers it
 (page_message.py). The answer is true when he sent it, false when he closed the sheet.
@@ -62,6 +67,9 @@ PAGE = "index.html"
 TEXT = "index.md"                         # a Markdown page, when there is no index.html
 DATA = "data.json"
 STATE = "state.json"                      # what the page saved with SHAFT.state (never part of the page: `_files`)
+WIDGET = "widget.json"
+WIDGET_KEY = "shaft.widget"
+MAX_WIDGET = 64 * 1024
 SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")                     # one folder name: what the URL carries
 ASSET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\.(js|css)$")    # a file beside index.html it may name
 MAX_PAGE = 4 * 1024 * 1024                # index.html or index.md
@@ -426,7 +434,9 @@ STATE_JS = (
     "remove:function(k){try{key(k);}catch(e){return Promise.reject(e);}"
     "return ask({shaft:'state',op:'remove',key:k}).then(function(){});}});"
     "var S=window.SHAFT&&typeof window.SHAFT==='object'?window.SHAFT:{};"
-    "try{Object.defineProperty(S,'state',{value:state,enumerable:true});}catch(e){}window.SHAFT=S;"
+    "try{Object.defineProperty(S,'state',{value:state,enumerable:true});}catch(e){}"
+    f"try{{Object.defineProperty(S,'widget',{{value:function(summary){{return state.set('{WIDGET_KEY}',summary);}},"
+    "enumerable:true});}catch(e){}window.SHAFT=S;"
     "})();")
 
 # SHAFT.propose: asks the app's reply handler (shaftPropose: {sent}) or the web UI's frame parent ({shaft: 'propose', id,
@@ -567,12 +577,12 @@ def _dir_fd(name: str, s: str) -> int:
 
 
 def _files(fd: int) -> dict[str, os.stat_result]:
-    """The plain files in an artifact's folder that make the page (no link, no folder, no hidden file, not the page's
-    saved state): name -> its stat."""
+    """The plain files in an artifact's folder that make the page. Skip links, folders, hidden files, saved state
+    and the widget summary. Return each file's stat by name."""
     out = {}
     with os.scandir(fd) as scan:
         for e in scan:
-            if e.name.startswith(".") or e.name == STATE or e.is_symlink():
+            if e.name.startswith(".") or e.name in (STATE, WIDGET) or e.is_symlink():
                 continue
             try:
                 st = e.stat(follow_symlinks=False)
@@ -850,6 +860,8 @@ def delete(name: str, slug: str) -> dict:
         deck_history.log_error(f"{name}: could not forget the name of {target}: {e}")
     with _word_lock:
         _cache.pop((name, slug), None)
+    from . import apns
+    apns.refresh_widgets()
     deck_history.log_error(f"{name}: {target} deleted by the operator")
     return {"slug": slug, "title": title}
 
@@ -878,7 +890,7 @@ def rename(name: str, s: str, value: str) -> dict:
     """Name an artifact as the operator wants it shown everywhere (list, sidebar pins, its page, pop outs); "" gives it
     back its own title. The instance hears of it with the next message or cycle. Returns {slug, title (shown now),
     old}."""
-    from . import deck_history
+    from . import apns, deck_history
     s = slug(s)
     title = clean_title(value)
     with deck_history.lock(name, s):
@@ -893,6 +905,8 @@ def rename(name: str, s: str, value: str) -> dict:
                 deck_history.renamed(name, s, old, now)
             except (Exception, SystemExit) as e:
                 deck_history.log_error(f"{name}: could not leave a rename notice for {DIR}/{s}/: {e}")
+    if now != old:
+        apns.refresh_widgets()
     return {"slug": s, "title": now, "old": old}
 
 
@@ -1325,10 +1339,145 @@ def _no_constant(token: str):
     raise ValueError(f"{token} is not JSON")
 
 
+def _replace_json(fd: int, s: str, leaf: str, data: bytes) -> None:
+    tmp = f".{leaf}-{secrets.token_hex(8)}.tmp"
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=fd),
+                       "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, leaf, src_dir_fd=fd, dst_dir_fd=fd)
+    except OSError as e:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=fd)
+        raise Refused(f"{DIR}/{s}/{leaf} cannot be written ({e.strerror})") from None
+
+
+def _widget_line(value, limit: int, label: str) -> str:
+    if not isinstance(value, str):
+        raise Invalid(f"{label} must be a string")
+    line = " ".join(value.split())
+    if len(line) > limit:
+        raise Invalid(f"{label} is more than {limit} characters")
+    try:
+        line.encode()
+    except UnicodeEncodeError:
+        raise Invalid(f"{label} must be valid UTF-8") from None
+    return line
+
+
+def _widget_summary(raw: str | bytes) -> dict:
+    try:
+        if len(raw.encode() if isinstance(raw, str) else raw) > MAX_WIDGET:
+            raise Invalid(f"{WIDGET} is more than {_kb(MAX_WIDGET)}")
+        value = json.loads(raw, parse_constant=_no_constant)
+    except (ValueError, RecursionError) as e:
+        raise Invalid(f"{WIDGET} is not valid JSON: {e}") from None
+    if not isinstance(value, dict):
+        raise Invalid(f"{WIDGET} must be a JSON object")
+    summary = {}
+    if "text" in value and (line := _widget_line(value["text"], 300, "text")):
+        summary["text"] = line
+    if "items" in value:
+        if not isinstance(value["items"], list) or len(value["items"]) > 500:
+            raise Invalid("items must be a list of at most 500 entries")
+        items = []
+        for item in value["items"]:
+            if not isinstance(item, dict):
+                raise Invalid("each item must be an object")
+            line = _widget_line(item.get("text"), 200, "item text")
+            done = item.get("done", False)
+            if not line or not isinstance(done, bool):
+                raise Invalid("each item needs non-empty text and a boolean done")
+            items.append({"text": line, "done": True} if done else {"text": line})
+        summary["items"] = items
+    return summary
+
+
+def _widget_file(fd: int, leaf: str, limit: int) -> tuple[bytes | None, float | None, str]:
+    try:
+        f = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        return None, None, ""
+    except OSError as e:
+        return None, None, f"{leaf} cannot be opened ({e.strerror})"
+    mtime = None
+    try:
+        with os.fdopen(f, "rb") as stream:
+            st = os.fstat(stream.fileno())
+            if not stat_mod.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                return None, None, f"{leaf} must be a plain file without links"
+            mtime = st.st_mtime
+            data = stream.read(limit + 1) if st.st_size <= limit else b""
+            if st.st_size > limit or len(data) > limit:
+                return None, mtime, f"{leaf} is more than {_kb(limit)}"
+            return data, mtime, ""
+    except OSError as e:
+        return None, mtime, f"{leaf} cannot be read ({e.strerror})"
+
+
+def _read_widget(fd: int) -> tuple[dict | None, float | None, str]:
+    raw, mtime, problem = _widget_file(fd, WIDGET, MAX_WIDGET)
+    if raw is None:
+        return None, mtime, problem
+    try:
+        return _widget_summary(raw), mtime, ""
+    except Invalid as e:
+        return None, mtime, str(e)
+
+
+def widget(name: str, s: str, *, markdown: bool = False) -> tuple[dict, float | None, str]:
+    """The published summary, or one from a Markdown page when there is no widget.json."""
+    from . import web_md
+    try:
+        fd = _dir_fd(name, slug(s))
+    except (OSError, UnsafePath) as e:
+        return {}, None, f"Cannot open the artifact folder ({e})"
+    try:
+        summary, mtime, problem = _read_widget(fd)
+        if summary is None and not problem and markdown:
+            raw, mtime, problem = _widget_file(fd, TEXT, MAX_PAGE)
+            if raw is not None:
+                summary = web_md.widget_summary(raw.decode(errors="replace"))
+        return summary or {}, mtime, problem
+    finally:
+        os.close(fd)
+
+
+def set_widget(name: str, s: str, value_json=None, *, remove: bool = False) -> tuple[str, bool]:
+    """Publish or remove the page's widget summary. Return the ordinary state and whether the file changed."""
+    if not remove and not isinstance(value_json, str):
+        raise Invalid("the value must come as JSON text")
+    summary = None if remove else _widget_summary(value_json)
+    fd = _state_dir(name, s)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        state = _state_text(_load_state(fd, s))
+        if remove:
+            try:
+                os.unlink(WIDGET, dir_fd=fd)
+            except FileNotFoundError:
+                return state, False
+            except OSError as e:
+                raise Refused(f"{DIR}/{s}/{WIDGET} cannot be removed ({e.strerror})") from None
+        else:
+            current, _, _ = _read_widget(fd)
+            if summary == current:
+                return state, False
+            data = json.dumps(summary, ensure_ascii=False, separators=(",", ":")).encode()
+            _replace_json(fd, s, WIDGET, data)
+        return state, True
+    finally:
+        os.close(fd)
+
+
 def set_state(name: str, s: str, key, value_json=None, *, remove: bool = False) -> str:
     """Keep `value_json` (the JSON text of one value) under `key` in the page's state, or drop the key (`remove`);
     the whole state after it, as `state` gives it. One writer at a time (a lock on the folder), the file replaced whole:
     two devices setting different keys both keep theirs."""
+    if key == WIDGET_KEY:
+        return set_widget(name, s, value_json, remove=remove)[0]
     if not isinstance(key, str) or not key or len(key) > STATE_KEY_MAX or any(ord(c) < 32 for c in key):
         raise Invalid(f"a key is a string of 1 to {STATE_KEY_MAX} characters, no control characters")
     value = None
@@ -1360,18 +1509,7 @@ def set_state(name: str, s: str, key, value_json=None, *, remove: bool = False) 
         data = text.encode()
         if len(data) > MAX_STATE:
             raise Invalid(f"the state would be {_kb(len(data))}: a page keeps at most {_kb(MAX_STATE)}")
-        tmp = f".state-{secrets.token_hex(8)}.tmp"
-        try:
-            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=fd),
-                           "wb") as f:
-                f.write(data)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, STATE, src_dir_fd=fd, dst_dir_fd=fd)
-        except OSError as e:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp, dir_fd=fd)
-            raise Refused(f"{DIR}/{s}/{STATE} cannot be written ({e.strerror})") from None
+        _replace_json(fd, s, STATE, data)
         return text
     finally:
         os.close(fd)

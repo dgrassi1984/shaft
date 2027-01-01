@@ -244,7 +244,7 @@ def shown_title(name: str, rel: str) -> str:
 
 def rename(name: str, path: str, value: str) -> dict:
     """Name a document as the operator wants it shown; "" gives it back its file name."""
-    from . import artifacts, deck_history, doc_history
+    from . import apns, artifacts, deck_history, doc_history
     rel = _rel(f"{DIR}/{path.strip()}")
     title = artifacts.clean_title(value)
     with doc_history.lock(name, rel):
@@ -261,6 +261,8 @@ def rename(name: str, path: str, value: str) -> dict:
                 deck_history.document_renamed(name, rel, old, now)
             except (Exception, SystemExit) as e:
                 deck_history.log_error(f"{name}: could not leave a rename notice for {DIR}/{rel}: {e}")
+    if now != old:
+        apns.refresh_widgets()
     return {"path": rel, "title": now, "old": old}
 
 

@@ -1040,6 +1040,7 @@ def _card_action(name: str, data: dict) -> dict:
                     raise Refusal(404, "not_found", str(e)) from None
                 raise Refusal(409, "refused", str(e)) from None
     if op == "artifact":
+        apns.refresh_widgets()
         log(f"{name}: card {card_id} became {card['open']}, by the operator")
     with web_chat.chat_saved:
         web_chat.chat_saved.notify_all()
@@ -2685,6 +2686,7 @@ def _artifact_word(req: Request, n: str) -> Response:
             s, created = artifacts._create_word(n, file, data)
             if created:
                 page_seen.operator_saved(n, "artifacts", s, artifacts._word_version(data))
+                apns.refresh_widgets()
             opened = artifacts.summary(n, s)
             if opened is None:
                 raise Refusal(404, "not_found", "The Word artifact is not there (any more).")
@@ -2733,7 +2735,13 @@ def artifact_state(n: str, method: str, query: dict, data: dict) -> dict:
             op = data.get("op")
             if op not in ("set", "remove"):
                 raise Refusal(400, "bad_request", 'op is "set" or "remove".')
-            text = artifacts.set_state(n, s, data.get("key"), data.get("json"), remove=op == "remove")
+            key = data.get("key")
+            if key == artifacts.WIDGET_KEY:
+                text, changed = artifacts.set_widget(n, s, data.get("json"), remove=op == "remove")
+                if changed:
+                    apns.refresh_widgets()
+            else:
+                text = artifacts.set_state(n, s, key, data.get("json"), remove=op == "remove")
     except artifacts.Missing as e:
         raise Refusal(404, "not_found", str(e)) from None
     except artifacts.Invalid as e:
@@ -2741,6 +2749,46 @@ def artifact_state(n: str, method: str, query: dict, data: dict) -> dict:
     except artifacts.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
     return {"slug": s, "json": text, "rev": artifacts.state_digest(text)}
+
+
+def _widget(req: Request, instance: str) -> Response:
+    from . import artifacts, docs, web_md
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query, keep_blank_values=True)
+    if len(query) != 1 or not query.keys() <= {"slug", "path"} or len(next(iter(query.values()))) != 1:
+        raise Refusal(400, "bad_request", "Send exactly one slug or path.")
+    field, (target,) = next(iter(query.items()))
+    if field == "slug":
+        if not artifacts.SLUG.fullmatch(target):
+            raise Refusal(400, "bad_request", "Invalid artifact slug.")
+    else:
+        try:
+            target = docs._rel(target)
+        except docs.Refused as e:
+            raise Refusal(400, "bad_request", str(e)) from None
+    gone = f"{target} is not there (any more)."
+    if instance not in web._names():
+        raise Refusal(404, "gone", gone)
+    if field == "slug":
+        kind = "artifact"
+        found = artifacts.summary(instance, target)
+        if found is None:
+            raise Refusal(404, "gone", gone)
+        title = found["title"]
+        summary, mtime, problem = artifacts.widget(instance, target, markdown=found.get("source") == artifacts.TEXT)
+    else:
+        kind = "document"
+        info, source, digest = docs.sharing_source(instance, target)
+        if info is None:
+            raise Refusal(404, "gone", gone)
+        title, mtime = docs.shown_title(instance, target), info[2] / 1e9
+        summary = web_md.widget_summary(source) if source is not None else {}
+        problem = "The document is too big to show." if digest == "too-big" else ""
+    items = summary.get("items")
+    open_items = [item["text"] for item in items or [] if not item.get("done", False)]
+    return _json(200, {"kind": kind, "title": title, "text": summary.get("text", ""), "items": open_items[:12],
+                       "open": len(open_items) if items is not None else None,
+                       "done": len(items) - len(open_items) if items is not None else None,
+                       "updated": stamp(mtime), "problem": problem})
 
 
 def artifact_message(n: str, login: str, data: dict, surface: dict) -> dict:
@@ -2817,6 +2865,7 @@ def deck_route(req: Request, n: str, action: str = "") -> Response:
             page_seen.baseline(n)
             state = deck_history.restore(n, slug, data.get("version"), data.get("slide"), live=data.get("live"))
             page_seen.operator_saved(n, "artifacts", slug, state["version"])
+            apns.refresh_widgets()
             return _json(200, deck.artifacts._named(n, state))
         if action == "google":
             if data.keys() != {"slug", "account", "title", "data"} or any(not isinstance(value, str) for value in data.values()):
@@ -2827,6 +2876,7 @@ def deck_route(req: Request, n: str, action: str = "") -> Response:
         page_seen.baseline(n)
         state = deck.edit(n, slug, {k: v for k, v in data.items() if k != "slug"})
         page_seen.operator_saved(n, "artifacts", slug, state["version"])
+        apns.refresh_widgets()
         return _json(200, state)
     except deck.Changed as e:
         return error(409, "changed", str(e), state=e.state)
@@ -5457,6 +5507,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/artifacts/{N}/places", {"POST": _artifact_places}),
     (rf"/artifacts/{N}/word", {"GET": _artifact_word, "POST": _artifact_word}),
     (rf"/artifacts/{N}/state", {"GET": _artifact_state, "POST": _artifact_state}),
+    (r"/widget/(?P<instance>[A-Za-z0-9_-]+)", {"GET": _widget}),
     (rf"/artifacts/{N}/message", {"POST": _artifact_message}),
     (rf"/artifacts/{N}/deck", {"GET": deck_route, "POST": deck_route}),
     (rf"/artifacts/{N}/deck/(?P<action>versions|version)", {"GET": deck_route}),

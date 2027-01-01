@@ -2362,6 +2362,32 @@ private final class DemoState: @unchecked Sendable {
             if parts.count == 2, parts[0] == "work-group", method == "POST", !names.contains(parts[1]) {
                 return .error(404, code: "not_found", message: "That instance no longer exists.")
             }
+            if parts.count == 2, parts[0] == "widget", method == "GET" {
+                let name = parts[1]
+                guard let ref = WidgetPageRef(instance: name, query: query) else {
+                    return .error(400, code: "bad_request", message: "Name one artifact or document.")
+                }
+                var answer: [String: Any] = ["text": "", "items": [String](), "open": NSNull(), "done": NSNull(),
+                                             "updated": NSNull(), "problem": ""]
+                switch ref.target {
+                case .artifact(let slug) where name == "tundra" && !artifactDeleted && slug == Self.artifact["slug"] as? String:
+                    answer["kind"] = "artifact"
+                    answer["title"] = artifactTitle
+                case .document(let path):
+                    guard let title = documentTitle(name, path) else {
+                        return .error(404, code: "gone", message: "This document is not there any more.")
+                    }
+                    let markdown = name == "tundra" ? DemoData.businessPlanCurrent : DemoData.document
+                    answer["kind"] = "document"
+                    answer["title"] = title
+                    answer["text"] = String((markdown.components(separatedBy: "\n\n").first { !$0.hasPrefix("#") } ?? "")
+                        .split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(300))
+                    answer["updated"] = DemoData.stamp(now)
+                default:
+                    return .error(404, code: "gone", message: "This artifact is not there any more.")
+                }
+                return .json(answer)
+            }
             guard parts.count >= 2, names.contains(parts[1]) else { return .unavailable }
             let name = parts[1]
             let action = parts.count == 3 ? parts[2] : ""

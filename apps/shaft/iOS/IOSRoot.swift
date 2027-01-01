@@ -271,6 +271,14 @@ struct ChatsLayout: View {
             show(.contacts)
             model.openContacts = false
         }
+        .onChange(of: model.openPage, initial: true) { _, pin in
+            guard let pin else { return }
+            model.openPage = nil
+            shell.screen?.dismissPresentations()
+            switching = false
+            settings = false
+            show(.page(store.pins.first { $0.id == pin.id } ?? pin))
+        }
         .onChange(of: model.openWaiting, initial: true) { _, requested in
             guard requested else { return }
             shell.screen?.dismissPresentations()

@@ -58,7 +58,9 @@ struct WidgetReloadFingerprintTests {
     @Test
     func actionRequestsInvalidateAndRoutineHousekeepingDoesNot() {
         for path in ["/app/v1/chat/example/answer", "/app/v1/reminders/example/complete",
-                     "/app/v1/approvals/example/approve", "/app/v1/unread/read", "/app/v1/chat/example/voice/heard"] {
+                     "/app/v1/approvals/example/approve", "/app/v1/unread/read", "/app/v1/chat/example/voice/heard",
+                     "/app/v1/artifacts/wisp/rename", "/app/v1/artifacts/wisp/delete", "/app/v1/artifacts/wisp/state",
+                     "/app/v1/docs/wisp/rename", "/app/v1/docs/wisp/delete", "/app/v1/docs/wisp/save"] {
             #expect(WidgetReloadState.effect(method: "POST", path: path) == .change)
         }
         for path in ["/app/v1/chat/example/away", "/app/v1/push/register", "/app/v1/receipts/example",

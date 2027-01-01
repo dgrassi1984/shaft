@@ -69,6 +69,23 @@ public struct WidgetLoader: Sendable {
         /// The widget push token the server has, and when it was told.
         var token: String?
         var registeredAt: Date?
+        var pages: [String: KeptPage]?
+    }
+
+    private struct KeptPage: Codable {
+        // Keep the time of a deletion so a late answer cannot put the page back.
+        var page: WidgetPage?
+        var fetchedAt: Date
+
+        var content: WidgetPageContent {
+            page.map { .page($0, fetchedAt: fetchedAt, unreachable: false) } ?? .gone
+        }
+    }
+
+    private enum PageAnswer {
+        case received(WidgetPage?)
+        case unpaired
+        case failed
     }
 
     let store: any CredentialStore
@@ -150,6 +167,81 @@ public struct WidgetLoader: Sendable {
         return read(credential)?.snapshot
     }
 
+    public func loadPage(_ ref: WidgetPageRef, now: Date = .now) async -> WidgetPageContent {
+        var requestedAt = now
+        do {
+            while true {
+                let credential = try Self.lock.withLock {
+                    let stored = try store.load()
+                    if stored == nil { try? FileManager.default.removeItem(at: file) }
+                    return stored
+                }
+                guard let credential else { return .notPaired }
+
+                let answer: PageAnswer
+                do {
+                    answer = .received(try await APIClient(credential: credential, session: session).widgetPage(ref))
+                } catch {
+                    let error = APIError.from(error)
+                    if error?.isUnpaired == true { answer = .unpaired }
+                    else if error?.code == "gone" { answer = .received(nil) }
+                    else { answer = .failed }
+                }
+
+                // Recheck the pairing under the file lock before showing or changing what it kept.
+                let content = try Self.lock.withLock { () -> WidgetPageContent? in
+                    guard try store.load() == credential else { return nil }
+                    if case .unpaired = answer {
+                        try? FileManager.default.removeItem(at: file)
+                        return .notPaired
+                    }
+                    var kept = read(credential) ?? Kept(pairing: Self.pairing(credential))
+                    prunePages(&kept, now: requestedAt)
+                    let previous = kept.pages?[ref.id]
+                    guard case .received(let received) = answer else {
+                        guard let previous, let page = previous.page else { return .unavailable }
+                        return .page(page, fetchedAt: previous.fetchedAt, unreachable: true)
+                    }
+                    if let previous, previous.fetchedAt > requestedAt {
+                        return previous.content
+                    }
+                    let page = KeptPage(page: received, fetchedAt: requestedAt)
+                    var pages = kept.pages ?? [:]
+                    pages[ref.id] = page
+                    kept.pages = pages
+                    write(kept)
+                    return page.content
+                }
+                if let content { return content }
+                requestedAt = .now
+            }
+        } catch {
+            return .unavailable
+        }
+    }
+
+    /// The last page, without asking the server.
+    public func keptPage(_ ref: WidgetPageRef) -> WidgetPage? {
+        try? Self.lock.withLock { () -> WidgetPage? in
+            guard let stored = try store.load() else {
+                try? FileManager.default.removeItem(at: file)
+                return nil
+            }
+            guard var kept = read(stored) else { return nil }
+            prunePages(&kept, now: .now)
+            return kept.pages?[ref.id]?.page
+        }
+    }
+
+    private func prunePages(_ kept: inout Kept, now: Date) {
+        guard let pages = kept.pages else { return }
+        let recent = pages.filter { now.timeIntervalSince($0.value.fetchedAt) < 30 * 24 * 60 * 60 }
+        if recent.count != pages.count {
+            kept.pages = recent.isEmpty ? nil : recent
+            write(kept)
+        }
+    }
+
     /// Tell the server the widgets' push token when it is new, the pairing changed or a day has passed (the server
     /// may have dropped it). A failure is tried again at the next load.
     public func register(token: Data, environment: PushEnvironment, topic: String, now: Date = .now) async {
@@ -197,16 +289,21 @@ public struct WidgetLoader: Sendable {
 
     private func update(_ credential: ServerCredential, _ change: (inout Kept) -> Void) {
         Self.lock.withLock {
+            guard (try? store.load()) == credential else { return }
             var kept = read(credential) ?? Kept(pairing: Self.pairing(credential))
             change(&kept)
-            guard let data = try? JSONEncoder().encode(kept) else { return }
-            // Readable while the phone is locked, as the pairing is: the Lock Screen draws then.
-            #if os(iOS)
-            try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            #else
-            try? data.write(to: file, options: .atomic)
-            #endif
+            write(kept)
         }
+    }
+
+    private func write(_ kept: Kept) {
+        guard let data = try? JSONEncoder().encode(kept) else { return }
+        // Readable while the phone is locked, as the pairing is: the Lock Screen draws then.
+        #if os(iOS)
+        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try? data.write(to: file, options: .atomic)
+        #endif
     }
 
     private func forget() {
@@ -309,6 +406,7 @@ public enum AppDestination: Sendable, Equatable {
     case reminder(String)
     case approval(String)
     case meeting(String)
+    case page(SidebarPin)
 }
 
 extension AppLinks {
@@ -332,6 +430,7 @@ extension AppLinks {
     public static func destination(in url: URL) -> AppDestination? {
         guard url.scheme?.lowercased() == "shaft", let host = url.host()?.lowercased() else { return nil }
         if host == "waiting" { return .waiting }
+        if host == "page" { return pageDestination(in: url) }
         let parts = Array(url.pathComponents.dropFirst())
         guard parts.count == 1, isName(parts[0]) else { return nil }
         return switch host {
