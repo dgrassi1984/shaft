@@ -58,18 +58,25 @@ def _run(path, operation):
                 if empty:
                     db.execute(_RECORDS)
                     db.execute("CREATE VIRTUAL TABLE folded USING fts5(title, body, tokenize='trigram case_sensitive 1')")
+                    # Without it a deleted text's trigrams stay in the file until a merge (secure_delete is for rows).
+                    db.execute("INSERT INTO folded(folded, rank) VALUES ('secure-delete', 1)")
                     db.execute(f"PRAGMA user_version={_VERSION}")
                 elif version != _VERSION:
                     raise _OldIndex(f"schema version {version}")
                 return operation(db)
         except (_OldIndex, sqlite3.DatabaseError) as e:
             code = getattr(e, "sqlite_errorcode", 0) & 255
+            # SQLITE_ERROR: the statements are fixed, so it is the file that lacks a table they name.
             if attempt or (isinstance(e, sqlite3.DatabaseError) and code not in
-                           (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)):
+                           (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_ERROR)):
                 raise
             _log(f"document search: rebuilding index ({e})")
-            for suffix in ("", "-journal", "-wal", "-shm"):
-                path.with_name(path.name + suffix).unlink(missing_ok=True)
+            _unlink(path)
+
+
+def _unlink(path):
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
 
 
 def _path():
@@ -81,20 +88,13 @@ def _drop(db, ident):
     db.execute("DELETE FROM records WHERE id=?", (ident,))
 
 
-def forget(name: str) -> None:
-    """Purge the instance's derived rows after its worktree has gone."""
+def forget() -> None:
+    """After an instance's folder goes: no text of it stays. The next search makes the whole index again, in seconds.
+    Raises OSError when the file cannot go."""
     path = _path()
-
-    def purge(db):
-        for (ident,) in db.execute("SELECT id FROM records WHERE instance=?", (name,)).fetchall():
-            _drop(db, ident)
-
-    try:
-        if path.exists():
-            with _index(path):
-                _run(path, purge)
-    except (OSError, sqlite3.DatabaseError) as e:
-        _log(f"{name}: could not purge document search ({e})")
+    if path.parent.exists():
+        with _index(path):
+            _unlink(path)
 
 
 def _unaccent(text: str) -> str:
@@ -128,7 +128,7 @@ def _sync(db, only=""):
             listing = docs._listing(name, unreadable=skip)
         except (Exception, SystemExit) as e:
             _log(f"{name}: could not list documents for search: {e}")
-            skipped += len(previous) if only in ("", name) else 0
+            skipped += max(1, len(previous)) if only in ("", name) else 0      # never an answer of "nothing there"
             listing = []
         for doc in listing:
             path, title, sha = doc["path"], doc["title"], doc["sha"]

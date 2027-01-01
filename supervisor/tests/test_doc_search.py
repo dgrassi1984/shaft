@@ -146,14 +146,27 @@ class DocSearchTest(unittest.TestCase):
         shutil.rmtree(self.roots / "example")
         self.assertEqual(self.search("remove")["total"], 0)
 
-    def test_forget_purges_index_before_the_next_search(self):
-        self.doc("body.md", "purge me")
+    def test_forget_leaves_no_index_and_the_next_search_makes_it_again(self):
+        gone = self.doc("body.md", "purge me")
         self.doc("other.md", "leave me", name="example-other")
         self.search("me")
-        doc_search.forget("example")
-        with sqlite3.connect(self.index) as db:
-            self.assertEqual(db.execute("SELECT instance FROM records").fetchall(), [("example-other",)])
-            self.assertEqual(db.execute("SELECT rowid FROM folded WHERE folded MATCH 'purge'").fetchall(), [])
+        shutil.rmtree(gone.parents[2])
+        doc_search.forget()
+        self.assertEqual([p.name for p in self.index.parent.iterdir()], ["index.lock"])
+        self.assertEqual([r["instance"] for r in self.search("me")["results"]], ["example-other"])
+
+    def test_a_deleted_or_rewritten_document_leaves_no_trigram_in_the_file(self):
+        """FTS5 keeps a deleted row's terms until a merge: PRAGMA secure_delete alone left readable fragments."""
+        gone, rewritten = self.doc("gone.md", "\u0416\u0429\u042a"), self.doc("kept.md", "\u0531\u0532\u0533")
+        for i in range(20):
+            self.doc(f"{i}.md", f"ordinary text {i}")
+        self.search("ordinary")
+        traces = [c.encode() for c in "\u0436\u0449\u044a\u0561\u0562\u0563"]      # as folded
+        self.assertTrue(all(c in self.index.read_bytes() for c in traces))
+        gone.unlink()
+        rewritten.write_text("new words")
+        self.assertEqual(self.search("new words")["total"], 1)
+        self.assertEqual([c for c in traces if c in self.index.read_bytes()], [])
 
     def test_paused_instance_and_skipped_documents(self):
         self.doc("good.md", "included")
@@ -207,6 +220,42 @@ class DocSearchTest(unittest.TestCase):
             db.execute("PRAGMA user_version=999")
         self.assertEqual(self.search("clover")["total"], 1)
         self.assertEqual((self.sup / "supervisor.log").read_text().count("rebuilding index"), 2)
+
+    def test_an_index_that_lacks_a_table_is_made_again(self):
+        """"no such table" is no corruption to SQLite: every later search failed."""
+        self.doc("good.md", "clover")
+        for table in ("folded", "records", "folded_data"):
+            with self.subTest(table=table):
+                self.search("clover")
+                db = sqlite3.connect(self.index)
+                if table == "folded_data":      # a shadow table goes only behind FTS5's back
+                    db.execute("PRAGMA writable_schema=ON")
+                    db.execute("DELETE FROM sqlite_master WHERE name='folded_data'")
+                else:
+                    db.execute(f"DROP TABLE {table}")
+                db.commit()
+                db.close()
+                self.assertEqual(self.search("clover")["total"], 1)
+
+    def test_an_instance_never_listed_is_counted_as_skipped(self):
+        """On the first search nothing was known of it: the answer read as "no matches, nothing skipped"."""
+        self.doc("a.md", "clover")
+        with mock.patch.object(docs, "_listing", side_effect=OSError("listing failed")):
+            answer = self.search("clover")
+        self.assertEqual((answer["total"], answer["skipped"]), (0, 1))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
+    def test_a_folder_that_cannot_be_opened_is_counted_as_skipped(self):
+        folder = self.doc("closed/a.md", "clover").parent
+        self.addCleanup(folder.chmod, 0o700)
+        for closed in (folder, folder.parent):
+            closed.chmod(0)
+            try:
+                answer = self.search("clover")
+            finally:
+                closed.chmod(0o700)
+            self.assertEqual((answer["total"], answer["skipped"]), (0, 1))
+        self.assertEqual(self.search("clover")["total"], 1)
 
     def test_concurrent_searches_share_one_index(self):
         self.doc("one.md", "clover")

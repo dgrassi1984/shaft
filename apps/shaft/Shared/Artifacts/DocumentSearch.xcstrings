@@ -60,6 +60,16 @@
           }
         }
       }
+    },
+    "Search for a shorter text: 200 characters at most.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerca un testo più breve: al massimo 200 caratteri."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

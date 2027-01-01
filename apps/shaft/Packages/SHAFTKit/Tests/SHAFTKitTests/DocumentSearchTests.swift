@@ -135,6 +135,36 @@ struct DocumentSearchTests {
         #expect(server.requests.count == 1)
     }
 
+    /// A document deleted since stayed among the results until the words changed: only the list was read again.
+    @Test func refreshReplacesTheResultsInPlaceAndARefusalKeepsThem() async throws {
+        let server = StubServer { _ in .json(200, Self.answer) }
+        let client = server.client
+        let store = DocumentSearchStore(delay: { _ in }, search: { try await client.searchDocs($0, instance: $1) })
+        await store.refresh()
+        #expect(server.requests.isEmpty)
+        await store.update("first", instance: "example")?.value
+        let shown = store.state
+        server.setAnswer { _ in .json(503, "{}") }
+        await store.refresh()
+        #expect(store.state == shown)
+        server.setAnswer { _ in .json(200, #"{"q":"first","results":[],"total":0,"skipped":0}"#) }
+        await store.refresh()
+        #expect(store.state == .results(.init(q: "first", results: [], total: 0, skipped: 0)))
+        #expect(server.requests.map { $0.query("instance") } == ["example", "example", "example"])
+    }
+
+    @Test func aTextOverTheServersLimitIsNeverSent() async throws {
+        let server = StubServer { _ in .json(200, Self.answer) }
+        let client = server.client
+        let store = DocumentSearchStore(delay: { _ in }, search: { try await client.searchDocs($0, instance: $1) })
+        #expect(store.update(String(repeating: "e\u{301}", count: 101)) == nil)      // 101 letters, 202 code points
+        #expect(store.state == .tooLong && store.retry() == nil)
+        await store.refresh()
+        #expect(server.requests.isEmpty)
+        await store.update(String(repeating: "a", count: 200))?.value
+        #expect(server.requests.count == 1)
+    }
+
     @Test func retryAsksForTheFailedQueryAgain() async throws {
         let server = StubServer { _ in .json(503, "{}") }
         let client = server.client

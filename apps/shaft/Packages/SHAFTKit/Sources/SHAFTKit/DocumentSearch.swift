@@ -95,9 +95,12 @@ public struct DocumentSearchReturn: Equatable, Sendable {
 @Observable
 public final class DocumentSearchStore {
     public enum State: Equatable {
-        case idle, searching, unsupported, failed
+        case idle, searching, unsupported, failed, tooLong
         case results(DocumentSearchResponse)
     }
+
+    /// The longest text the server takes, in Unicode code points.
+    public static let maxLength = 200
 
     public private(set) var state: State = .idle
     public private(set) var query = ""
@@ -137,7 +140,26 @@ public final class DocumentSearchStore {
             state = .idle
             return nil
         }
+        guard query.unicodeScalars.count <= Self.maxLength else {
+            pending = nil
+            previous = nil
+            state = .tooLong
+            return nil
+        }
         return request(debounce: true)
+    }
+
+    /// Ask again what is shown, which stays as it is until the new answer comes: a document deleted or changed since
+    /// leaves the results. A refusal changes nothing, as the list's own refresh keeps its rows.
+    public func refresh() async {
+        switch state {
+        case .results, .failed: break
+        case .idle, .searching, .unsupported, .tooLong: return
+        }
+        let (query, instance, shown) = (query, instance, state)
+        guard let response = try? await search(query, instance), !Task.isCancelled,
+              query == self.query, instance == self.instance, state == shown else { return }
+        state = .results(response)
     }
 
     @discardableResult

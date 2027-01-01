@@ -2089,7 +2089,7 @@ Returns `200 {"q": str, "results": [{instance, path, title, mtime, sha, matches,
 `q` is trimmed. The result uses the path inside `notes/docs/`, the shown title and the timestamp format in §10.1.
 Documents with all terms in the title come first, then those with the whole phrase, then those with all terms on
 one line or cell, then the rest. Each group is newest first. `total` counts all hits before the limit, and `skipped`
-counts unreadable documents and those over 256 KB.
+counts unreadable documents, those over 256 KB, and at least one for each folder or instance that cannot be listed.
 
 `matches` counts all lines and cells with a hit. Each of the one to three passages has
 `{before, match, after, occurrence}`. Phrase hits come first, then passages with more distinct terms, then earlier

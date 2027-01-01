@@ -148,6 +148,7 @@ struct ArtifactsScreen: View {
             guard instances.loaded || !names.isEmpty else { return }
             while !Task.isCancelled {
                 await library.refresh(instances: names)
+                await documentSearch.refresh()
                 do { try await Task.sleep(for: .seconds(30)) } catch { break }
             }
         }
@@ -164,6 +165,7 @@ struct ArtifactsScreen: View {
     private func refresh() async {
         if !inventoryRead.confirmed { await instances.refresh() }
         await library.refresh(instances: instanceNames)
+        await documentSearch.refresh()
     }
 
     private var filterBar: some View {
@@ -263,7 +265,7 @@ struct ArtifactsScreen: View {
         let showText = text != .idle && text != .unsupported
         if !showText && read.isPending(hasRows: !items.isEmpty) {
             LoadPending("Loading artifacts…")
-        } else if !showText && trimmedQuery.isEmpty && read.isEmpty(hasRows: !items.isEmpty) {
+        } else if !showText && read.isEmpty(hasRows: !items.isEmpty) {
             if libraryEmpty {
                 emptyState(title: "No artifacts yet", message: "Pages, decks and documents from your instances show here.")
             } else {
@@ -329,6 +331,10 @@ struct ArtifactsScreen: View {
                         .disabled(true)
                         .accessibilityHidden(true)
                 }
+            case .tooLong:
+                Text("Search for a shorter text: 200 characters at most.", tableName: "DocumentSearch")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
             case .failed:
                 Text("Search failed", tableName: "DocumentSearch")
                     .font(.footnote)

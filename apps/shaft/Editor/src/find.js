@@ -5,7 +5,8 @@
   const blockTags = new Set(('P DIV LI UL OL H1 H2 H3 H4 H5 H6 TABLE TR TD TH ' +
     'BLOCKQUOTE PRE SECTION ARTICLE HEADER FOOTER MAIN NAV ASIDE FIGURE FIGCAPTION DT DD').split(' '));
   const skipped = 'script, style, noscript, template, [hidden], [aria-hidden="true"], [data-find-skip], ' +
-    '.shaft-footnote-reference';      // a note's number is not one of the words around it
+    '.shaft-footnote-reference, ' +      // a note's number is not one of the words around it
+    '.shaft-editor button, .shaft-editor select';      // the editor's controls: a note's "1.", the toolbar, a table's
   let query = '';
   let ranges = [];
   let index = -1;

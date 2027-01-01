@@ -313,8 +313,13 @@ def _listing(name: str, unreadable=None) -> list[dict]:
     """Share the cached scan with search, which also counts files it cannot read."""
     try:
         base = _path(name, "x.md").parent
-    except Refused:
+    except Refused as e:
+        if unreadable is not None:
+            unreadable(DIR, e)
         return []
+    if unreadable is not None:      # rglob passes over a folder it cannot open without a word
+        for _ in os.walk(base, onerror=lambda e: None if isinstance(e, FileNotFoundError) else unreadable(DIR, e)):
+            pass
     out, found = [], set()
     names = display_names.names()
     for p in base.rglob("*.md") if base.is_dir() else []:
