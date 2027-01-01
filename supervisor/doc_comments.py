@@ -150,6 +150,19 @@ def _path(name: str) -> Path:
 @contextlib.contextmanager
 def _store(name: str, write: bool = False):
     path = _path(name)
+    if write:
+        try:
+            with docs.staying(name), _store_held(path, name, True) as store:
+                yield store
+        except docs.Refused as e:
+            raise Refused(str(e)) from None
+        return
+    with _store_held(path, name, False) as store:
+        yield store
+
+
+@contextlib.contextmanager
+def _store_held(path: Path, name: str, write: bool):
     with _locks_lock:
         lock = _locks.setdefault(str(path), threading.Lock())
     with lock, core.config_lock(path):
@@ -1034,8 +1047,8 @@ def put_back_notices(name: str, notices: list[str]) -> None:
         store["notices"] = list(notices) + store["notices"]
 
 
-def stored(name: str) -> dict[str, dict[str, dict]] | None:
-    """Every thread just as it is kept, {document: {thread id: thread}}: for the archive. Without the lock: the file is
+def stored(name: str) -> tuple[int, dict[str, dict[str, dict]]] | None:
+    """(The number the next thread gets, every thread just as it is kept, {document: {thread id: thread}}): for the archive. Without the lock: the file is
     replaced whole. None when there is no file."""
     try:
         store = json.loads(_path(name).read_text())
@@ -1046,7 +1059,7 @@ def stored(name: str) -> dict[str, dict[str, dict]] | None:
     out: dict[str, dict[str, dict]] = {}
     for tid, t in store["threads"].items():
         out.setdefault(t["doc"], {})[tid] = t
-    return out
+    return store["next"], out
 
 
 def threads(name: str, doc: str | None = None) -> list[dict]:

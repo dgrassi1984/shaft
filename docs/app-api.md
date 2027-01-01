@@ -514,13 +514,21 @@ with the current `rev` in the error object. Refused changes return `409 refused`
 ### 3.3 `POST /app/v1/instances/<n>/delete`
 
 Requires a paired bearer on loopback. A tailnet request for a known instance returns `403 local_only`.
-An unknown instance returns `404 not_found`. The JSON body must be exactly `{"confirm": "<n>"}`, with the
-instance name the operator typed. Any other body returns `400 bad_request` with
+An unknown instance returns `404 not_found`. The JSON body is `{"confirm": "<n>"}`, with the
+instance name the operator typed, and optionally `unsaved` (below). Any other body returns `400 bad_request` with
 "Type the instance's name to delete it."
+
+When the document archive (§10.15) keeps documents of the instance and others would be lost, or are not up to date there,
+nothing is stopped or deleted and the server returns `409 unsaved_documents`. Its error object also has
+`documents` (`[{path, why}]`, every one of them) and `token`. Show the list; on a second, explicit confirmation send
+the same body with `unsaved` set to that token. It agrees to that list only: if the list changed meanwhile, the answer is
+`409 unsaved_documents` again, with the new one. The message tells the operator of an app that cannot show the list to
+update it or to run `shaft delete` in a terminal.
 
 The server runs `shaft kill <n> --wait 120` to pause the instance and stop its work, then runs
 `shaft delete <n> --yes`. If either command fails, the server returns `409 refused` with the command's last
-output line or its timeout message. Deletion always keeps an archive with `RESTORE.md` inside.
+output line or its timeout message. After a refused delete the instance is paused only if it was before. Deletion always
+keeps an archive with `RESTORE.md` inside.
 
 Success returns `200` with `{"deleted": "<n>", "archive": str or null}`. `archive` is the archive's path relative to the
 project (`.supervisor/deleted/<n>-<stamp>.tar.gz`, with a suffix such as `-2` before `.tar.gz` on a name collision).

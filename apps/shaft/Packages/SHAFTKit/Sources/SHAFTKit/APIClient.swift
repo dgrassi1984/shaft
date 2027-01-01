@@ -1469,8 +1469,10 @@ public final class APIClient: Sendable {
 
     /// `shaft kill` then `shaft delete --yes` (its archive always kept): loopback only, the name typed to confirm. The
     /// kill waits up to 120 s for its runs to settle, and the archive may take minutes for a large memory.
-    public func deleteInstance(_ instance: String) async throws -> DeleteInstanceResponse {
-        try await post("/app/v1/instances/\(instance)/delete", json: ["confirm": instance], timeout: 480)
+    public func deleteInstance(_ instance: String, unsaved: String? = nil) async throws -> DeleteInstanceResponse {
+        var body = ["confirm": instance]
+        body["unsaved"] = unsaved
+        return try await post("/app/v1/instances/\(instance)/delete", json: body, timeout: 480)
     }
 
     /// `new`, `config set` and `drive set` in a row: `new` alone may take `actions.SLOW_S`.

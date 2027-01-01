@@ -368,11 +368,16 @@ in (`_intake`), from reading their files to the commit, so nothing older lands o
 drop old versions waits for it half a second at most, and otherwise drops none.
 
 A document has an id of its own. Its binding names a file of one *generation* of an instance
-(`.supervisor/generations/<name>`, made when the first document is archived and removed with the instance). A new instance
-that reuses a name therefore has none of the old one's documents. `shaft delete` copies the last text and
-comments first, then marks the generation as being
-deleted before it removes anything. Resuming the instance or deleting it again takes the mark off. A file that
-disappears leaves its document; one with the same text elsewhere is offered as the place it moved to.
+(`.supervisor/generations/<name>`, made when the first document is archived and removed after the instance's folder). A
+new instance that reuses a name therefore has none of the old one's documents. `shaft delete` takes in what it can
+(`unsaved`), refuses while anything else would be lost unless the operator agreed to that very list, then marks the
+generation as being deleted before it removes anything. From its last copy on, the operator's own writes to that
+instance's documents and comments are refused (`docs.going`). Resuming the instance or deleting it again takes the mark
+off. A file that disappears leaves its document; one that holds its last text, or did since, is offered as the place it
+moved to. Comments follow their file, unless the whole comments file was lost and began again: what it held stays.
+
+Documents deleted for good are remembered in the archive (`tombstone`) and beside it (`archive/deleted`, ids and digests
+only), so a backup put back does not bring them back, even when the archive itself was lost.
 
 The file uses the rollback journal with `synchronous=EXTRA` and `fullfsync`. A newer schema is only read. Once the archive
 has held something (`started`), a missing or empty file is an error, never a new archive. After 03:00 the scheduler starts `shaft archive backup`:

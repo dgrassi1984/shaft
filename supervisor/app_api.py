@@ -4270,24 +4270,42 @@ def _local_only(req: Request) -> None:
 
 def _delete_instance(req: Request, n: str) -> Response:
     """`shaft kill <n>`, then `shaft delete <n> --yes`: the archive is always kept (never --no-archive), RESTORE.md
-    inside. Loopback only, and the name typed to confirm ({"confirm": "<n>"}). A refusal of either verb: 409 with its
-    words (after a kill that worked, the instance stays paused)."""
+    inside. Loopback only, and the name typed to confirm ({"confirm": "<n>"}). What the document archive does not have
+    is told first (409 unsaved_documents), and only its token (`unsaved`) agrees to it. A refusal of either verb: 409
+    with its words, and the instance is paused only if it was before, or the delete had begun."""
     from . import actions
     _local_only(req)
     data = _body(req)
-    if set(data) != {"confirm"} or data["confirm"] != n:
+    if not {"confirm"} <= set(data) <= {"confirm", "unsaved"} or data["confirm"] != n:
         raise Refusal(400, "bad_request", "Type the instance's name to delete it.")
-    who = _who(req)
+    agreed = _str(data, "unsaved", "")
+    _all_saved(n, agreed)
+    who, was_paused = _who(req), core.paused_alone(n)
     log(f"{who}: operator deletes {n}")
     ok, said = actions.run_now(["kill", n, "--wait", "120"], timeout=150, who=who)
     if not ok:
         raise Refusal(409, "refused", said)
-    ok, said = actions.run_now(["delete", n, "--yes"], timeout=300, who=who)
+    ok, said = actions.run_now(["delete", n, "--yes", *(["--unsaved", agreed] if agreed else [])], timeout=300, who=who)
     if not ok:
+        if said.startswith("not deleted: "):                                  # nothing of it has gone
+            if not was_paused:
+                core.set_paused(n, False, reason="a delete that did not go through")
+            _all_saved(n, agreed)                                             # the list changed meanwhile
         raise Refusal(409, "refused", said)
     log(f"{who}: operator deleted {n}")
     archive = re.fullmatch(r"archive: (.+) \(RESTORE\.md inside\)", said)    # delete.delete's last line
     return _json(200, {"deleted": n, "archive": archive[1] if archive else None})
+
+
+def _all_saved(n: str, agreed: str) -> None:
+    from . import archive
+    try:
+        archive.settle(n, agreed)
+    except archive.Unsaved as e:
+        raise Refusal(409, "unsaved_documents", f"{e}. This app cannot show which: update it, or run `shaft delete {n}` "
+                      "in a terminal.", token=e.token, documents=[{k: d[k] for k in ("path", "why")} for d in e.documents]) from None
+    except archive.Refused as e:
+        raise Refusal(409, "refused", f"{n} was not deleted: {e}") from None
 
 
 def _setup_models(req: Request) -> Response:

@@ -519,7 +519,13 @@ enum MacDevDriver {
                 log("deleteinstance: deleted=\(answer.deleted) archive=\(answer.archive ?? "-") "
                     + "now=\((session.store?.instances.map(\.name) ?? []) + (session.store?.paused.map(\.name) ?? []))")
             } catch {
-                log("deleteinstance: failed \(APIError.from(error)?.message ?? error.localizedDescription)")
+                let api = APIError.from(error)
+                if case .server(409, let refusal)? = api, refusal.code == "unsaved_documents",
+                   let documents = refusal.documents {
+                    log("deleteinstance: unsaved documents \(documents.map(\.path))")
+                } else {
+                    log("deleteinstance: failed \(api?.message ?? error.localizedDescription)")
+                }
             }
         case "statusitem":
             // The menu bar extra is a window of its own (NSStatusBarWindow) that `shot` misses.

@@ -1039,7 +1039,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
 - **Kill** (last and apart from the other actions: in the ⋯ menu and on Summary; not on the overview's cards) pauses the instance and stops what it runs
   now, as `shaft kill`. **Delete…** is on its Summary page only, enabled once it runs nothing: you type its name to
   confirm (the server checks it again), it runs `shaft delete <name> --yes` with the archive, and the page goes back
-  to the overview (kill and delete).
+  to the overview (kill and delete). For an instance with archived documents it opens a page first, which lists the
+  documents that are not in the archive or not up to date there, with why; only its own button agrees to lose them.
 - Settings and Config saves update only the saved row, including its next save's comparison value. Use the default,
   Unset, Drive saves and removal, and Access switches update their control in place too. Other rows keep unsaved
   edits. Adding a Config key adds its editable row. A save still refuses a value changed by another writer.

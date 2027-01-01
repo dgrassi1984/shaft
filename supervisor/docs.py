@@ -10,14 +10,18 @@ versions are in doc_history.
 from __future__ import annotations
 
 import difflib
+import fcntl
 import hashlib
 import os
 import re
 import stat
 import sys
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
-from . import display_names, order
+from . import core, display_names, order
 from .core import TooBig, UnsafePath, _read_upto, config_lock, contained, instance_root, log, open_beneath, read_beneath, safe_write_bytes
 
 DIR = "notes/docs"
@@ -362,7 +366,56 @@ def changed(before: dict[str, str], after: dict[str, str]) -> list[dict]:
     return [{"path": p, "created": p not in before} for p in sorted(after) if before.get(p) != after[p]]
 
 
+_going: ContextVar[str] = ContextVar("the instance this thread is deleting", default="")
+
+
+def _going_lock(name: str) -> Path:
+    return core.SUP_DIR / "locks" / f"docs-{name}.lock"
+
+
+@contextmanager
+def going(name: str, wait: float = 10):
+    """Held while an instance is deleted: from its last copy on, what the operator writes there would only be lost."""
+    _going_lock(name).parent.mkdir(parents=True, exist_ok=True)
+    with _going_lock(name).open("a") as f:
+        until = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise Refused(f"something is being written in {name}'s documents: try again in a moment") from None
+                time.sleep(0.02)
+        mine = _going.set(name)
+        try:
+            yield
+        finally:
+            _going.reset(mine)
+
+
+@contextmanager
+def staying(name: str):
+    """Around the operator's write to an instance's documents or comments: Refused while it is being deleted."""
+    if _going.get() == name:
+        yield
+        return
+    _going_lock(name).parent.mkdir(parents=True, exist_ok=True)
+    with _going_lock(name).open("a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused(f"{name} is being deleted") from None
+        yield
+
+
 def write(name: str, path: str, text: str, expect_sha: str) -> dict:
+    """The operator's edit, as _write_held does it, unless the instance is being deleted."""
+    with staying(name):
+        return _write_held(name, path, text, expect_sha)
+
+
+def _write_held(name: str, path: str, text: str, expect_sha: str) -> dict:
     """The operator's edit: written only if the document is still what they saw ("none": it must not exist yet)."""
     rel = _rel(path)
     data = text.replace("\r\n", "\n").encode()

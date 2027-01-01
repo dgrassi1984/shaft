@@ -2063,6 +2063,18 @@ def archive_listing(found: dict) -> Html:
              size=size_label(backup["bytes"]))
 
 
+def archive_unsaved(name: str, unsaved: list[dict], token: str) -> Html:
+    from .web_actions import delete_button
+    if unsaved:
+        rows = join(h('<li><p>{path}</p><p class="dim">{why}</p></li>', path=d["path"], why=d["why"])
+                    for d in unsaved)
+        body = h("<p>These documents are not in the archive, or not up to date there. They will be lost:</p>"
+                 "<ul>{rows}</ul>", rows=rows)
+    else:
+        body = h("<p>Everything the archive should keep of {name} is in it.</p>", name=name)
+    return h('<section class="panel">{body}{form}</section>', body=body, form=delete_button(name, unsaved=token))
+
+
 def archive_document(doc: dict, history: dict) -> Html:
     from . import doc_comments
     name, path, sha = doc["instance"], doc["path"], doc["sha"]

@@ -697,9 +697,15 @@ def instance_action(ui, key: str, snap: dict) -> bool:
             def typed(text: str) -> str:
                 if text != name:
                     return f"not deleted: you typed {text!r}, not {name}"
-                from . import kill
+                from . import archive, kill
                 if left := kill.running(name):
                     return f"not deleted: {name} is busy ({'; '.join(left)}) — kill it first (K)"
+                try:
+                    unsaved = archive.unsaved(name)
+                except archive.Refused as e:
+                    return str(e)
+                if unsaved:
+                    return f"{archive.Unsaved(name, unsaved)}. Run shaft delete {name} in a terminal to list them."
                 return run_detached(["delete", name, "--yes"])
             ui.overlay = Overlay("input", actions.DELETE_QUESTION.format(name=name) + f" Type {name} to delete it: ",
                                  typed)

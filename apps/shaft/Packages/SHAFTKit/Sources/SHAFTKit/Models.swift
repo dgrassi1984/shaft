@@ -2261,6 +2261,9 @@ public struct ServerError: Codable, Sendable, Equatable {
     public var state: DeckState? = nil
     /// An operator Google account's way out of this refusal, when it has one.
     public var fix: GoogleFix? = nil
+    /// The confirmation token and document list for an `unsaved_documents` refusal.
+    public var token: String? = nil
+    public var documents: [UnsavedDocument]? = nil
 
     public init(code: String, message: String, sha: String? = nil, diff: String? = nil, version: String? = nil) {
         self.code = code
@@ -2269,6 +2272,11 @@ public struct ServerError: Codable, Sendable, Equatable {
         self.diff = diff
         self.version = version
     }
+}
+
+public struct UnsavedDocument: Codable, Sendable, Equatable {
+    public var path: String
+    public var why: String
 }
 
 // MARK: - Cycles (§16)

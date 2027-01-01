@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from unittest import mock
 from urllib.parse import urlencode
 
-from supervisor import archive, core, doc_comments, doc_history, docs, web, web_chat, web_views
+from supervisor import actions, archive, core, doc_comments, doc_history, docs, kill, web, web_actions, web_chat, web_views
 from supervisor.tests.test_web_chat import ChatRoutesCase
 
 
@@ -35,6 +35,80 @@ class DocumentArchiveTest(ChatRoutesCase):
                      headers={"sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(self.cookie)})
         self.assertEqual(r.status, status, r.body)
         return r.body.decode()
+
+    def test_delete_review_and_token(self):
+        url = "/archive/unsaved?instance=wisp"
+        rows = [{"path": "<draft>.md", "why": "could not read <draft>", "sha": "abc"},
+                {"path": "plan.md", "why": "is not in the archive", "sha": "def"}]
+        token = archive.token(rows)
+        old_token = archive.token([{**rows[0], "sha": "old"}, rows[1]])
+        with (mock.patch.object(archive, "unsaved", return_value=rows),
+              mock.patch.object(kill, "running", return_value=[]),
+              mock.patch.object(actions, "run_detached") as detached):
+            body = self.get(url)
+            self.assertIn("<h1>Delete wisp</h1>", body)
+            self.assertIn("These documents are not in the archive, or not up to date there. They will be lost:", body)
+            self.assertRegex(body, r"&lt;draft&gt;\.md.*could not read &lt;draft&gt;")
+            self.assertRegex(body, r"plan\.md.*is not in the archive")
+            self.assertNotIn("<draft>", body)
+            self.assertIn('data-post="/action/delete"', body)
+            self.assertIn('data-confirm-type="wisp"', body)
+            self.assertIn(f'name="unsaved" value="{token}"', body)
+            self.assertIn("Delete all the same</button>", body)
+            for fields in ({}, {"unsaved": old_token}):
+                refused = self.post("/action/delete", 409, name="wisp", confirm="wisp", **fields)
+                self.assertIn("2 documents of wisp are not in the archive, or not up to date there", refused)
+                self.assertIn(url, refused)
+            detached.assert_not_called()
+            self.post("/action/delete", name="wisp", confirm="wisp", unsaved=token)
+            detached.assert_called_once_with(["delete", "wisp", "--yes", "--unsaved", token], who="web")
+
+    def test_delete_review_empty_and_unknown_instance(self):
+        with (mock.patch.object(archive, "unsaved", return_value=[]) as unsaved,
+              mock.patch.object(kill, "running", return_value=[]),
+              mock.patch.object(actions, "run_detached") as detached):
+            self.get("/archive/unsaved", 404)
+            self.get("/archive/unsaved?instance=example", 404)
+            unsaved.assert_not_called()
+            body = self.get("/archive/unsaved?instance=wisp")
+            self.assertIn("Everything the archive should keep of wisp is in it.", body)
+            self.assertIn('data-confirm-type="wisp"', body)
+            self.assertIn("Delete…</button>", body)
+            self.assertNotIn('name="unsaved"', body)
+            self.post("/action/delete", name="wisp", confirm="wisp")
+            detached.assert_called_once_with(["delete", "wisp", "--yes"], who="web")
+
+    def test_delete_refuses_when_archive_cannot_be_checked(self):
+        with (mock.patch.object(archive, "unsaved", side_effect=archive.Unavailable("Archive <unavailable>.")),
+              mock.patch.object(kill, "running", return_value=[]),
+              mock.patch.object(actions, "run_detached") as detached):
+            body = self.get("/archive/unsaved?instance=wisp", 503)
+            self.assertIn("Archive &lt;unavailable&gt;.", body)
+            self.assertNotIn('data-post="/action/delete"', body)
+            body = self.post("/action/delete", 409, name="wisp", confirm="wisp")
+            self.assertIn("Archive &lt;unavailable&gt;.", body)
+            detached.assert_not_called()
+
+    def test_delete_control_links_for_documents_folders_or_archive_refusal(self):
+        inst = {"name": "wisp", "state": "idle"}
+        link = '<a href="/archive/unsaved?instance=wisp">Delete…</a>'
+        with mock.patch.object(archive, "count", return_value=0) as count, \
+                mock.patch.object(archive, "folders", return_value=[]) as folders:
+            body = str(web_actions.instance_buttons(inst, delete=True))
+            self.assertIn('data-post="/action/delete"', body)
+            self.assertNotIn(link, body)
+            for documents, kept in ((1, []), (0, ["plans"])):
+                count.return_value = documents
+                folders.return_value = kept
+                body = str(web_actions.instance_buttons(inst, delete=True))
+                self.assertIn(link, body)
+                self.assertNotIn('data-post="/action/delete"', body)
+            count.side_effect = archive.Refused("Could not check the archive.")
+            self.assertIn(link, str(web_actions.instance_buttons(inst, delete=True)))
+            busy = str(web_actions.instance_buttons({**inst, "state": "in a cycle"}, delete=True))
+            self.assertNotIn(link, busy)
+            self.assertNotIn('data-post="/action/delete"', busy)
+            self.assertIn('disabled title="wisp is in a cycle — kill it first"', busy)
 
     def test_listing_groups_recent_documents_and_shows_file_states(self):
         empty = self.get("/archive")

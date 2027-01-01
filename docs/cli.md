@@ -774,7 +774,7 @@ shaft resume [name]
 shaft check [name]
 shaft list
 shaft kill <name> [--wait S]
-shaft delete <name> [--yes] [--no-archive]
+shaft delete <name> [--yes [--unsaved TOKEN]] [--no-archive]
 ```
 
 `shaft top` opens the terminal panel. Its tabs cover overview, instances, judges, trials, benchmarks,
@@ -810,8 +810,8 @@ all their versions and comments after their file or their instance is gone. `add
 other verbs take. `folder` keeps a folder of `notes/docs/` (all of it without FOLDER): its documents enter now and new
 ones by themselves, until `--off`. `versions ID N` prints that version. `delete` works only from the trash. `moved`
 says which file a document continues in. `check` reads all of the archive back. `restore` puts a file listed by
-`backups` in the archive's place, keeps what was there in `.supervisor/archive/before/`, and then takes in again what
-the documents' histories still have.
+`backups` in the archive's place, without the documents deleted for good since, keeps what was there in
+`.supervisor/archive/before/` for four weeks, and then takes in again what the documents' histories still have.
 
 `shaft config` edits instance configuration in one write and commit. Expected values prevent concurrent edits
 from being overwritten. `shaft settings` lists supervisor settings with their source and default, or edits
@@ -855,7 +855,10 @@ refuses active instances; kill first. It asks for the name unless `--yes` is set
 mind store, branch bundle, supervisor records, purged shared-record rows, and instance folder in
 `.supervisor/deleted/<name>-<stamp>.tar.gz`, with `RESTORE.md`. The folder excludes `.git`, `.venv`, `.uv`,
 `.tmp`, and `__pycache__`; the provenance and episode indexes are removed and can be rebuilt from the archived episodes. The Telegram bot token is excluded; instance-owned secrets in the folder are included. `--no-archive` skips this archive.
-Its documents in the document archive stay there with their last text; the delete is refused if that text cannot be copied. The name can then be reused.
+Its documents in the document archive stay there with their last text. When the archive keeps some of its documents, the
+command first lists every one that is not in it or not up to date there, with why, before it asks for the name. With
+`--yes` it refuses instead and prints a token: `--unsaved TOKEN` agrees to lose just what that list names. A refused
+delete leaves the instance as it was. The name can then be reused.
 
 Operator pauses lasting `SHAFT_PAUSE_ALERT_HOURS` (default 3, 0 = off) appear in `shaft alerts`, `shaft top`
 and the web overview. Each has a stable `pause:<name>:<since>` id and the resume command; a global pause names

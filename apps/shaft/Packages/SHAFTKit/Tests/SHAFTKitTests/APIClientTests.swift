@@ -122,6 +122,26 @@ struct APIClientTests {
         #expect(error?.isRetryable == false)
     }
 
+    @Test func anUnsavedDocumentsRefusalCarriesTheTokenAndList() async throws {
+        let server = StubServer { _ in
+            .json(409, """
+                {"error":{"code":"unsaved_documents","message":"Some documents would be lost.",
+                "token":"0123456789abcdef","documents":[
+                    {"path":"plans/a.md","why":"is not in the archive"},
+                    {"path":"plans/b.md","why":"has newer edits"}
+                ]}}
+                """)
+        }
+        let error = await #expect(throws: APIError.self) { try await server.client.deleteInstance("wisp") }
+        var refusal = ServerError(code: "unsaved_documents", message: "Some documents would be lost.")
+        refusal.token = "0123456789abcdef"
+        refusal.documents = [
+            UnsavedDocument(path: "plans/a.md", why: "is not in the archive"),
+            UnsavedDocument(path: "plans/b.md", why: "has newer edits"),
+        ]
+        #expect(error == .server(status: 409, error: refusal))
+    }
+
     @Test func unpairedIsTypedAsUnpaired() async throws {
         let server = StubServer { _ in .json(401, #"{"error": {"code": "unpaired", "message": "Pair this device again."}}"#) }
         let error = await #expect(throws: APIError.self) { _ = try await server.client.chats("tundra") }

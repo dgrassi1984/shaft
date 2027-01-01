@@ -3,7 +3,7 @@ import json
 import shutil
 from unittest import mock
 
-from supervisor import actions, app_api, web
+from supervisor import actions, app_api, archive, core, web
 from supervisor.tests.test_app_api import write_or_check_fixtures
 from supervisor.tests.test_web_local import LocalTest
 
@@ -58,6 +58,26 @@ class DeleteInstanceTest(LocalTest):
         err = self.error(self.local_api(PATH, "POST", data=CONFIRM), 409, "refused")
         self.assertEqual(err["message"], "not deleted: wisp is busy")
         self.assertEqual(self.run_now.call_args_list, [KILL, DELETE])
+
+    def test_what_the_document_archive_lacks_is_told_before_anything_stops(self):
+        left = [{"path": "a.md", "why": "is not in the archive", "sha": "1"}]
+        self.run_now.side_effect = [(True, "killed wisp"), (True, "archive: x (RESTORE.md inside)")]
+        with mock.patch.object(archive, "unsaved", return_value=left):
+            err = self.error(self.local_api(PATH, "POST", data=CONFIRM), 409, "unsaved_documents")
+            self.assertEqual(err["documents"], [{"path": "a.md", "why": "is not in the archive"}])
+            self.assertIn("shaft delete wisp", err["message"])
+            self.error(self.local_api(PATH, "POST", data={**CONFIRM, "unsaved": "another"}), 409, "unsaved_documents")
+            self.run_now.assert_not_called()
+            done = self.local_api(PATH, "POST", data={**CONFIRM, "unsaved": err["token"]})
+        self.assertEqual(done.status, 200)
+        self.assertEqual(self.run_now.call_args_list[1].args[0], ["delete", "wisp", "--yes", "--unsaved", err["token"]])
+
+    def test_a_refused_delete_lifts_only_the_pause_of_its_own_kill(self):
+        for before in (False, True):
+            self.run_now.side_effect = [(True, "killed wisp"), (False, "not deleted: wisp is busy")]
+            with mock.patch.object(core, "paused_alone", return_value=before), mock.patch.object(core, "set_paused") as lift:
+                self.error(self.local_api(PATH, "POST", data=CONFIRM), 409, "refused")
+            self.assertEqual(lift.called, not before)
 
     def test_success_reports_the_archive_and_the_instance_disappears(self):
         archive = "archive: .supervisor/deleted/wisp-20261204-120000.tar.gz (RESTORE.md inside)"

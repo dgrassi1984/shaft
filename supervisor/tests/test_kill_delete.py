@@ -1,6 +1,8 @@
 """`shaft kill` and `shaft delete`."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -514,6 +516,51 @@ class DeleteTest(unittest.TestCase):
         shown = documents.read(doc)
         self.assertEqual((shown["file"], shown["text"], [t["posts"][0]["text"] for t in shown["threads"]]),
                          ("deleted", "one\n", ["Right?"]))
+
+    def test_a_refused_delete_leaves_the_instance_as_it_was(self):
+        from supervisor import archive as documents, doc_comments, docs
+        doc_comments._path("kdx").unlink(missing_ok=True)    # seed()'s stand-in
+        docs.write("kdx", "plan.md", "one\n", docs.read("kdx", "plan.md")[1])
+        documents.add("kdx", "plan.md")
+        self.addCleanup(shutil.rmtree, documents._root(), True)
+        flag = self.sup / "paused-kdx"
+        for paused in (False, True):
+            flag.unlink(missing_ok=True)
+            if paused:
+                flag.write_text("2026-12-04T12:00:00")
+            with mock.patch.object(documents, "retire", side_effect=documents.Unavailable("no")), \
+                    self.assertRaisesRegex(delete.Refused, "was not deleted: no"):
+                delete.delete("kdx", keep_archive=False, say=lambda s: None)
+            self.assertEqual(flag.exists(), paused)
+        docs.write("kdx", "other.md", "two\n", "none")
+        with self.assertRaises(delete.Refused):
+            delete.delete("kdx", keep_archive=False, say=lambda s: None)
+        self.assertEqual(documents.generation("kdx")[:4], "gen_")
+        left = documents.unsaved("kdx")
+        from supervisor import __main__ as cli
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), mock.patch.object(delete, "delete", return_value=0) as run:
+            self.assertEqual(cli.cmd_delete("kdx", True, False), 2)
+            run.assert_not_called()
+            self.assertEqual(cli.cmd_delete("kdx", True, False, documents.token(left)), 0)
+            self.assertEqual(run.call_args.kwargs["unsaved"], documents.token(left))
+        self.assertIn("other.md: is not in the archive", said.getvalue())
+        self.assertIn(f"shaft delete kdx --yes --unsaved {documents.token(left)}", said.getvalue())
+        self.assertEqual(delete.delete("kdx", keep_archive=False, unsaved=documents.token(left), say=lambda s: None), 0)
+
+    def test_a_delete_stopped_before_the_folder_went_is_still_the_archives_instance(self):
+        from supervisor import archive as documents, doc_comments, docs
+        doc_comments._path("kdx").unlink(missing_ok=True)    # seed()'s stand-in
+        docs.write("kdx", "plan.md", "one\n", docs.read("kdx", "plan.md")[1])
+        doc = documents.add("kdx", "plan.md")
+        gen = documents.generation("kdx")
+        self.addCleanup(shutil.rmtree, documents._root(), True)
+        with mock.patch.object(delete, "_remove_git", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            delete.delete("kdx", keep_archive=False, say=lambda s: None)
+        (self.sup / "paused-kdx").unlink(missing_ok=True)
+        documents.sync("kdx")
+        self.assertEqual(documents.generation("kdx"), gen)
+        self.assertEqual(documents.read(doc)["file"], "there")
 
     def test_delete_removes_urgent_alerts(self):
         """A new instance of the same name inherited the deleted instance's active urgent alerts."""

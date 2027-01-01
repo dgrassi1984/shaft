@@ -1274,6 +1274,8 @@ def _get(req: Request, csrf: str) -> Response | None:
         return _html(200, v.reminders_body(rows, selected))
     if path == "/archive":
         return _archive_page(qs, names, csrf)
+    if path == "/archive/unsaved":
+        return _archive_unsaved_page(qs, names, csrf)
     if path == "/overview":
         return _html(200, web_pages.overview_page(overview(), csrf))
     if path == "/fragment/overview":
@@ -1950,6 +1952,24 @@ def _archive_page(qs: dict, names: list[str], csrf: str) -> Response:
     except archive.Missing as e:
         status, body = 404, web_pages.h('<p class="bad">{t}</p>', t=str(e))
     return _html(status, v.frame("Archive", web_pages.h("<h1>Archive</h1>{body}", body=body),
+                                 names, csrf, current="/archive"))
+
+
+def _archive_unsaved_page(qs: dict, names: list[str], csrf: str) -> Response:
+    from . import archive, web_views as v
+    name = qs.get("instance", "")
+    if name not in names:
+        return _not_found("/archive/unsaved")
+    title = f"Delete {name}"
+    status = 200
+    try:
+        unsaved = archive.unsaved(name)
+    except archive.Refused as e:
+        status = 503 if isinstance(e, archive.Unavailable) else 409
+        body = web_pages.h('<p class="bad">{t}</p>', t=str(e))
+    else:
+        body = v.archive_unsaved(name, unsaved, archive.token(unsaved) if unsaved else "")
+    return _html(status, v.frame(title, web_pages.h("<h1>{title}</h1>{body}", title=title, body=body),
                                  names, csrf, current="/archive"))
 
 

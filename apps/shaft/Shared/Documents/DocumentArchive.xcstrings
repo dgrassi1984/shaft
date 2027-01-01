@@ -101,6 +101,16 @@
         }
       }
     },
+    "Delete All the Same": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elimina comunque"
+          }
+        }
+      }
+    },
     "Delete for Good": {
       "localizations": {
         "it": {
@@ -307,6 +317,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "L’istanza è stata eliminata."
+          }
+        }
+      }
+    },
+    "These documents are not in the archive, or not up to date there. They will be lost:": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questi documenti non sono nell'archivio, o lì non sono aggiornati. Andranno persi:"
           }
         }
       }

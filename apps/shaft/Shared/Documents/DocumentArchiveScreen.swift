@@ -156,13 +156,14 @@ struct ArchivedDocumentView: View {
     @State private var read = ReadState()
     @State private var history = false
     @State private var confirmingDelete = false
+    @State private var opening = false
     @State private var writing = false
     @State private var writeProblem: String?
     @State private var generation = 0
 
     var body: some View {
         VStack(spacing: 0) {
-            LoadWarnings(read.failure, retry: load)
+            LoadWarnings(read.failure) { await load() }
                 .padding(.horizontal, Design.Space.gutter)
             if let writeProblem {
                 Text(writeProblem)
@@ -189,6 +190,11 @@ struct ArchivedDocumentView: View {
         }
         .refreshable { await load() }
         .task { await load() }
+        .task(id: opening) {
+            guard opening else { return }
+            defer { opening = false }
+            await load(openLive: true)
+        }
         .sheet(isPresented: $history) { DocumentHistory(archiveID: id, client: client) }
         .confirmationDialog(Text("Delete for Good?", tableName: "DocumentArchive"),
                             isPresented: $confirmingDelete, titleVisibility: .visible) {
@@ -224,11 +230,11 @@ struct ArchivedDocumentView: View {
                         .background(Color.elevated, in: .rect(cornerRadius: Design.Radius.card))
                     }
                     if doc.file == "there" {
-                        Button { open(SidebarPin(instance: doc.instance, document: doc.path)) } label: {
+                        Button { opening = true } label: {
                             Text("Open Document", tableName: "DocumentArchive")
                         }
                         .buttonStyle(.bordered)
-                        .disabled(writing)
+                        .disabled(writing || opening)
                     }
                 }
                 Divider()
@@ -272,7 +278,7 @@ struct ArchivedDocumentView: View {
         }
     }
 
-    private func load() async {
+    private func load(openLive: Bool = false) async {
         generation += 1
         let request = generation
         do {
@@ -285,6 +291,10 @@ struct ArchivedDocumentView: View {
             pages = rendered
             detail = result
             read.succeed()
+            let doc = result.document
+            if openLive, !writing, doc.file == "there" {
+                open(SidebarPin(instance: doc.instance, document: doc.path))
+            }
         } catch {
             guard request == generation, !Task.isCancelled else { return }
             if APIError.from(error)?.status == 404 { detail = nil }

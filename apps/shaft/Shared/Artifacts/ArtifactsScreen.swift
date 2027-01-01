@@ -148,6 +148,9 @@ struct ArtifactsScreen: View {
             }
         }) { presentation in
             DocumentArchiveScreen(client: client, initialDocumentID: presentation.documentID, open: { pin in
+                if presentation.documentID != nil {
+                    instances.documentSearchReturn = .init(query: query, instance: activeInstance, filter: filter)
+                }
                 documentToOpen = pin
                 archivePresentation = nil
             }, unavailable: { archiveSupported = false })
