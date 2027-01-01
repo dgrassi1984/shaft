@@ -15,7 +15,7 @@ from supervisor.tests.test_background_template import BackgroundCase
 from supervisor.tests.fakellm import FakeLLM
 
 from shaft import agent, background, config, live, talk   # noqa: E402 — the fixture module puts template/ on sys.path
-from shaft.llm import Client      # noqa: E402
+from shaft.llm import Client, Truncated      # noqa: E402
 from shaft.state import State     # noqa: E402
 
 if not hasattr(background, "hand_over"):
@@ -39,10 +39,11 @@ class CycleTakesItTest(InstanceFixture, unittest.TestCase):
 
         def broker(name, **args):
             sent.append((name, args))
-            return ("delivered to the operator (note) as part of the thread «Lamp»; message_file m.md; "
+            nth = sum(n == "send_message" for n, _ in sent)      # two messages are two files, as they are
+            return (f"delivered to the operator (note) as part of the thread «Lamp»; message_file m{nth}.md; "
                     "thread_ids web-lamp api-t1") if name == "send_message" else "ok"
         self.fake_broker(broker)
-        fake, client = self.model([{"tool_calls": r} for r in replies])
+        fake, client = self.model([r if isinstance(r, dict) else {"tool_calls": r} for r in replies])
         fake.on_request = lambda body: at.get(len(fake.requests), lambda: None)()
         with mock.patch.object(agent, "time_left", return_value=left):
             live.run(self.cfg, self.state, client)
@@ -70,7 +71,7 @@ class CycleTakesItTest(InstanceFixture, unittest.TestCase):
         # What was said afterwards is answered already; the work is not, and the cycle must not take it for that.
         self.assertIn(f"is still to do: {NAME}", json.dumps(bodies[2]["messages"]))
         self.assertEqual([name for name, _ in sent if name == "send_message"], ["send_message"])
-        self.assertEqual(episode["queued_closed"], [{"file": NAME, "outcome": "answered", "how": "send_message: m.md"}])
+        self.assertEqual(episode["queued_closed"], [{"file": NAME, "outcome": "answered", "how": "send_message: m1.md"}])
         self.assertEqual(episode["intent"]["goal"], "Tidy the reading list")
         self.assertFalse((self.root / "inbox" / NAME).exists(), "done, and the next cycle would do it again")
 
@@ -150,6 +151,75 @@ class CycleTakesItTest(InstanceFixture, unittest.TestCase):
                 (self.root / "inbox" / NAME).unlink(missing_ok=True)
                 (self.root / ".tmp" / f"notes-{os.getpid()}.jsonl").unlink()
 
+    OTHER = NAME.replace("aaaaaaaa", "bbbbbbbb")
+    ANSWER = ("send_message", {"to": "operator", "conversation": "api-t1", "text": "The AA one."})
+    LOOK, LOOK_AGAIN = (("list_files", {"path": p}) for p in ("inbox", "notes"))
+
+    def ask_other(self) -> None:
+        (self.root / "inbox" / self.OTHER).write_text(TASK.replace("battery", "bulb"))
+        self.leave(kind="asked", file=self.OTHER)
+
+    def change(self, action: str) -> None:
+        """A reply corrects or withdraws NAME, for a cycle that has it in hand."""
+        with mock.patch.object(background, "leave", lambda root, kind, talk_id, **more: self.leave(kind=kind, **more) or True), \
+                mock.patch.object(background, "in_hand", return_value=[NAME, self.OTHER]):
+            background.control(self.root, "t1", {"action": action, "text": "the desk lamp", "task": NAME})
+
+    def outcome(self, episode: dict) -> tuple[list[str], list[str], list[str]]:
+        """(closed, left, still in the inbox)"""
+        return ([row["file"] for row in episode["queued_closed"]], episode["inbox_left"],
+                sorted(p.name for p in (self.root / "inbox").glob("*.md")))
+
+    def test_corrected_after_its_answer_it_is_open_again_though_the_cycle_read_it(self):
+        """Release review of #686: the earlier answer closed it at the end, and the correction was lost."""
+        for start in ("asked", "waiting"):
+            with self.subTest(start=start):
+                if start == "waiting":
+                    (self.root / "inbox" / NAME).write_text(TASK)
+                bodies, _, episode = self.cycle([[INTENT], [self.ANSWER], [self.LOOK], [self.LOOK_AGAIN], [finish()]],
+                                                {**({1: self.ask} if start == "asked" else {}), 3: lambda: self.change("tell")})
+                self.assertEqual(self.outcome(episode), ([], [NAME], [NAME]))
+                told = bodies[3]["messages"][-1]["content"]
+                self.assertIn("the desk lamp", told)
+                self.assertNotIn("do not answer them again", told)
+                text = (self.root / "inbox" / NAME).read_text()
+                self.assertIn("Correction, which comes before", text)
+                self.assertNotIn("Conversation-Written", text, "the next cycle would take it for answered")
+                (self.root / "inbox" / NAME).unlink()
+                (self.root / ".tmp" / f"notes-{os.getpid()}.jsonl").unlink()
+
+    def test_answered_again_after_the_correction_it_is_done(self):
+        again = ("send_message", {"to": "operator", "conversation": "api-t1", "text": "For the desk lamp, AAA."})
+        _, _, episode = self.cycle([[INTENT], [self.ANSWER], [self.LOOK], [again], [finish()]],
+                                   {1: self.ask, 3: lambda: self.change("tell")})
+        self.assertEqual(self.outcome(episode), ([NAME], [], []))
+
+    def test_corrected_after_its_answer_it_stays_when_the_model_then_fails(self):
+        cut = {"content": "x", "finish_reason": "length"}
+        with self.assertRaises(Truncated):
+            self.cycle([[INTENT], [self.ANSWER], [self.LOOK], cut, cut], {1: self.ask, 3: lambda: self.change("tell")})
+        self.assertTrue((self.root / "inbox" / NAME).exists(), "the correction was lost")
+
+    def test_withdrawing_one_of_two_does_not_close_the_other_with_an_earlier_message(self):
+        def both():
+            self.ask()
+            self.ask_other()
+        _, _, episode = self.cycle([[INTENT], [self.ANSWER], [self.LOOK], [self.LOOK_AGAIN], [finish()]],
+                                   {1: both, 3: lambda: self.change("stop")})
+        self.assertEqual(self.outcome(episode), ([], [self.OTHER], [self.OTHER]))
+
+    def test_more_about_the_piece_answered_does_not_close_the_next(self):
+        more = ("send_message", {"to": "operator", "conversation": "api-t1", "text": "Two per pack."})
+        _, _, episode = self.cycle([[INTENT], [self.ANSWER], [self.LOOK], [more], [finish()]], {1: self.ask, 3: self.ask_other})
+        self.assertEqual(self.outcome(episode), ([NAME], [self.OTHER], [self.OTHER]))
+
+    def test_one_that_comes_too_late_does_not_reopen_the_one_answered(self):
+        self.cfg.MAX_STEPS_LIVE = live.TAKE_STEPS + 2
+        _, _, episode = self.cycle([[INTENT], [self.ANSWER], [self.LOOK], [self.LOOK_AGAIN], [finish()]],
+                                   {1: self.ask, 4: self.ask_other})
+        self.assertEqual(self.outcome(episode), ([NAME], [], [self.OTHER]))
+        self.assertEqual(episode["inbox_handed"], [NAME])
+
     def test_corrected_as_the_cycle_ends_it_stays_for_the_next(self):
         """A correction nobody has read: what was sent answered the work as it was before."""
         answer = ("send_message", {"to": "operator", "conversation": "api-t1", "text": "The AA one."})
@@ -217,7 +287,9 @@ class ReplySideTest(BackgroundCase):
         said, name = self.answer(voice=True)
         self.assertIn("takes it at its next step", said)
         self.assertEqual(self.notes(pid)[0], {"kind": "asked", "talk_id": "api-t1", "file": name})
-        self.assertIn("\nAsked: aloud\n", (self.root / "inbox" / name).read_text())
+        text = (self.root / "inbox" / name).read_text()
+        self.assertIn("\nAsked: aloud\n", text)
+        self.assertIn("Handle this as soon as you read it and answer", text)
 
     def test_with_no_cycle_it_says_whether_one_starts_now(self):
         for beside, expected in ((True, "starts on it as soon as this reply is over"), (False, "for my next cycle")):
@@ -231,7 +303,9 @@ class ReplySideTest(BackgroundCase):
         said, name = self.answer(voice=False)
         self.assertIn("for my next cycle", said)
         self.assertNotIn("asked", [n["kind"] for n in self.notes(pid)])
-        self.assertNotIn("Asked:", (self.root / "inbox" / name).read_text())
+        text = (self.root / "inbox" / name).read_text()
+        self.assertNotIn("Asked:", text)
+        self.assertIn("Handle this in your next live cycle and answer", text)
 
     def test_one_piece_of_work_is_corrected_or_withdrawn_and_the_cycle_goes_on(self):
         for begun in (False, True):
@@ -249,6 +323,13 @@ class ReplySideTest(BackgroundCase):
                 self.assertEqual([n["kind"] for n in self.notes(pid)], ["tell", "withdrawn"] if begun else [])
                 again = background.control(self.root, "t1", {"action": "stop", "text": "Not needed", "task": NAME})
                 self.assertTrue(again.startswith("ERROR"), again)
+
+    def test_a_cycle_that_could_not_be_told_is_said_so(self):
+        (self.root / "inbox" / NAME).write_text(TASK)
+        self.cycle(goal="Tidy", inbox=[NAME])
+        with mock.patch.object(background, "leave", return_value=False):
+            said = background.control(self.root, "t1", {"action": "tell", "text": "The desk lamp", "task": NAME})
+        self.assertIn("could not be told", said)
 
     def test_only_queued_work_can_be_withdrawn(self):
         other = self.root / "inbox" / "20270101-from-operator.md"
