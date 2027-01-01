@@ -180,6 +180,7 @@ class JsonView:
         self.inp, self.out = inp or sys.stdin, out or sys.stdout
         self.reasoning = 0
         self.reopened = False        # a call of this reply opened a new model session (usage)
+        self.sessionless = False     # ... or was answered without one: the plan failed and its fallback answered
 
     def _emit(self, **event) -> None:
         self.out.write(json.dumps(event, ensure_ascii=False) + "\n")
@@ -194,7 +195,8 @@ class JsonView:
 
     def usage(self, **numbers) -> None:
         """One model call's numbers, for the client's status bar."""
-        self.reopened = self.reopened or numbers.get("session") not in (None, "kept")
+        self.reopened = self.reopened or numbers.get("session") not in (None, "kept") or bool(numbers.get("session_unheard"))
+        self.sessionless = self.sessionless or not numbers.get("session")
         self._emit(type="usage", **numbers)
 
     def next_message(self) -> str | None:
@@ -523,7 +525,8 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
     if tones:
         mode += prompts.TONE_NOTE
     if held is not None:            # counted before it is read: what is written meanwhile is told twice, never missed
-        held["seen"] = len(state.journal_entries()), _inbox_names(state)
+        # The inbox as it was first: the prompt has no file names, so those a message told are not in a later one.
+        held["seen"] = len(state.journal_entries()), held["seen"][1] if "seen" in held else _inbox_names(state)
         kept = made_of(at)
     toolbox.saw_mind(mind[1], mind[0])
     system = prompts.system_prompt(state, cfg, mode, toolbox.describe(), at)
@@ -648,12 +651,14 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
         _lost(held, "stopped" if reply is None else "tool_calls" if reply.tool_calls else "cut")
     elif held is not None and _session_open(cfg, held):
         held["thread"] = [*said_before, ("assistant", (reply.said or reply.content or "").strip())]      # _own_words
-        if view.reopened and held.get("location") and held["location"] == told.get("location"):
-            held.pop("location")     # told in an earlier message, which the new session was sent without: told again
         if view.reopened and held.pop("changed_said", None):
             held["open"] = None  # the model started again from the conversation, without the changes earlier messages
             #                      told it: the prompt is written again, and its session opened, before the next one
             _lost(held, "reopened_after_changes")
+    if held is not None and view.sessionless and cfg.LLM_MODEL.partition("/")[0] in SESSION_CHANNELS:
+        _without_session(held)
+    elif held is not None and view.reopened and not never_asked:
+        _tell_again(held, told)      # the new session was sent the conversation without what earlier messages told
     if reply is not None:
         archive_read_inbox(state, toolbox.log[log_start:], toolbox.cycles_inbox)
         said = unmarked(reply.content or "") if voice else reply.content
@@ -773,6 +778,7 @@ def _open(cfg, client: Client, toolbox: Toolbox, request: dict, held: dict) -> N
     for name in ("thread", "stopped"):
         held.pop(name, None)
     held.update(open=key, opening=([ask, {"role": "assistant", "content": reply.content}], _words(so_far)))
+    _tell_again(held)             # it read the conversation alone, without what earlier messages told
 
 
 def _dialogue(request: dict) -> list[dict]:
@@ -847,6 +853,29 @@ def _noted(note: str, content):
 
 # What a message says once (_turn_context), by its name in `held`.
 ONCE = ("journal", "inbox", "unwritten", "location")
+
+
+def _tell_again(held: dict, told: dict | None = None) -> None:
+    """What messages said once since the prompt was written is said again by the next one: the model that reads it has
+    not seen them. `told`: what those before the last message had told, when only they are missing. Not what I did
+    since my last conversation: its titles are in the journal, and asked twice to mention them, I would."""
+    seen = held.get("seen")
+    if seen and "journal" in held and (told is None or told.get("journal", seen[0]) > seen[0]
+                                       or told.get("inbox", set()) - seen[1]):
+        held["journal"], held["inbox"] = seen
+    for name in ("unwritten", "location"):
+        if told is None or told.get(name) and told[name] == held.get(name):
+            held.pop(name, None)
+
+
+def _without_session(held: dict) -> None:
+    """The plan failed and another model answered, from the conversation alone: it has none of what earlier messages
+    told, and a session the plan opens later will not have it either. The next reply writes the prompt again and tells
+    everything again. Counted as said, it was missing from every later answer."""
+    for name in ("at", "open", "opening", "thread", "stopped", "changed", "changed_said", "mind_told"):
+        held.pop(name, None)
+    _tell_again(held)
+    _lost(held, "no_session")
 
 
 def _as_before(held: dict, before: dict | None) -> None:
@@ -1019,7 +1048,9 @@ def answer_loop(cfg, state: State, client: Client, inp=None, held: dict | None =
                 held["open"] = None
                 for name in ("changed_said", "thread", "stopped", "opening"):
                     held.pop(name, None)
-                if held.get("location"):
+                where = held.get("location")
+                _tell_again(held)
+                if where:
                     held["location"] = "?"
                 _lost(held, "stopped")
             elif not warming:
@@ -1186,7 +1217,8 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
                    seconds=round(ended - started, 2), first_token_s=round(first[0] - started, 2) if first else None,
                    tokens_per_s=round(out / gen_s, 1) if gen_s > 0.5 and out else None, cost=u.get("cost"),
                    session=u.get("shaft_session"),      # a plan's model session: "kept", or why it was opened again
-                   **({"session_why": u["shaft_session_why"]} if u.get("shaft_session_why") else {}))
+                   **({"session_why": u["shaft_session_why"]} if u.get("shaft_session_why") else {}),
+                   **({"session_unheard": True} if u.get("shaft_session_unheard") else {}))
         return reply
 
     # What each call writes in notes/docs/ and notes/artifacts/: the reply's cards are what its own calls wrote, never
