@@ -105,7 +105,7 @@ class MailCardTest(MailCardCase):
         self.write(cc=["b@example.com"])
         self.assertIn("The operator has it on a card", self.said)
         self.assertEqual(self.gmail.sent(), [])
-        self.assertIn("> To: Anna <anna@example.com>", self.cards[0]["text"])
+        self.assertIn("\n```literal\nTo: Anna <anna@example.com>\n", self.cards[0]["text"])
         self.assertIs(self.cards[0]["vetted"], broker._VETTED, "its content was checked as a mail draft just before")
         item = self.item()
         self.assertTrue(item["open"])
@@ -127,7 +127,7 @@ class MailCardTest(MailCardCase):
             self.write()
         self.assertIn("it differs in text", self.said)
         self.assertEqual(self.draft()["mail"]["text"], "Changed by Gmail")
-        self.assertIn("> Changed by Gmail", self.cards[0]["text"])
+        self.assertIn("\n\nChanged by Gmail\n```", self.cards[0]["text"])
         self.assertEqual(self.gmail.writes, ["POST drafts"])
 
     def test_send_unchanged_sends_the_gmail_draft_as_it_is(self):

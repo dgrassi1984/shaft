@@ -252,7 +252,7 @@ class ShortcutsTest(test_app_api.AppTest):
         with mock.patch.object(actions, "ACTION_INSTANCES", (INSTANCE,)):
             ident, card = self.propose(input="whole input\nsecond line")
         self.assertEqual(card["text"], "Shortcut to run: **Echo**\n\nInput text:"
-                                       "\n\n```\nwhole input\nsecond line\n```\n\n**Allow for 7 days** runs exactly this without asking, at most 20 times. You can stop it in "
+                                       "\n\n```literal\nwhole input\nsecond line\n```\n\n**Allow for 7 days** runs exactly this without asking, at most 20 times. You can stop it in "
                                        "Settings, Access, Allowed without asking.\n\nRun it?")
         self.assertEqual(card["choices"], {"options": [{"label": "Run", "detail": None},
                                                        {"label": "Don't run", "detail": None},
@@ -425,7 +425,7 @@ class ShortcutsTest(test_app_api.AppTest):
         note = self.inst / INSTANCE / "note.txt"
         note.write_text("before")
         ident, card = self.propose(input_file="note.txt")
-        self.assertIn("Input file (6 bytes):\n\n```\nnote.txt\n```", card["text"])
+        self.assertIn("Input file (6 bytes):\n\n```literal\nnote.txt\n```", card["text"])
         action_ticket.approve("confirm", INSTANCE, ident, datetime.now().isoformat())
         note.write_text("after!")
         self.assertIn("file changed", self.redeem(ident)["error"])

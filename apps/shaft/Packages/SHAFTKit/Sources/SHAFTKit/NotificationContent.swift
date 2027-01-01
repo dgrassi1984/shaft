@@ -185,7 +185,7 @@ public enum NotificationContent {
             }
             if let approval, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 content.userInfo["approval"] = approval
-                content.categoryIdentifier = ApprovalNotification.category
+                content.categoryIdentifier = ApprovalNotification.showsWhole(body) ? ApprovalNotification.category : ""
             }
             content.userInfo.removeValue(forKey: "question_file")
             content.userInfo.removeValue(forKey: "question_option_count")

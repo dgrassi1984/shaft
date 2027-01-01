@@ -350,9 +350,15 @@ private fun WaitingCard(w: Waiting, busy: Boolean, model: DeskModel) {
         val kind = when (w.kind) { "approval" -> "approval"; "question" -> "question"; "reminder" -> "reminder"
             else -> "message" }
         Text(who + kind, color = Palette.brand, fontSize = 12.sp)
-        Text(w.text ?: w.title, color = Palette.text, maxLines = 6, overflow = TextOverflow.Ellipsis)
+        // What can be answered here shows whole.
+        Text(w.text ?: w.title, color = Palette.text, overflow = TextOverflow.Ellipsis,
+            maxLines = if (w.kind == "approval" || w.choices.isNotEmpty()) Int.MAX_VALUE else 6)
+        w.choices.forEach { c -> c.detail?.let { Text("${c.label}: $it", color = Palette.dim, fontSize = 13.sp) } }
         w.detail?.let { Text(it, color = Palette.dim, fontSize = 13.sp) }
         when {
+            // `text` holds everything that would change. Without it (an older server) only the title is known.
+            w.kind == "approval" && w.text == null -> Text("Review it on the Mac or iPhone.", color = Palette.dim,
+                fontSize = 12.sp)
             w.kind == "approval" -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Pill("Approve", Palette.green, { model.approval(w, "approve") }, enabled = !busy)
                 Pill("Decline", Palette.dim, { model.approval(w, "decline") }, enabled = !busy)

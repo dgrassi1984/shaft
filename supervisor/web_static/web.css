@@ -614,6 +614,9 @@ form.docedit textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monosp
 .md pre.code code, .turn.me pre.code code { background: none; padding: 0; }
 .md pre.code[data-lang]::before, .turn.me pre.code[data-lang]::before { content: attr(data-lang); display: block;
                                   font-size: .7rem; color: var(--dim); margin-bottom: .2rem; }
+/* an action's values (action_ticket.block): wrapped, so nothing that is approved is out of sight */
+.md pre.code[data-lang="literal"] { white-space: pre-wrap; overflow-wrap: anywhere; }
+.md pre.code[data-lang="literal"]::before { content: none; }
 .md th.al-r, .md td.al-r { text-align: right; }
 .md th.al-c, .md td.al-c { text-align: center; }
 .md blockquote { margin: .4rem 0; }

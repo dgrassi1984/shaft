@@ -424,12 +424,17 @@ def attachment_bytes(acct: google.Account, msg: dict, att: dict) -> bytes:
 
 
 # -- drafts: an instance never sends one; send_draft is the operator's Send (mail_card.py) ----------------------------
+def _without_hidden(text: str) -> str:
+    from . import action_ticket
+    return action_ticket.map_hidden(text, lambda _: "")
+
+
 def _addresses(msg: dict, name: str) -> list[str]:
     """One entry per address of a header, its display name decoded and re-quoted. Parsed from the raw header: a name
     decoded first ("Doe, Jane" from an encoded word) would split at its comma into two broken addresses."""
     raw = next((str(h.get("value", "")) for h in (msg.get("payload") or {}).get("headers") or []
                 if str(h.get("name", "")).lower() == name), "")
-    return [formataddr((_clean(n), a)) for n, a in getaddresses([raw]) if "@" in a]
+    return [formataddr((_without_hidden(_clean(n)), a)) for n, a in getaddresses([raw]) if "@" in a]
 
 
 def reply_defaults(msgs: list[dict], operator_addresses: set[str]) -> dict:
@@ -440,7 +445,7 @@ def reply_defaults(msgs: list[dict], operator_addresses: set[str]) -> dict:
         to, cc = _addresses(last, "to"), _addresses(last, "cc")
     else:
         to, cc = _addresses(last, "reply-to") or _addresses(last, "from"), []
-    subject = header(msgs[0], "subject")
+    subject = _without_hidden(header(msgs[0], "subject"))
     mid = header(last, "message-id")
     return {"to": to, "cc": cc,
             "subject": subject if subject.lower().startswith("re:") else "Re: " + subject,

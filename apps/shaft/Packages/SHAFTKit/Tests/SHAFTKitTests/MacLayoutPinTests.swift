@@ -106,7 +106,8 @@ struct MacLayoutPinTests {
 
     /// Bug: a fence with no language had an empty header on the Mac and "text" on iOS.
     @Test func aCodeBlockHasTheSameHeaderEverywhere() throws {
-        #expect(try source("macOS/MessageTextView.swift").contains(#"CodeColours.language(block?.language) ?? String(localized: "text")"#))
+        #expect(try source("macOS/MessageTextView.swift").contains("CodeColours.label(block?.language)"))
+        #expect(try source("Shared/Markdown/MarkdownView.swift").contains("Text(CodeColours.label(configuration.language))"))
     }
 
     /// Bug: Select text's buttons sat in the sheet's system bar, white on a `canvas` sheet.

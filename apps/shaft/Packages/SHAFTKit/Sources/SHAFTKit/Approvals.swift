@@ -129,6 +129,11 @@ public final class ApprovalsStore {
 public enum ApprovalNotification {
     public static let category = "shaft.approval"
 
+    /// The system cuts a longer body without saying where: its Approve is in the app, on the card that shows all of it.
+    static func showsWhole(_ body: String) -> Bool {
+        body.count <= 300 && body.split(whereSeparator: \.isNewline).count <= 8
+    }
+
     private static let actions: [(id: String, title: String, decision: Approval.Decision)] = [
         ("approval.approve", "Approve", .approve),
         ("approval.decline", "Decline", .decline),

@@ -22,7 +22,7 @@ import hashlib
 import urllib.parse
 from datetime import datetime, timedelta
 
-from . import core, google, mail, outbox
+from . import action_ticket, core, google, mail, outbox
 
 SEND, DISCARD = outbox.SEND, outbox.DISCARD
 CHOICES = {"options": [{"label": SEND}, {"label": DISCARD, "detail": "It stays in Gmail's Drafts."}]}
@@ -51,18 +51,44 @@ def _fields(raw: bytes, version: str) -> dict:
 
 
 def card_text(m: dict, account: str) -> str:
-    return f"Email draft from {account}:\n\n{_quoted(m, _cut(m['text']))}\n\nSend it as you?"
+    from .broker import MAX_MESSAGE_CHARS
+    heading = f"Email draft from {action_ticket.plain(action_ticket.reveal(account))}:"
+    lines = _headers(m)
+    body = action_ticket.reveal("\n".join([*lines, "", m["text"][:CARD_CHARS]]))
+    cut = len(m["text"]) > CARD_CHARS
+
+    def card(text, cut):
+        ending = ("This is not the whole email. It is sent only from the card that shows all of it."
+                  if cut else "Send it as you?")
+        return f"{heading}\n\n{action_ticket.block(text)}\n\n{ending}"
+
+    text = card(body, cut)
+    if len(text) <= MAX_MESSAGE_CHARS:
+        return text
+    # The headers and the fence also take space. Fit the longest prefix with the warning intact.
+    lo, hi = 0, len(body)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if len(card(body[:mid], True)) <= MAX_MESSAGE_CHARS:
+            lo = mid
+        else:
+            hi = mid - 1
+    return card(body[:lo], True)
 
 
 def _cut(text: str) -> str:
     return text if len(text) <= CARD_CHARS else text[:CARD_CHARS] + "\n[…]"
 
 
+def _headers(m: dict) -> list[str]:
+    return [f"To: {m['to']}", *(f"{k.capitalize()}: {m[k]}" for k in ("cc", "bcc") if m[k]),
+            f"Subject: {m['subject']}",
+            *(f"Attachment: {a['name']}" for a in m["attachments"])]
+
+
 def _quoted(m: dict, text: str) -> str:
-    lines = [f"To: {m['to']}", *(f"{k.capitalize()}: {m[k]}" for k in ("cc", "bcc") if m[k]), f"Subject: {m['subject']}",
-             *([f"Attachments: {', '.join(a['name'] for a in m['attachments'])}"] if m["attachments"] else [])]
     # Two spaces: Markdown's line break, or the headers run together.
-    return "\n".join([*("> " + line + "  " for line in lines), ">",
+    return "\n".join([*("> " + line + "  " for line in _headers(m)), ">",
                       *("> " + line if line else ">" for line in text.split("\n"))])
 
 

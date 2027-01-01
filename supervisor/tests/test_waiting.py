@@ -182,8 +182,9 @@ class WaitingTest(AppTest):
         with mock.patch.object(calendar_proposals, "_notify") as notify:
             proposal = calendar_proposals.create(
                 NAME, "calendar_create", {"account": "example", "calendar": "example"}, None,
-                {"body": {"summary": "Review", "start": {"date": "2027-01-11"}, "end": {"date": "2027-01-12"}}},
-                "Review", [], {},
+                {"body": {"summary": "Review", "start": {"date": "2027-01-11"}, "end": {"date": "2027-01-12"},
+                          "location": "Room 2"}},
+                "Review", ["guest@example.com"], {},
             )
             notify.assert_called_once()
         now = datetime.now().astimezone().replace(microsecond=0)
@@ -196,7 +197,11 @@ class WaitingTest(AppTest):
         with mock.patch.object(reminders, "_now", return_value=now + timedelta(hours=2)):
             approval, unassigned, reminder = waiting.items([NAME])
             for row in (approval, unassigned, reminder):
-                self.assertEqual((row["file"], row["choices"], row["text"]), (None, None, None))
+                self.assertEqual((row["file"], row["choices"]), (None, None))
+            self.assertEqual((unassigned["text"], reminder["text"]), (None, None))
+            # Bug (2027-01-01): the desk app approved from this row, which said neither who is told nor what changes.
+            self.assertEqual(approval["text"], "Create event\nReview\n2027-01-11 (all day)\nCalendar: example/example\n"
+                                               "Who would be told: guest@example.com\nLocation: Room 2")
             self.assertEqual((approval["kind"], approval["id"], approval["title"], approval["until"]),
                              ("approval", proposal["id"], "Create event: Review", app_api.stamp(proposal["expires_at"])))
             self.assertEqual((unassigned["id"], unassigned["instance"]), (global_due["id"], None))

@@ -27,6 +27,15 @@ struct WatchTurnTests {
         #expect(bold)
     }
 
+    /// Bug (2027-01-01): a link inside a code block was drawn as its label, its address out of sight.
+    @Test func whatAFenceHoldsIsDrawnAsWritten() {
+        let value = "[the bank](https://example.net/other) ![x](https://example.net/p.png) **b**\n# not a heading\n```"
+        let reply = WatchReplyPayload(instance: "tundra", mid: nil, text: "**Open:**\n````literal\n\(value)\n````\nDone?",
+                                      spoken: [], language: "en-US", voice: nil)
+        #expect(String(reply.screenText.characters) == "Open:\n\(value)\nDone?")
+        #expect(!reply.screenText.runs.contains { $0.link != nil })
+    }
+
     // MARK: The messages
 
     @Test func everyRequestSurvivesTheTripAsAPropertyList() throws {

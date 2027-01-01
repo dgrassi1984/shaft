@@ -93,6 +93,7 @@ struct DraftCard: View {
     }
 }
 
+/// As tall as its text: Send is under it, so nothing of what it sends is scrolled out of sight inside the field.
 struct DraftTextField: View {
     @Binding var text: String
     let focused: FocusState<Bool>.Binding
@@ -100,10 +101,10 @@ struct DraftTextField: View {
 
     var body: some View {
         #if os(macOS)
-        // Return ends editing in a Mac TextField. Size a scrolling TextEditor with the same text.
+        // Return ends editing in a Mac TextField. Size a TextEditor with the same text.
         Text(verbatim: text + "\n")
             .font(.body)
-            .lineLimit(3...16)
+            .lineLimit(3...)
             .fixedSize(horizontal: false, vertical: true)
             .padding(Design.Space.s4)
             .hidden()
@@ -121,7 +122,7 @@ struct DraftTextField: View {
             .textFieldStyle(.plain)
             .font(.body)
             .foregroundStyle(Color.textPrimary)
-            .lineLimit(3...16)
+            .lineLimit(3...)
             .focused(focused)
             .accessibilityLabel(label)
         #endif

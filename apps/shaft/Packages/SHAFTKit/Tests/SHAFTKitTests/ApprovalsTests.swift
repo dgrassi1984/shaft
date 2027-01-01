@@ -168,6 +168,17 @@ struct ApprovalsTests {
         #expect(NotificationContent.approval(from: titleOnly.userInfo) == Self.id)
     }
 
+    /// Bug (2027-01-01): a notification the system cuts still offered Approve, for a change not all on screen.
+    @Test(arguments: [String(repeating: "a", count: 301), Array(repeating: "line", count: 9).joined(separator: "\n")])
+    func anApprovalTooLongForItsNotificationIsApprovedInTheApp(body: String) {
+        var filled = NotificationContent.Filled(title: "Approval", body: body, badge: 1, instance: "my_agent")
+        filled.approval = Self.id
+        let content = UNMutableNotificationContent()
+        filled.apply(to: content)
+        #expect(content.categoryIdentifier.isEmpty)
+        #expect(NotificationContent.approval(from: content.userInfo) == Self.id)     // a tap opens its card
+    }
+
     @Test func notificationCategoriesKeepRemindersAndRequireAuthenticationForApprovals() throws {
         let question = UNNotificationCategory(identifier: "shaft.question.example", actions: [],
                                               intentIdentifiers: [], options: [])

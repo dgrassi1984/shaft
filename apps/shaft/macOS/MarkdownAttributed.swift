@@ -132,6 +132,8 @@ enum MarkdownAttributed {
         enum Kind: Equatable { case prose, code, table }
         let kind: Kind
         let range: NSRange
+        /// A block of an action's values (`AgentMarkdown.literalBlock`): it wraps, so nothing of it is out of sight.
+        var wraps = false
     }
 
     struct Rendered {
@@ -362,7 +364,9 @@ enum MarkdownAttributed {
     }
 
     private static func split(length: Int, code: [CodeBlock], tables: [Table]) -> [Segment] {
-        let blocks = (code.map { Segment(kind: .code, range: $0.range) } + tables.map { Segment(kind: .table, range: $0.range) })
+        let blocks = (code.map { Segment(kind: .code, range: $0.range,
+                                         wraps: $0.language == AgentMarkdown.literalBlock) }
+                      + tables.map { Segment(kind: .table, range: $0.range) })
             .filter { $0.range.length > 0 }
             .sorted { $0.range.location < $1.range.location }
         var segments: [Segment] = []
@@ -872,6 +876,8 @@ extension MarkdownAttributed {
             /// The text's own size: the block scrolls when this is wider than `frame`.
             var content: CGSize
             var columns: [CGFloat]? = nil
+            /// Where a wrapping block's lines end, inside its padding.
+            var wraps: CGFloat? = nil
         }
         var placed: [Placed] = []
         var size: CGSize = .zero
@@ -934,9 +940,10 @@ extension MarkdownAttributed {
                     placed = .init(frame: CGRect(x: 0, y: y, width: width, height: size.height), content: size)
                     widest = max(widest, size.width)
                 case .code:
-                    let size = blockSize(index, segment)
+                    let limit = segment.wraps ? max(width - blockPadding * 2, 1) : nil
+                    let size = limit.map { proseSize(index, segment, width: $0) } ?? blockSize(index, segment)
                     let height = codeHeader + 1 + blockPadding * 2 + size.height
-                    placed = .init(frame: CGRect(x: 0, y: y, width: width, height: height), content: size)
+                    placed = .init(frame: CGRect(x: 0, y: y, width: width, height: height), content: size, wraps: limit)
                     widest = width
                 case .table:
                     let table = rendered.tables.first { $0.range == segment.range }

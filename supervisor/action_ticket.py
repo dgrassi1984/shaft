@@ -15,27 +15,81 @@ _GAP = re.compile(r"\S[^\S\n]{20,}\S")      # any kind of space: a no-break one 
 # Letters, marks and symbols that draw nothing: Hangul fillers, the blank Braille cell, joiners, variation selectors (but
 # the one emoji carry, U+FE0F).
 _BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0e\uffa0\U000e0100-\U000e01ef]")
+_FLAGS = re.compile("\U0001f3f4(?:" + "|".join(
+    "".join(chr(0xE0000 + ord(c)) for c in flag) for flag in ("gbeng", "gbsct", "gbwls")) + ")\U000e007f")
+
+
+def _hidden_positions(text: str):
+    flags = {i for m in _FLAGS.finditer(text) for i in range(m.start() + 1, m.end())}
+    for i, c in enumerate(text):
+        if c in "\n\t" or (unicodedata.category(c) not in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp")
+                           and not _BLANK.match(c)):
+            continue
+        # After a virama a joiner picks the letter's shape, at the end of a word too.
+        if c == "\ufe0e" and i and unicodedata.category(text[i - 1]) == "So":
+            continue    # asks for a symbol's plain drawing, as in ↩︎
+        if c in "\u200c\u200d" and i and unicodedata.combining(text[i - 1]) == 9:
+            continue
+        if c in "\u200c\u200d" and 0 < i < len(text) - 1:
+            left, right = text[i - 1], text[i + 1]
+            if c == "\u200d" and (unicodedata.category(right) == "So" or right == "\u2194") and (
+                    unicodedata.category(left) == "So" or "\U0001f3fb" <= left <= "\U0001f3ff" or left == "\ufe0f"):
+                continue
+            if all("\u0600" <= side <= "\u0dff" and unicodedata.category(side)[0] in "LM" for side in (left, right)):
+                continue
+        if i not in flags:
+            yield i
+
+
+def hidden(text: str) -> str | None:
+    """The first character the card cannot show, accounting for joiners and flag tags."""
+    i = next(_hidden_positions(text), None)
+    return text[i] if i is not None else None
+
+
+def map_hidden(text: str, replace) -> str:
+    """Replace invisible characters using their original context."""
+    parts, start = [], 0
+    for i in _hidden_positions(text):
+        parts.extend((text[start:i], replace(text[i])))
+        start = i + 1
+    return "".join([*parts, text[start:]])
+
+
+def reveal(text: str) -> str:
+    """Spell out invisible characters in text that someone else wrote."""
+    return map_hidden(text, lambda c: f"[U+{ord(c):04X}]")
+
+
+def lines(text: str) -> str:
+    """`text` with its line ends as the card, and what is sent, have them."""
+    return text.replace("\r\n", "\n")
+
+
+def check_hidden(text: str, what: str, *, refused=ValueError) -> str:
+    if c := hidden(text):
+        raise refused(f"{what} has a character that does not show (U+{ord(c):04X})")
+    return text
 
 
 def visible(text: str, what: str, *, refused=outbox.Refused) -> str:
-    """`text` if a card shows all of it as it is: no control or invisible character, nothing pushed out of sight."""
-    for c in text:
-        if c not in "\n\t" and unicodedata.category(c) in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp") or _BLANK.match(c):
-            raise refused(f"{what} has a character that does not show (U+{ord(c):04X})")
+    """`text` if a card shows all of it as it is: nothing invisible or pushed out of sight."""
+    check_hidden(text, what, refused=refused)
     if _GAP.search(text):
         raise refused(f"{what} has a long gap inside a line, which would push the rest out of sight on the card")
     return text
 
 
 def block(text: str) -> str:
+    """`text` as a fenced block: every client shows it as written. The apps and the web wrap a `literal` one."""
     fence = "`" * max(3, 1 + max((len(run) for run in re.findall("`+", text)), default=0))
     longest = max(len(line) for line in text.split("\n"))
-    return f"{fence}\n{text}\n{fence}" + (f"\nIts longest line has {longest} characters: scroll it to the end."
+    return f"{fence}literal\n{text}\n{fence}" + (f"\nIts longest line has {longest} characters: check that you see it to the end."
                                          if longest > 100 else "")
 
 
 def plain(text: str) -> str:
-    return re.sub(r"([\\`*_\[\]<>])", r"\\\1", text)
+    return re.sub(r"([\\`*_\[\]<>&!~|#:])", r"\\\1", text)
 
 
 def repeatable(accept: str, decline: str) -> tuple[dict, dict, str]:

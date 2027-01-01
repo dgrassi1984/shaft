@@ -189,6 +189,17 @@ def typed_of(name: str, message: dict, app: str) -> dict | None:
                  and d.get("card") in (None, "", message["file"])), None) if m else None
 
 
+def draft_of(name: str, message: dict) -> dict | None:
+    """Find any draft card, including a push sent before its file is saved on the draft."""
+    if found := of_card(name, message["file"]):
+        return found
+    m = re.fullmatch(r"draft (d-[0-9a-f]{12})", str(message.get("topic") or ""))
+    if not m:
+        return None
+    return next((d for d in _load(name) if d["id"] == m[1] and d.get("card") in (None, "", message["file"])
+                 and (d["app"] != "browser" or d["text"] == message.get("text", "").strip())), None)
+
+
 def ticket_of(name: str, message: dict) -> dict | None:
     """The one-use approval associated with a question."""
     return typed_of(name, message, "ssh") or typed_of(name, message, "confirm")
@@ -239,9 +250,14 @@ def edited_note(name: str, draft: dict) -> str:
 
 
 def card_text(draft: dict) -> str:
-    """What the operator's card says: where it goes and the whole text, quoted."""
-    quoted = "\n".join("> " + line if line else ">" for line in draft["text"].splitlines())
-    return f"Google Chat draft to {draft['label']}:\n\n{quoted}\n\nSend it as you?"
+    from . import action_ticket
+    return f"{_heading('Google Chat', draft)}\n\n{action_ticket.block(draft['text'])}\n\nSend it as you?"
+
+
+def _heading(app: str, draft: dict) -> str:
+    from . import action_ticket
+    label = action_ticket.reveal(draft["label"]).replace("\n", "[U+000A]").replace("\t", "[U+0009]")
+    return f"{app} draft to {action_ticket.plain(label)}:"
 
 
 def sendable(draft: dict, talk: str | None, turn: str) -> str:
@@ -327,7 +343,7 @@ def whatsapp_link(number: str | None, text: str) -> str:
 
 
 def whatsapp_note(draft: dict, number: str | None) -> str:
-    quoted = "\n".join("> " + line if line else ">" for line in draft["text"].splitlines())
+    from . import action_ticket
     where = "" if number else " (WhatsApp asks which chat: pick it there)"
-    return (f"WhatsApp draft to {draft['label']}:\n\n{quoted}\n\n"
+    return (f"{_heading('WhatsApp', draft)}\n\n{action_ticket.block(draft['text'])}\n\n"
             f"[Open in WhatsApp]({whatsapp_link(number, draft['text'])}){where}. It is not sent: you press send there.")

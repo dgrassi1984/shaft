@@ -1666,7 +1666,7 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         # keeps nothing, and the card stays to try again.
         # Quote only the first line of cards that carry their own detail.
         asked = {**question, "text": question["text"].split("\n", 1)[0]} \
-            if draft and draft["app"] in ("gdoc", "ssh", "confirm", "file") else question
+            if draft and draft["app"] in ("browser", "gchat", "gdoc", "ssh", "confirm", "file") else question
         text = questions.reply_text(asked, answer) + (
             _mail_answered(n, draft, answer, data.get("mail")) if draft and draft["app"] == "gmail"
             else _doc_answered(n, draft, answer) if draft and draft["app"] == "gdoc"
