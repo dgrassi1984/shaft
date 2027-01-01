@@ -2077,9 +2077,10 @@ instance hears of it as of any edit, and it makes a version. A thread left with 
 refused` when one was already decided the other way, or its text has changed. `409 stale` when the instance kept writing
 the document meanwhile: read it again.
 
-### 10.14 `GET /app/v1/search/docs?q=<text>[&limit=<n>]`
+### 10.14 `GET /app/v1/search/docs?q=<text>[&instance=<n>][&limit=<1..100>]`
 
-Searches the shown text of every instance's documents, including paused and sleeping instances. It runs locally on
+Searches the shown text of every instance's documents, including paused and sleeping instances, or of
+`instance` alone. It runs locally on
 the server with the paired-device bearer. Each whitespace-separated term must occur in the title or body, and at
 least one must occur in the body. Terms match substrings without regard to case or accents. A phrase fits on one
 shown line or table cell. Runs of spaces count as one.
@@ -2097,7 +2098,7 @@ ones. The passage keeps the shown case and accents and up to 80 characters of co
 whitespace as the editor's Find does.
 
 `400 bad_request` covers a trimmed query outside 2 to 200 characters or a limit outside 1 to 100 (default 50).
-Older servers return `404 not_found`.
+An unknown `instance` is `404 no_instance`. Older servers return `404 not_found`.
 
 ### 10.7 `GET /app/v1/artifacts/<n>`
 

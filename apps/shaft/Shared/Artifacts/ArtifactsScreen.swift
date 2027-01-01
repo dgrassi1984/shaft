@@ -49,12 +49,9 @@ struct ArtifactsScreen: View {
     }
 
     private var instanceNames: [String] { instances.instances.map(\.name) }
-    private var showsInstanceMenu: Bool {
-        instanceNames.count > 1 || (!instanceNames.isEmpty && !instances.paused.isEmpty)
-    }
 
     private var activeInstance: String? {
-        guard showsInstanceMenu, let selectedInstance, instanceNames.contains(selectedInstance) else { return nil }
+        guard instanceNames.count > 1, let selectedInstance, instanceNames.contains(selectedInstance) else { return nil }
         return selectedInstance
     }
 
@@ -65,7 +62,7 @@ struct ArtifactsScreen: View {
     private var textState: DocumentSearchStore.State {
         guard textQuery.count >= 2 else { return .idle }
         if documentSearch.state == .unsupported { return .unsupported }
-        return documentSearch.query == textQuery ? documentSearch.state : .searching
+        return documentSearch.query == textQuery && documentSearch.instance == activeInstance ? documentSearch.state : .searching
     }
 
     private var inventoryRead: ReadState {
@@ -90,7 +87,7 @@ struct ArtifactsScreen: View {
         let read = ReadState.all([inventory, library.state(instances: scopedNames, filter: filter)])
         let failures = warningMessages(inventory: inventory)
         VStack(spacing: 0) {
-            if !allItems.isEmpty || filter != .all || showsInstanceMenu || pageChrome == .bar {
+            if !allItems.isEmpty || filter != .all || activeInstance != nil || pageChrome == .bar {
                 filterBar
                 Divider()
             }
@@ -124,14 +121,14 @@ struct ArtifactsScreen: View {
         .onChange(of: ObjectIdentifier(client)) {
             library = ArtifactsLibraryStore(client: client)
             documentSearch = DocumentSearchStore(client: client)
-            documentSearch.update(textQuery)
+            documentSearch.update(textQuery, instance: activeInstance)
         }
-        .onAppear { documentSearch.update(textQuery) }
-        .onChange(of: textQuery) { documentSearch.update(textQuery) }
+        .onAppear { documentSearch.update(textQuery, instance: activeInstance) }
+        .onChange(of: [textQuery, activeInstance]) { documentSearch.update(textQuery, instance: activeInstance) }
         .onDisappear { documentSearch.update("") }
         .onChange(of: instanceNames) { _, names in
             library.retainInstances(names)
-            if let selectedInstance, !showsInstanceMenu || !names.contains(selectedInstance) {
+            if let selectedInstance, names.count <= 1 || !names.contains(selectedInstance) {
                 self.selectedInstance = nil
             }
         }
@@ -168,11 +165,11 @@ struct ArtifactsScreen: View {
                 HStack(spacing: Design.Space.s8) {
                     kindPicker
                     Spacer(minLength: 0)
-                    if showsInstanceMenu { instanceMenu }
+                    if instanceNames.count > 1 { instanceMenu }
                 }
                 VStack(alignment: .leading, spacing: Design.Space.s8) {
                     kindPicker
-                    if showsInstanceMenu { instanceMenu }
+                    if instanceNames.count > 1 { instanceMenu }
                 }
             }
             #if os(macOS)
@@ -319,6 +316,12 @@ struct ArtifactsScreen: View {
                 Text("Searching…", tableName: "DocumentSearch")
                     .font(.footnote)
                     .foregroundStyle(Color.textSecondary)
+                if let previous = documentSearch.previous {
+                    ForEach(previous.results) { searchHit($0) }
+                        .opacity(0.5)
+                        .disabled(true)
+                        .accessibilityHidden(true)
+                }
             case .failed:
                 Text("Search failed", tableName: "DocumentSearch")
                     .font(.footnote)
@@ -330,20 +333,20 @@ struct ArtifactsScreen: View {
                 }
                 .buttonStyle(.bordered)
             case .results(let response):
-                let hits = response.results.filter { activeInstance == nil || $0.instance == activeInstance }
-                if !hits.isEmpty || response.total > response.results.count || response.skipped > 0 {
+                let hits = response.results
+                if !hits.isEmpty || response.skipped > 0 {
                     Text("In the text", tableName: "DocumentSearch")
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
                 }
-                if hits.isEmpty && titlesEmpty && (activeInstance == nil || response.total <= response.results.count) {
+                if hits.isEmpty && titlesEmpty {
                     emptyState(title: "No matches", message: "Try a different filter or search.")
                 }
                 ForEach(hits) { hit in
                     searchHit(hit)
                 }
-                if response.total > response.results.count {
-                    searchNote(Text("The search found more documents across all instances than are shown.", tableName: "DocumentSearch"))
+                if response.total > hits.count {
+                    searchNote(Text("More documents match than are shown. Add a word to narrow the search.", tableName: "DocumentSearch"))
                 }
                 if response.skipped > 0 {
                     searchNote(Text("Some documents were too large to search or could not be read.", tableName: "DocumentSearch"))

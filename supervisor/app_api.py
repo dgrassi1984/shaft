@@ -2383,7 +2383,10 @@ def _search_docs(req: Request) -> Response:
     value = query.get("limit", ["50"])[0].lstrip("0")
     if not re.fullmatch(r"[0-9]{1,3}", value) or not 1 <= int(value) <= 100:
         raise Refusal(400, "bad_request", "limit must be an integer from 1 to 100.")
-    answer = doc_search.search(q, int(value))
+    instance = query.get("instance", [""])[0]
+    if instance and instance not in core.instance_names():
+        raise Refusal(404, "no_instance", f"There is no instance {instance}.")
+    answer = doc_search.search(q, int(value), instance)
     for row in answer["results"]:
         row["mtime"] = stamp(row["mtime"])
     return _json(200, answer)

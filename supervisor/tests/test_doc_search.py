@@ -216,6 +216,18 @@ class DocSearchTest(unittest.TestCase):
         answer = self.search("clover")
         self.assertEqual((len(answer["results"]), answer["total"]), (50, 51))
 
+    def test_one_instance_alone_is_searched_before_the_limit(self):
+        """Filtering the answer in the app would silently lose an instance whose documents fall past the limit."""
+        for i in range(3):
+            self.doc(f"{i}.md", "clover", mtime=2000 + i)
+        self.doc("old.md", "clover", name="example-two", mtime=1000)
+        self.doc("big.md", "x" * (docs.MAX_BYTES + 1))
+        answer = self.search("clover", limit=1, instance="example-two")
+        self.assertEqual(([r["path"] for r in answer["results"]], answer["total"], answer["skipped"]), (["old.md"], 1, 0))
+        self.assertEqual(self.search("clover", instance="example")["skipped"], 1)
+        missing = self.request({"q": "clover", "instance": "nobody"})
+        self.assertEqual((missing.status, json.loads(missing.body)["error"]["code"]), (404, "no_instance"))
+
     def test_bad_requests_and_bearer(self):
         for params in ({}, {"q": " x "}, {"q": "x" * 201},
                        *({"q": "ok", "limit": value} for value in ("", "0", "101", "-1", "1.5", "no", " 2"))):

@@ -49,7 +49,7 @@ struct DocumentSearchTests {
             await withCheckedContinuation { pause in
                 _ = delays.continuation.yield((duration, pause))
             }
-        }, search: { try await client.searchDocs($0) })
+        }, search: { try await client.searchDocs($0, instance: $1) })
         var asked = delays.stream.makeAsyncIterator()
         #expect(store.update(" a ") == nil)
         let first = try #require(store.update(" A+ "))
@@ -71,7 +71,7 @@ struct DocumentSearchTests {
 
     @Test func lateAnswersCannotReplaceNewerResultsOrAnEmptyQuery() async throws {
         let held = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
-        let store = DocumentSearchStore(delay: { _ in }, search: { query in
+        let store = DocumentSearchStore(delay: { _ in }, search: { query, _ in
             if query != "newer" {
                 await withCheckedContinuation { pause in
                     _ = held.continuation.yield(pause)
@@ -98,10 +98,33 @@ struct DocumentSearchTests {
         #expect(third.isCancelled && store.state == .idle)
     }
 
+    @Test func anotherInstanceIsAskedAgainAndOlderResultsAreOnlyHeldWhileTheSameScopeIsSearched() async throws {
+        let server = StubServer { _ in .json(200, Self.answer) }
+        let client = server.client
+        let store = DocumentSearchStore(delay: { _ in }, search: { try await client.searchDocs($0, instance: $1) })
+        await store.update("first")?.value
+        let next = try #require(store.update("second"))
+        #expect(store.state == .searching && store.previous?.total == 88)
+        await next.value
+        #expect(store.previous == nil)
+        let narrowed = try #require(store.update("second", instance: "example"))
+        #expect(store.state == .searching && store.previous == nil)
+        await narrowed.value
+        #expect(server.requests.map { $0.query("instance") } == [nil, nil, "example"])
+    }
+
+    @Test func anInstanceDeletedMeanwhileDoesNotTurnTheSearchOff() async throws {
+        let server = StubServer { _ in .json(404, #"{"error":{"code":"no_instance","message":"There is no instance example."}}"#) }
+        let client = server.client
+        let store = DocumentSearchStore(client: client)
+        await store.update("first", instance: "example")?.value
+        #expect(store.state == .failed && !client.documentSearchUnavailable)
+    }
+
     @Test func missingRouteStaysUnsupportedForTheClient() async throws {
         let server = StubServer { _ in .json(404, #"{"error":{"code":"not_found","message":"Missing"}}"#) }
         let client = server.client
-        let store = DocumentSearchStore(delay: { _ in }, search: { try await client.searchDocs($0) })
+        let store = DocumentSearchStore(delay: { _ in }, search: { try await client.searchDocs($0, instance: $1) })
         let request = try #require(store.update("first"))
         await request.value
         #expect(store.state == .unsupported)
@@ -115,7 +138,7 @@ struct DocumentSearchTests {
     @Test func retryAsksForTheFailedQueryAgain() async throws {
         let server = StubServer { _ in .json(503, "{}") }
         let client = server.client
-        let store = DocumentSearchStore(delay: { _ in }, search: { try await client.searchDocs($0) })
+        let store = DocumentSearchStore(delay: { _ in }, search: { try await client.searchDocs($0, instance: $1) })
         let request = try #require(store.update("A+B perché"))
         await request.value
         #expect(store.state == .failed)

@@ -108,7 +108,8 @@ def _fold(text: str) -> str:
     return _SPACE.sub(" ", _unaccent(text))
 
 
-def _sync(db):
+def _sync(db, only=""):
+    """Bring the index up to the files; the answer's `skipped` counts those of `only` alone when it is named."""
     old = {}
     for ident, name, path, sha, title in db.execute(
             "SELECT id, instance, path, sha, title FROM records WHERE kind='document'"):
@@ -120,20 +121,20 @@ def _sync(db):
 
         def skip(path, error):
             nonlocal skipped
-            skipped += 1
+            skipped += only in ("", name)
             _log(f"{name}: document search skipped {path}: {error}")
 
         try:
             listing = docs._listing(name, unreadable=skip)
         except (Exception, SystemExit) as e:
             _log(f"{name}: could not list documents for search: {e}")
-            skipped += len(previous)
+            skipped += len(previous) if only in ("", name) else 0
             listing = []
         for doc in listing:
             path, title, sha = doc["path"], doc["title"], doc["sha"]
             ident, old_sha, old_title = previous.pop(path, (None, None, None))
             if sha == "too-big" or doc["bytes"] > docs.MAX_BYTES:
-                skipped += 1                     # not logged: every search meets it again
+                skipped += only in ("", name)      # not logged: every search meets it again
                 if ident is not None:
                     _drop(db, ident)
                 continue
@@ -249,16 +250,16 @@ def _matches(lines, terms, phrase):
             yield (not whole, -len(hits), i, start, size)
 
 
-def _search(db, q, limit):
-    mtimes, skipped = _sync(db)
+def _search(db, q, limit, instance):
+    mtimes, skipped = _sync(db, instance)
     words = [word for term in q.split() if (word := _fold(term))]
     phrase = _SPACE.sub(" ", " ".join(words))
     terms = tuple(dict.fromkeys(words))
     # Bind an FTS expression made only of quoted literals. A shorter term has no trigram.
     match = " AND ".join('"' + term.replace('"', '""') + '"' for term in terms if len(term) >= 3 and "\0" not in term)
     sql = ("SELECT r.id, r.instance, r.path, r.title, r.sha, f.title, f.body FROM folded f "
-           "JOIN records r ON r.id=f.rowid WHERE r.kind='document'")
-    rows = db.execute(sql + " AND folded MATCH ?", (match,)) if match else db.execute(sql)
+           "JOIN records r ON r.id=f.rowid WHERE r.kind='document' AND (? = '' OR r.instance=?)")
+    rows = db.execute(sql + (" AND folded MATCH ?" if match else ""), (instance, instance, *([match] if match else [])))
     ranked = []
     for ident, name, path, title, sha, folded_title, folded_body in rows:
         if any(term not in folded_title and term not in folded_body for term in terms):
@@ -280,7 +281,8 @@ def _search(db, q, limit):
     return {"q": q, "results": results, "total": len(ranked), "skipped": skipped}
 
 
-def search(q: str, limit: int) -> dict:
+def search(q: str, limit: int, instance: str = "") -> dict:
+    """The documents that hold every word of `q`, in one instance or ("") in all: as GET /app/v1/search/docs answers."""
     path = _path()
     with _index(path):
-        return _run(path, lambda db: _search(db, q, limit))
+        return _run(path, lambda db: _search(db, q, limit, instance))

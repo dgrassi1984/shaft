@@ -988,16 +988,17 @@ public final class APIClient: Sendable {
 
     // MARK: Documents and comments (§10)
 
-    public func searchDocs(_ query: String) async throws -> DocumentSearchResponse {
+    public func searchDocs(_ query: String, instance: String? = nil) async throws -> DocumentSearchResponse {
         let path = Self.documentSearchPath
         guard !documentSearchUnavailable else { throw APIError.http(status: 404, body: "") }
-        var request = makeRequest("GET", path, query: [URLQueryItem(name: "q", value: query)])
+        var request = makeRequest("GET", path, query: [URLQueryItem(name: "q", value: query)]
+                                  + (instance.map { [URLQueryItem(name: "instance", value: $0)] } ?? []))
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         do {
             let (data, _) = try await send(request, path: path)
             return try Self.decode(data, path: path)
-        } catch let error as APIError where error.status == 404 {
+        } catch let error as APIError where error.status == 404 && error.code != "no_instance" {
             missingDocumentSearch.withLock { $0 = true }
             throw error
         }

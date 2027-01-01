@@ -88,17 +88,21 @@ public final class DocumentSearchStore {
 
     public private(set) var state: State = .idle
     public private(set) var query = ""
+    /// The one instance searched, nil for all.
+    public private(set) var instance: String?
+    /// The last answer, for the screen to hold dimmed while the next one is asked; never an answer to `query`.
+    public private(set) var previous: DocumentSearchResponse?
     @ObservationIgnored private var pending: Task<Void, Never>?
     @ObservationIgnored private let delay: @Sendable (Duration) async throws -> Void
-    @ObservationIgnored private let search: @Sendable (String) async throws -> DocumentSearchResponse
+    @ObservationIgnored private let search: @Sendable (String, String?) async throws -> DocumentSearchResponse
 
     public convenience init(client: APIClient) {
-        self.init(delay: { try await Task.sleep(for: $0) }, search: { try await client.searchDocs($0) })
+        self.init(delay: { try await Task.sleep(for: $0) }, search: { try await client.searchDocs($0, instance: $1) })
         if client.documentSearchUnavailable { state = .unsupported }
     }
 
     init(delay: @escaping @Sendable (Duration) async throws -> Void,
-         search: @escaping @Sendable (String) async throws -> DocumentSearchResponse) {
+         search: @escaping @Sendable (String, String?) async throws -> DocumentSearchResponse) {
         self.delay = delay
         self.search = search
     }
@@ -106,13 +110,17 @@ public final class DocumentSearchStore {
     isolated deinit { pending?.cancel() }
 
     @discardableResult
-    public func update(_ text: String) -> Task<Void, Never>? {
+    public func update(_ text: String, instance: String? = nil) -> Task<Void, Never>? {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard query != self.query, state != .unsupported else { return nil }
+        guard query != self.query || instance != self.instance, state != .unsupported else { return nil }
+        if case .results(let response) = state { previous = response }
+        if instance != self.instance { previous = nil }
         self.query = query
+        self.instance = instance
         pending?.cancel()
         guard query.count >= 2 else {
             pending = nil
+            previous = nil
             state = .idle
             return nil
         }
@@ -127,18 +135,20 @@ public final class DocumentSearchStore {
 
     private func request(debounce: Bool) -> Task<Void, Never> {
         state = .searching
-        let query = query
+        let (query, instance) = (query, instance)
         let task = Task { [weak self, delay, search] in
             do {
                 if debounce { try await delay(.milliseconds(250)) }
                 try Task.checkCancellation()
-                let response = try await search(query)
+                let response = try await search(query, instance)
                 guard !Task.isCancelled else { return }
+                self?.previous = nil
                 self?.state = .results(response)
             } catch {
                 guard !Task.isCancelled else { return }
+                self?.previous = nil
                 if let error = APIError.from(error) {
-                    self?.state = error.status == 404 ? .unsupported : .failed
+                    self?.state = error.status == 404 && error.code != "no_instance" ? .unsupported : .failed
                 } else {
                     self?.state = .idle
                 }

@@ -41,12 +41,12 @@
         }
       }
     },
-    "The search found more documents across all instances than are shown.": {
+    "More documents match than are shown. Add a word to narrow the search.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "La ricerca ha trovato altri documenti tra tutte le istanze oltre a quelli mostrati."
+            "value": "I documenti trovati sono più di quelli mostrati. Aggiungi una parola per restringere la ricerca."
           }
         }
       }
