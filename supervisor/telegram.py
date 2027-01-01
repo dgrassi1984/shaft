@@ -342,46 +342,64 @@ def incoming_files(msg: dict) -> list[tuple[str, str]]:
 
 
 # -- Markdown → Telegram HTML ----------------------------------------------------------------------------------
-FENCE = re.compile(r"^\s*(```|~~~)\s*([\w+#.-]*)\s*$")
+FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*([^\s`~]*)(?:[ \t]+[^\r\n]*)?[ \t]*$")
 TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+_INLINE_LITERAL = re.compile(r"\\([!-/:-@\[-`{-~])|(?<!`)(`+)(.+?)(?<!`)\2(?!`)")
+
+
+def _closes(line: str, fence: str) -> bool:
+    close = line.strip(" \t")
+    return len(close) >= len(fence) and not close.strip(fence[0])
 
 
 def split_markdown(md: str, limit: int = CHUNK) -> list[str]:
-    """Parts of at most `limit` characters, cut at line ends; a code block cut in two is closed and reopened."""
-    parts, cur, size, fence = [], [], 0, None
-    for line in md.splitlines():
+    """Close and reopen the same code block when a message ends inside it."""
+    parts, cur, size = [], [], 0
+    fence = opening = ""
+    for line in md.replace("\r\n", "\n").split("\n"):
+        if fence and _closes(line, fence):
+            cur.append(line)
+            fence = opening = ""
+            continue
+        if not fence and (start := FENCE.match(line)):
+            fence, opening = start[1], start[1] + start[2]
+            cur.append(line)
+            continue
+        # Fences are not part of Telegram's displayed text, even when the delimiter is very long.
         for piece in [line[i:i + limit] for i in range(0, len(line), limit)] or [""]:
-            if cur and size + len(piece) + 1 > limit:
-                if fence is not None:
-                    cur.append("```")
+            if size and size + len(piece) > limit:
+                if fence:
+                    cur.append(fence)
                 parts.append("\n".join(cur).strip("\n"))
-                cur, size = ([f"```{fence}"] if fence is not None else []), 0
+                cur, size = ([opening] if fence else []), 0
             cur.append(piece)
             size += len(piece) + 1
-            if (m := FENCE.match(piece)):
-                fence = None if fence is not None else m.group(2)
     if cur:
         parts.append("\n".join(cur).strip("\n"))
     return [p for p in parts if p.strip()] or ["(empty)"]
 
 
 def _inline(text: str) -> str:
-    """One line's inline Markdown: `code`, **bold**, *italic*, _italic_, ~~strike~~, [links](url)."""
-    out = []
-    for k, seg in enumerate(re.split(r"(`[^`\n]+`)", text)):
-        if k % 2:
-            out.append(f"<code>{html.escape(seg[1:-1], quote=False)}</code>")
-            continue
-        s = html.escape(seg, quote=False)
-        s = re.sub(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)",
-                   lambda m: f'<a href="{m.group(2).replace(chr(34), "%22")}">{m.group(1)}</a>', s)
-        s = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<b>\1</b>", s)
-        s = re.sub(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)", r"<b>\1</b>", s)
-        s = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"<s>\1</s>", s)
-        s = re.sub(r"(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])", r"<i>\1</i>", s)
-        s = re.sub(r"(?<![\w])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w])", r"<i>\1</i>", s)
-        out.append(s)
-    return "".join(out)
+    """One line's Markdown, with escapes taking precedence outside code spans."""
+    kept = []
+    mark = "\x00"
+    while mark in text:
+        mark += "\x00"
+
+    def literal(m):
+        fragment = html.escape(m[1] if m[1] is not None else m[3], quote=False)
+        kept.append(fragment if m[1] is not None else f"<code>{fragment}</code>")
+        return f"{mark}{len(kept) - 1}{mark}"
+
+    s = html.escape(_INLINE_LITERAL.sub(literal, text), quote=False)
+    s = re.sub(r"\[([^\]\n]+)\]\((https?://[^)\s\x00]+)\)",
+               lambda m: f'<a href="{m.group(2).replace(chr(34), "%22")}">{m.group(1)}</a>', s)
+    s = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<b>\1</b>", s)
+    s = re.sub(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)", r"<b>\1</b>", s)
+    s = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"<s>\1</s>", s)
+    s = re.sub(r"(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])", r"<i>\1</i>", s)
+    s = re.sub(r"(?<![\w])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w])", r"<i>\1</i>", s)
+    return re.sub(re.escape(mark) + r"(\d+)" + re.escape(mark), lambda m: kept[int(m[1])], s)
 
 
 def _table(rows: list[str]) -> str:
@@ -397,16 +415,16 @@ def _table(rows: list[str]) -> str:
 def to_html(md: str) -> str:
     """Markdown as Telegram's HTML subset: headings bold, lists with bullets, quotes, code blocks, tables
     as aligned monospace. Anything else passes through as escaped text."""
-    out, lines, i = [], md.splitlines(), 0
+    out, lines, i = [], md.replace("\r\n", "\n").split("\n"), 0
     while i < len(lines):
         line = lines[i]
         if (m := FENCE.match(line)):
             lang, body, i = m.group(2), [], i + 1
-            while i < len(lines) and not FENCE.match(lines[i]):
+            while i < len(lines) and not _closes(lines[i], m[1]):
                 body.append(lines[i])
                 i += 1
             i += 1                                    # the closing fence (or the end)
-            cls = f' class="language-{html.escape(lang)}"' if lang else ""
+            cls = f' class="language-{html.escape(lang)}"' if lang and lang != "literal" else ""
             out.append(f"<pre><code{cls}>{html.escape(chr(10).join(body), quote=False)}</code></pre>")
             continue
         if line.lstrip().startswith("|") and i + 1 < len(lines) and TABLE_SEP.match(lines[i + 1]):

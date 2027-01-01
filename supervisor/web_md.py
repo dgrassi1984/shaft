@@ -29,6 +29,7 @@ from heapq import merge
 from html.parser import HTMLParser
 from operator import add
 
+from .dashboard import CONTROL
 from .web_pages import Html, clean
 
 OPEN, CLOSE = "\ue000", "\ue001"          # placeholder brackets: private-use characters, removed from the input first
@@ -84,12 +85,13 @@ def render(text: str) -> Html:
 
 
 def _source(text: str) -> str:
-    return clean(text).replace(OPEN, "").replace(CLOSE, "").replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return CONTROL.sub("", text).replace(OPEN, "").replace(CLOSE, "")
 
 
 # -- inline ----------------------------------------------------------------------------------------------------------
 _CODE = re.compile(r"(`+)(.+?)(?<!`)\1(?!`)", re.S)
-_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
+_INLINE_LITERAL = re.compile(r"\\([!-/:-@\[-`{-~])|(?<!`)(`+)(.+?)(?<!`)\2(?!`)", re.S)
 _AUTOLINK = re.compile(r"<((?:https?://|mailto:)[^\s<>" + OPEN + CLOSE + r"]+)>")
 # The destination never holds a placeholder (a code span or an autolink cut out before): it would expand inside
 # href="…" and break out of the attribute (W16, review 2026-10-24). _BARE excludes them the same way.
@@ -189,8 +191,11 @@ def _inline(text: str, links: bool = True, kept: list[str] | None = None,
             raw[mark] = source
         return mark
 
-    s = _CODE.sub(lambda m: keep(f"<code>{esc(_code_text(m[2]))}</code>", m[0]), text)
-    s = _ESCAPE.sub(lambda m: keep(esc(m[1]), m[0]), s)
+    def literal(m: re.Match) -> str:
+        shown = esc(m[1]) if m[1] is not None else f"<code>{esc(_code_text(m[3]))}</code>"
+        return keep(shown, m[0])
+
+    s = _INLINE_LITERAL.sub(literal, text)
     if links:
         s = _AUTOLINK.sub(lambda m: keep(_anchor(m[1], esc(m[1]))), s)
 

@@ -1722,7 +1722,9 @@ def cmd_allowances(target: str, action: str | None, ident: str | None) -> int:
         return 0
     now = allowances.shown(target)
     for r in now["active"]:
-        print(f"{r['id']}  {r['label']}: {' '.join(r['detail'].split())[:100]} ({r['used']} of {r['uses']} used, until "
+        detail = " ".join(r["detail"].split())
+        detail = detail[:100] + ("…" if len(detail) > 100 else "")
+        print(f"{r['id']}  {r['label']}: {detail} ({r['used']} of {r['uses']} used, until "
               f"{r['expires'][:16].replace('T', ' ')})")
     if not now["active"]:
         print(f"{target}: nothing may run again without a card")

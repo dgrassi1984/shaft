@@ -581,6 +581,7 @@ final class MessageNSView: NSView {
         }
         for (part, place) in zip(parts, placed) {
             if let block = part.block {
+                part.container.limit = place.wraps ?? .greatestFiniteMagnitude
                 block.frame = place.frame
                 block.place(content: place.content)
             } else {
@@ -949,7 +950,7 @@ final class MessageBlockView: NSView {
     func show(code block: MarkdownAttributed.CodeBlock?) {
         code = block?.code ?? ""
         // The same header as iOS's `CodeBlock`: the fence's language, "text" when it names none.
-        language.stringValue = CodeColours.language(block?.language) ?? String(localized: "text")
+        language.stringValue = CodeColours.label(block?.language)
     }
 
     /// Lays the block out inside its frame, for text of this size.

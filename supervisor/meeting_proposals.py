@@ -6,7 +6,7 @@ import re
 import secrets
 from datetime import datetime
 
-from . import core, meetings, speakers
+from . import action_ticket, core, meetings, speakers
 
 
 def _root():
@@ -21,6 +21,9 @@ def _save(path, row):
 def create(instance, metadata, label, name, why):
     if not isinstance(why, str) or not why.strip() or len(why) > 2_000:
         raise meetings.Invalid("why must be 1–2,000 characters.")
+    action_ticket.check_hidden(why, "why", refused=meetings.Invalid)
+    if isinstance(name, str):
+        action_ticket.check_hidden(name, "name", refused=meetings.Invalid)
     name = speakers._name(name)
     root = _root()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -40,9 +43,10 @@ def _notify(row, metadata):
     """A push to the operator: the tap opens the meeting, where the proposal waits beside its speaker."""
     from . import webpush
     title = " ".join(str(metadata.get("title") or metadata["id"]).split())[:80]
+    body = f"Speaker {row['speaker']} is {row['name']}? {row['why']}"
     try:
         webpush.notify({"title": f"{row['instance']}: name a speaker in {title}",
-                        "body": f"Speaker {row['speaker']} is {row['name']}? {row['why']}"[:300],
+                        "body": body[:300] + ("…" if len(body) > 300 else ""),
                         "url": webpush.meeting_url(metadata["id"]), "tag": f"meeting-proposal-{row['id']}", "cid": None})
     except Exception as e:
         core.log(f"meeting proposal {row['id']}: push to the operator failed ({type(e).__name__}: {e})")

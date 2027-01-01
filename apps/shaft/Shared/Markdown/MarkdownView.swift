@@ -344,7 +344,7 @@ struct CodeBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Design.Space.s8) {
-                Text(CodeColours.language(configuration.language) ?? String(localized: "text"))
+                Text(CodeColours.label(configuration.language))
                     .font(Design.Text.pill)
                     .foregroundStyle(Color.textSecondary)
                     .lineLimit(1)
@@ -355,20 +355,26 @@ struct CodeBlock: View {
             .padding(.trailing, Design.Space.s4)
             .frame(minHeight: Design.Space.s24 + Design.Space.s8)
             Rectangle().fill(Color.hairline).frame(height: 1)
-            ScrollView(.horizontal) {
-                configuration.label
-                    .fixedSize(horizontal: false, vertical: true)
-                    .relativeLineSpacing(.em(0.15))
-                    .markdownTextStyle {
-                        FontFamilyVariant(.monospaced)
-                        FontSize(.em(0.88))
-                    }
-                    .padding(Design.Space.s12)
+            if CodeColours.language(configuration.language) == AgentMarkdown.literalBlock {
+                code.frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView(.horizontal) { code }
+                    .sidewaysFade()
             }
-            .sidewaysFade()
         }
         .elevatedBlock()
         .clipShape(.rect(cornerRadius: Design.Radius.card, style: .continuous))
+    }
+
+    private var code: some View {
+        configuration.label
+            .fixedSize(horizontal: false, vertical: true)
+            .relativeLineSpacing(.em(0.15))
+            .markdownTextStyle {
+                FontFamilyVariant(.monospaced)
+                FontSize(.em(0.88))
+            }
+            .padding(Design.Space.s12)
     }
 }
 
@@ -379,6 +385,14 @@ struct CodeColours: CodeSyntaxHighlighter {
     /// A fence's language: the first word of its info string ("python title=x").
     static func language(_ info: String?) -> String? {
         info?.split(whereSeparator: \.isWhitespace).first.map(String.init)
+    }
+
+    /// What a block's header says: its language, "text" when it names none or holds an action's values.
+    static func label(_ info: String?) -> String {
+        guard let language = language(info), language != AgentMarkdown.literalBlock else {
+            return String(localized: "text")
+        }
+        return language
     }
 
     func highlightCode(_ code: String, language: String?) -> Text {

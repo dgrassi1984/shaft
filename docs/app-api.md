@@ -2404,7 +2404,7 @@ parameter and returns events without `event`. An invalid ID returns `400 bad_req
 | `tag` | str | replaces an earlier notification with the same tag |
 | `instance` | str or null | the instance to open: parsed from either chat or From URL; null for the plain one |
 | `cid` | str or null | Thread id, `"from"`, or null for an untargeted or legacy event |
-| `question` | object, optional | `{file, cid, choices}` on a pushed question with choices |
+| `question` | object, optional | `{file, cid, choices}` on a pushed question with choices. Absent when the card approves an action, since the notification shows only its first line |
 | `badge` | int | as §12 |
 
 Reminder events use `/reminders?reminder=<id>` as their URL. Their APNs payload carries a top-level `reminder` ID.
@@ -2412,7 +2412,8 @@ SHAFT sends these events when any reminder with operator notifications enabled f
 The instance's later message uses the standard message event. Its URL opens the thread.
 
 Approval events use `/calendar/proposals?proposal=<id>` as their URL. The APNs payload carries a top-level
-`approval` ID. A tap opens the proposal in Approvals in the app or the web UI.
+`approval` ID. A tap opens the proposal in Approvals in the app or the web UI. Offer Approve in the notification only when
+the system shows its whole body (the apps: at most 300 characters and 8 lines).
 
 ```json
 {"events": [{"title": "example replied", "body": "October's report is ready: 214 accounts reconciled.",
@@ -4103,8 +4104,8 @@ the Reminders and Meetings sidebar rows have their own counts.
 | `cid` | str or null | The app thread ID or `from` for Main, when the item opens a chat. A message shown in a thread that has since ended keeps that thread, read-only. |
 | `key` | str or null | The feed item key for a question. |
 | `file` | str or null | The question's filename as accepted by `POST /app/v1/chat/<n>/answer` (§6). |
-| `choices` | object or null | The question's choice options, in the form `{options: [{label, detail}], multiple}`, when present. |
-| `text` | str or null | The question text with surrounding whitespace removed, up to 2000 characters plus `…` when cut. |
+| `choices` | object or null | The question's choice options, in the form `{options: [{label, detail}], multiple}`, when present. Null for a card that approves an action (a draft, a browser action, a command, a document change): open the card, which shows all of it. |
+| `text` | str or null | The question text with surrounding whitespace removed, up to 2000 characters plus `…` when cut. For an approval, everything its card says, uncut, as plain text. |
 | `work` | object or null | `{id, title}` of the associated work, when filed. |
 | `rev` | int or null | A reminder's revision: sent as `expect_rev`, it completes the reminder as it was shown. |
 | `voices` | int or null | Voices still waiting to be named in a meeting under the rule above. `0` if only filing is needed, null for other kinds. |
@@ -4382,6 +4383,7 @@ Extension 0.4.0 adds three operations. Each carries integer `tab`, `run` (reply 
   `{done: true, url, dialog?, blocked?, opened?}`. A separate look fetches the new outline.
 Action errors are `no-tab`, `no-access`, `asleep`, `no-element`, `changed`, `covered`, `not-allowed`,
 `expired`, `stopped`, `unknown`, and `failed`. No answer to an act within 40 seconds is unknown.
+The card's text holds the page, the full destination address and every value in one fenced block, as JSON strings.
 The browser approval uses the existing choices card with Do it and Don't. Do it with extra text returns 400.
 The card expires after an hour. Repeating an answer returns the stored outcome.
 

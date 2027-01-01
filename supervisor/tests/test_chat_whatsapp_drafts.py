@@ -107,7 +107,7 @@ class OutboxTest(unittest.TestCase):
         d = outbox.new("wisp", "whatsapp", conversation="whatsapp/0123456789abcdef", label="Anna", text="ciao\n\nci sei?")
         note = outbox.whatsapp_note(d, None)
         self.assertIn("WhatsApp asks which chat", note)
-        self.assertIn("> ciao\n>\n> ci sei?", note)
+        self.assertIn("\n```literal\nciao\n\nci sei?\n```\n", note)
 
 
 class DraftBrokerTest(MailCase):
@@ -163,7 +163,7 @@ class DraftBrokerTest(MailCase):
         self.assertEqual(card["kind"], "question")
         self.assertEqual([o["label"] for o in card["choices"]["options"]], [outbox.SEND, outbox.DISCARD])
         self.assertIn("Google Chat draft to Project room", card["text"])
-        self.assertIn("> SECRET-DRAFT ci vediamo alle 10", card["text"])
+        self.assertIn("\n```literal\nSECRET-DRAFT ci vediamo alle 10\n```\n", card["text"])
         [d] = json.loads((self.sup / "drafts" / "wisp.json").read_text())
         self.assertEqual((d["state"], d["card"], d["space"], d["account"]), ("pending", CARD_FILE, "room", "work"))
         self.assertIn(d["id"], out)
@@ -256,7 +256,7 @@ class DraftBrokerTest(MailCase):
         out = self.ok(b, "gchat_draft", {"conversation": "work/room", "text": text})
         self.assertIn("[Sent by Wisp]", out)
         self.assertIn("Do not write that tag yourself", out)
-        self.assertIn("> [Sent by Wisp]\n> " + text, self.cards[-1]["text"])
+        self.assertIn("\n```literal\n[Sent by Wisp]\n" + text + "\n```\n", self.cards[-1]["text"])
         [draft] = json.loads((self.sup / "drafts" / "wisp.json").read_text())
         self.assertEqual(draft["text"], text)
         b.turn = "next-reply"
@@ -283,7 +283,7 @@ class DraftBrokerTest(MailCase):
         b = self.broker()
         b.talk_id = "api-1"
         self.ok(b, "gchat_draft", {"conversation": "work/room", "text": "hi"})
-        self.assertIn("> [Sent by Wisp]", self.cards[-1]["text"])
+        self.assertIn("\n```literal\n[Sent by Wisp]\nhi\n```\n", self.cards[-1]["text"])
         [draft] = json.loads((self.sup / "drafts" / "wisp.json").read_text())
         core.set_gchat_grants("wisp", [{"account": "work", "send": True}])
         b.turn = "next-reply"
@@ -411,6 +411,8 @@ class DraftCardAnswerTest(AppTest):
         d = outbox.get("wisp", self.draft["id"])
         self.assertEqual((d["state"], d["how"], d["message"]), ("sent", "card", "spaces/room/messages/m9"))
         self.assertIn("(Sent to Project room in Google Chat", self.delivered())
+        self.assertIn("> Google Chat draft to Project room:", self.delivered())
+        self.assertNotIn("> A domani", self.delivered())
 
     def test_edited_text_is_posted_and_delivered(self):
         with mock.patch.object(self.gchat, "send", return_value={"text": "Tomorrow!\nAt ten."}) as send:

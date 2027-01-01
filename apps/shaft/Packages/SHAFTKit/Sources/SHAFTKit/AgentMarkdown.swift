@@ -12,6 +12,10 @@ public enum AgentMarkdown {
         return String(source[end...])
     }
 
+    /// The info string of a fenced block holding an action's values (the server's `action_ticket.block`). It wraps
+    /// instead of scrolling sideways: no part of what the operator approves is off screen without a sign.
+    public static let literalBlock = "literal"
+
     private static let frontMatter = try! NSRegularExpression(
         pattern: #"\A---[ \t]*\r?\n(?![ \t]*\r?\n)(?:[^\n]*\n)*?---[ \t]*(?:\r?\n|\z)"#)
 

@@ -49,6 +49,19 @@ Shortcut and reminder cards use `supervisor/action_ticket.py`. A card can be app
 the grants and the shortcut file or reminder records again. Declining a card performs no action. The two tools
 share a limit of five cards per run. A request that cannot be shown in full is refused.
 
+### What a card shows
+
+What you approve is shown as it is, and what is shown is what runs (`action_ticket.block`, `plain`, `reveal`, `check_hidden`):
+
+- A card's values (addresses, recipients, texts, commands) are in a fenced `literal` block. No client renders Markdown
+  there, so a link shows its address and an image its source. The apps and the web wrap such a block.
+- A character that does not show, or that turns the direction of the text, is refused in what an instance writes. In what
+  others wrote it appears as its code, such as `[U+202E]`. Joiners inside emoji and in scripts that need them stay.
+- A card that cannot hold everything is refused. An email's message may be cut, and says so: only the card with the whole
+  email can send it.
+- A notification, the waiting list and the calendar show a part, so they open the card instead of approving. A
+  calendar change can be approved from its notification when all of it fits there.
+
 ### Allowed for a while
 
 Shortcut and SSH cards also offer **Allow for 7 days**: exactly that request may run without a card, at most 20 times

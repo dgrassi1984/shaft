@@ -595,7 +595,10 @@ def remove_replaced(name, gid, ident):
 
 
 def propose(name, gid, kind, text, person="", about=None, cid=None):
+    from . import action_ticket
     _entry(kind, text, person)
+    action_ticket.check_hidden(text, "text", refused=Refused)
+    action_ticket.check_hidden(person, "name", refused=Refused)
     if about is not None and kind != "decision":
         raise Refused("Only a decision can replace a decision or answer a question.")
     with web_chat._inst_lock(name):

@@ -382,7 +382,7 @@ class BrokerTest(test_app_api.AppTest):
         self.fake.items.append(item("bcdefghi-2", "Tea"))
         ident = self.propose_delete("Milk", "Tea")
         self.assertEqual(self.card["text"], "To delete from your Apple Reminders list **Shopping List**:"
-                                           "\n\n```\nMilk\n```\n\n```\nTea\n```\n\nDelete them?")
+                                           "\n\n```literal\nMilk\n```\n\n```literal\nTea\n```\n\nDelete them?")
         self.assertEqual(self.card["choices"], {"options": [{"label": "Delete", "detail": None},
                                                        {"label": "Don't delete", "detail": None}], "multiple": False})
         self.assertFalse(self.fake.writes)

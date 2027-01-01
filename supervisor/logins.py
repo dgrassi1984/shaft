@@ -346,6 +346,7 @@ def needs(rec: dict) -> list[str]:
 
 def uses(rec: dict) -> list[str]:
     """Where each value goes, one line each, for the operator."""
+    from .action_ticket import reveal
     label = {"headers": "header", "form": "form field", "json": "field", "query": "address parameter", "body": "field"}
     out = []
 
@@ -368,7 +369,7 @@ def uses(rec: dict) -> list[str]:
         to = "" if part is rec["login"] or not rec["login"] else f", to {part['url']}"
         for kind in label:
             walk(kind, "", part.get(kind) or {})
-    return out
+    return list(map(reveal, out))
 
 
 # -- the store ---------------------------------------------------------------------------------------------------------

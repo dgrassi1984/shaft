@@ -4,6 +4,14 @@ import Testing
 @testable import SHAFTKit
 
 struct AgentMarkdownTests {
+    /// What the operator approves reaches the renderer as the server wrote it.
+    @Test func aLiteralBlockIsNeverRewritten() {
+        let block = "````literal\n• one · two · three\n1. x\n2. y\n| a | b |\n|---|---|\nsee[^1]\n\n[^1]: note\n```\n[a](https://example.org)\n````"
+        let source = "**Do it?**\n\n\(block)\n\nAnswer below."
+        #expect(AgentMarkdown.normalized(source) == source)
+        #expect(MailLinks.split(source).boxes.isEmpty)
+    }
+
     @Test func ordinaryRuleKeepsNumberedSectionContinuation() {
         let source = "1. First\n\n---\n\nResearch\n2. Second"
         #expect(AgentMarkdown.normalized(source) == "1. First\n\n---\n\nResearch\n\n2. Second")

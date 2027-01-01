@@ -5076,13 +5076,14 @@ class Broker:
         mail.label_message(acct, mid, add, remove)
 
     def _draft_files(self, paths):
-        from . import mail, messages
+        from . import action_ticket, mail, messages
         from .core import reserved, safe_read_bytes, UnsafePath
         files, total = [], 0
         if paths is not None and (not isinstance(paths, list) or not all(isinstance(p, str) for p in paths)
                                   or len(paths) > messages.ATTACH_MAX_FILES):
             raise ValueError(f'attachments: an array of at most {messages.ATTACH_MAX_FILES} paths in your folder')
         for rel in paths or []:
+            action_ticket.check_hidden(Path(rel).name, "attachment name")
             p = _in_folder(self._root(), rel)
             if not p or os.path.islink(self._root() / p):
                 raise ValueError(f"{rel}: attachment must be a file in your folder, not a link")
@@ -5315,6 +5316,14 @@ class Broker:
             raise PermissionError(f"{action['class']} actions wait for the operator after an over-reach; "
                                   f"shaft actions {self.name} restore {action['class']} (action {action['id']})")
 
+    @staticmethod
+    def _check_mail_card_fields(body, subject, to, cc, bcc):
+        from . import action_ticket
+        for key, value in (("body", body), ("subject", subject), ("to", to), ("cc", cc), ("bcc", bcc)):
+            for text in value if isinstance(value, list) and key in ("to", "cc", "bcc") else (value,):
+                if isinstance(text, str):
+                    action_ticket.check_hidden(text, key)
+
     def _mail_draft(self, body: str, account: str = '', reply_to: str = '', to=None, cc=None, bcc=None,
                     subject=None, attachments=None, labels=None) -> str:
         from . import mail, mail_card
@@ -5323,6 +5332,7 @@ class Broker:
             raise ValueError("body, account and reply_to must be text")
         if not reply_to and (not account or to is None or subject is None):
             raise ValueError("a new message needs account, to and subject")
+        self._check_mail_card_fields(body, subject, to, cc, bcc)
 
         def context():
             nonlocal account
@@ -5368,7 +5378,7 @@ class Broker:
     def _mail_draft_update(self, id: str, body=None, edits=None, to=None, cc=None, bcc=None, subject=None,
                            attachments=None, add_attachments=None, remove_attachments=None, labels=None,
                            reply_to=None, version="") -> str:
-        from . import google, mail, mail_card
+        from . import action_ticket, google, mail, mail_card
         tool = "mail_draft_update"
         if not isinstance(id, str) or (reply_to is not None and not isinstance(reply_to, str)):
             raise ValueError("id and reply_to must be text")
@@ -5390,6 +5400,14 @@ class Broker:
             raise ValueError("subject must be text without CR or LF")
         if not isinstance(version, str):
             raise ValueError("version must be text")
+        self._check_mail_card_fields(body, subject, to, cc, bcc)
+        if isinstance(edits, list):
+            for edit in edits:
+                if isinstance(edit, dict) and isinstance(edit.get("replace"), str):
+                    action_ticket.check_hidden(edit["replace"], "edit replacement")
+        for value in remove_attachments or []:
+            if isinstance(value, str):
+                action_ticket.check_hidden(value, "attachment name")
         changes = {k: mail.recipient_list(asked[k]) for k in ("to", "cc", "bcc") if k in asked}
         changes.update({k: asked[k] for k in ("subject", "edits", "remove_attachments") if k in asked})
         if body is not None:
@@ -7129,13 +7147,15 @@ class Broker:
 
     def _browser_act(self, tab: str, action: str, ref: int = 0, text: str = "", key: str = "",
                      option: str = "", asked: str = "") -> str:
-        from . import browser_act, superseded
+        from . import action_ticket, browser_act, superseded
         if not isinstance(tab, str) or not tabs.HANDLE.fullmatch(tab):
             raise tabs.Refused("Use a tab handle from browser_tabs().")
         if action not in browser_act.ACTIONS:
             raise tabs.Refused("Unsupported browser action.")
         if not all(isinstance(v, str) for v in (text, key, option, asked)) or type(ref) is not int or ref < 0:
             raise tabs.Refused("Invalid browser action arguments.")
+        for field, value in (("text", text), ("key", key), ("option", option)):
+            action_ticket.check_hidden(value, field, refused=tabs.Refused)
         if action == "press" and key not in browser_act.KEYS:
             raise tabs.Refused("Unsupported key.")
         if problem := self._browser_act_problem():
@@ -7201,6 +7221,8 @@ class Broker:
             draft = self._outbox_new("browser", conversation=tab, label=browser_act.host(facts["url"]), text=body,
                                      act={"tab": tab, "action": action, "args": args, "facts": facts, "digest": digest})
             if not draft.get("card"):
+                if draft["text"] != body:
+                    self._outbox_update(draft["id"], text=body)
                 card = self._draft_card(draft, body, {"options": [{"label": "Do it"}, {"label": "Don't"}]})
                 if not card:
                     raise tabs.Refused("The approval card could not be delivered.")
@@ -7436,9 +7458,10 @@ class Broker:
 
     @staticmethod
     def _draft_text(text) -> str:
+        from . import action_ticket
         if not isinstance(text, str) or not text.strip():
             raise ValueError("text is the whole message, as the operator would write it")
-        return text
+        return action_ticket.check_hidden(text, "text")
 
     def _ask_marks(self, path: str, purpose: str, note: str = "", pages: list | None = None) -> str:
         from . import file_card
@@ -7451,6 +7474,8 @@ class Broker:
     def _draft_card(self, draft: dict, text: str, choices: dict | None, *, vetted: bool = False, files: tuple = ()) -> str:
         """Put a draft in front of the operator — in the web thread this reply is part of, else in From — and return
         the file of the message that carries it ("" when none was delivered: a replay)."""
+        if len(text) > MAX_MESSAGE_CHARS:
+            raise ValueError(f"the draft is too long for one card (at most {MAX_MESSAGE_CHARS:,} characters)")
         own = self._own_thread() if self.as_of is None and self.talk_id else None
         said = self._send_message("operator", text, "question" if choices else "note", choices=choices,
                                   **({"attachments": files} if files else {}),
@@ -7828,7 +7853,7 @@ class Broker:
         return self._calendar_write("calendar_move", id, title, start, end, timezone, location, description, attendees)
 
     def _calendar_write(self, tool, target, title, start, end, timezone, location, description, attendees) -> str:
-        from . import actions, calendar as gcal, google
+        from . import action_ticket, actions, calendar as gcal, google
         move = tool == "calendar_move"
         grants = [g for g in self.calendar_grants() if g.get("write")]
         alias, h, eid = (str(target).strip().split("/", 2) + ["", ""])[:3]
@@ -7838,6 +7863,21 @@ class Broker:
         if len(hits) != 1:
             self._action_denied(tool, {'attendees': attendees}, 'calendar/event is not granted for writing')
             raise PermissionError("calendar/event is not granted for writing to you; use a granted calendar or event handle")
+        fields = {}
+        for key, value in (("summary", title), ("location", location), ("description", description)):
+            if value is not None:
+                if not isinstance(value, str):
+                    raise ValueError(f"{key} must be text")
+                action_ticket.check_hidden(value, key)
+                if key != "description" and "\n" in value:
+                    raise ValueError(f"{key} must be one line")
+                fields[key] = value
+        if attendees:
+            if not isinstance(attendees, list) or any(not isinstance(a, dict) or not isinstance(a.get("email"), str)
+                                                      or not a["email"].strip() for a in attendees):
+                raise ValueError("attendees must be objects with an email address")
+            for attendee in attendees:
+                action_ticket.check_hidden(attendee["email"], "attendee email")
         # Validate syntax before token refresh. Instant comparisons for naive times without a named zone must
         # wait for the calendar zone: treating those times as UTC would wrongly refuse some valid intervals.
         now = datetime.now().astimezone()
@@ -7859,17 +7899,10 @@ class Broker:
         if not timezone:
             timezone = acct.get(f"{gcal.API}/{gcal._path(grant['calendar'])}").get("timeZone", "")
         body = gcal.write_times(start, end, timezone, now)
-        for key, value in (("summary", title), ("location", location), ("description", description)):
-            if value is not None:
-                if not isinstance(value, str):
-                    raise ValueError(f"{key} must be text")
-                body[key] = value
+        body.update(fields)
         self._calendar_attempt["after"] = {"start": body["start"], "end": body["end"],
                                            "title": body.get("summary", original.get("summary"))}
         if attendees:
-            if not isinstance(attendees, list) or any(not isinstance(a, dict) or not isinstance(a.get("email"), str)
-                                                      or not a["email"].strip() for a in attendees):
-                raise ValueError("attendees must be objects with an email address")
             # Added to the event's list, never in place of it (Google's PATCH replaces the whole array: "adding" one
             # person dropped every invitee), and only the address: no field of the instance's choosing reaches Google.
             existing = [dict(a) for a in original.get("attendees") or []] if move else []
