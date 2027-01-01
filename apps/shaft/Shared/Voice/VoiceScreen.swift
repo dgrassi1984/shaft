@@ -74,21 +74,19 @@ final class VoiceScreenModel {
         if let file = question.file { dismissedQuestions.insert(file) }
     }
 
-    /// The chat's questions, settled or not, and those whose answer is being sent.
-    var settledQuestions: [String: Bool] {
-        photoRequestChat.map { $0.questionAnswers.settled(in: $0.feed) } ?? [:]
+    /// The chat's questions, by file: whether the answer given to each has started a reply.
+    var questionsReplying: [String: Bool] {
+        photoRequestChat.map { $0.questionAnswers.replying(in: $0.feed, main: $0.ref == .from) } ?? [:]
     }
 
+    /// Those whose answer is being sent.
     var questionsBeingAnswered: Set<String> {
         Set(photoRequestChat?.questionAnswers.pending.filter(\.value.sending).keys.map { $0 } ?? [])
     }
 
-    /// A card answered while Talk is open, by tap here or on another device: the reply it starts is spoken. In Main only
-    /// an answer from here starts one (`ChatStore.talking`); another device's waits for the next cycle.
-    func questionsSettled(from old: [String: Bool], to new: [String: Bool]) {
-        guard let chat = photoRequestChat else { return }
-        let settled = new.filter { $0.value && old[$0.key] == false }.keys
-        guard settled.contains(where: { chat.ref != .from || chat.questionAnswers.pending[$0]?.startsReply == true }) else { return }
+    /// A card answered while Talk is open, by tap here or on another device: the reply it started is spoken.
+    func questionsReplying(from old: [String: Bool], to new: [String: Bool]) {
+        guard new.contains(where: { $0.value && old[$0.key] == false }) else { return }
         session?.cardAnswered()
     }
 
@@ -530,7 +528,7 @@ struct VoiceScreen: View {
             model.begin()
         }
         .onChange(of: model.questionsBeingAnswered.isEmpty) { _, none in model.session?.cardSending(!none) }
-        .onChange(of: model.settledQuestions) { old, new in model.questionsSettled(from: old, to: new) }
+        .onChange(of: model.questionsReplying) { old, new in model.questionsReplying(from: old, to: new) }
         // Ended elsewhere (End in CarPlay): the screen goes too.
         .onChange(of: model.closed) { _, closed in if closed { close() } }
         // The screen gone (closed, the chat changed, an earlier chat opened over it): the session ends, unless CarPlay
