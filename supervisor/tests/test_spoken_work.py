@@ -177,6 +177,35 @@ class SpokenWorkTest(unittest.TestCase):
         self.assertIn("dropped — already done by the cycle that was running",
                       (self.sup / "supervisor.log").read_text())
 
+    def test_a_request_added_while_an_older_one_is_dropped_is_kept(self):
+        """Both reasons for dropping a wake: a cycle began after it, or its work is done."""
+        for began_after in (True, False):
+            with self.subTest(began_after=began_after):
+                jobs.take_wake(NAME)
+                jobs.request_wake(NAME, spoken_work.WHY + "20261231-120000-000001-abcd1234-from-self.md", now=True)
+                stamp = (datetime.now() + timedelta(seconds=5)).isoformat(timespec="seconds") if began_after else ""
+                real, started = jobs.take_wake, []
+
+                def late(name, **kw):
+                    with mock.patch.object(jobs, "take_wake", real):
+                        jobs.request_wake(NAME, "another", now=True)
+                    return real(name, **kw)
+                with mock.patch.object(jobs, "take_wake", late), mock.patch.object(
+                        autonomy, "_state", return_value={"cycles": {NAME: stamp}}):
+                    jobs.tick({}, datetime.now(), started.append, [NAME], lambda n: None)
+                self.assertEqual(started, [])
+                self.assertIn("another", jobs.pending_wakes()[NAME]["by"])
+
+    def test_a_wake_skipped_as_busy_asks_again_only_while_the_work_waits(self):
+        path = self.queue()
+        with mock.patch.object(autonomy, "run_agent", side_effect=autonomy.Busy("busy")), \
+                mock.patch.object(autonomy, "_awake", return_value="a battery"):
+            autonomy.wake(NAME)
+            self.assertNotIn(NAME, jobs.pending_wakes(), "typed work keeps to the timed wakes")
+            path.write_text(path.read_text().replace("\n\n", "\nAsked: aloud\n\n", 1))
+            autonomy.wake(NAME)
+        self.assertEqual(jobs.pending_wakes()[NAME]["by"], [spoken_work.WHY + path.name])
+
     def test_work_still_in_inbox_starts_one_cycle(self):
         closed = self.queue(TURN)
         self.queue()

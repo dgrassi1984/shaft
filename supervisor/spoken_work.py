@@ -56,6 +56,24 @@ def asked(name: str, talk_id: str, since: datetime) -> None:
             core.log(f"{name}: could not ask a wake for spoken work: {type(e).__name__}: {e}")
 
 
+def again(name: str) -> None:
+    """A wake that found the instance busy did nothing: work asked for aloud and still waiting asks for another. At the
+    scheduler's own pace (not `now`), which starts it only once the instance is idle."""
+    try:
+        from . import autonomy, jobs
+        if core.paused(name) or autonomy.wake_interval(name) is None:
+            return
+        root = core.instance_root(name)
+        for file in core.list_beneath(root, "inbox"):
+            if QUEUED.fullmatch(file):
+                head = core.safe_read(root, f"inbox/{file}", default="", errors="replace").partition("\n\n")[0]
+                if "Asked: aloud" in head.splitlines():
+                    jobs.request_wake(name, WHY + file)
+    except (Exception, SystemExit) as e:
+        with contextlib.suppress(Exception):
+            core.log(f"{name}: could not ask a wake again for spoken work: {type(e).__name__}: {e}")
+
+
 def done(name: str, by: list[str]) -> bool:
     """A wake solely for spoken work is redundant once its files leave the inbox. An unreadable inbox proves nothing."""
     if not by or not all(reason.startswith(WHY) for reason in by):

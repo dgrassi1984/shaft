@@ -1552,6 +1552,8 @@ def wake(name: str) -> int:
             with contextlib.suppress(Busy):
                 return run_agent(name, "live", ["live"], interactive=False, wait_lock=bool(why))
         log(f"{name}: wake skipped — it is already awake ({why or 'another run'})")
+        from . import spoken_work
+        spoken_work.again(name)      # the request went with this wake: what he asked for aloud is still to do
         return 0
 
 

@@ -792,8 +792,11 @@ def request_wake(name: str, plugin: str, not_before: datetime | None = None, *, 
             req["not_before"] = min(at, req.get("not_before") or at)
 
 
-def take_wake(name: str) -> dict | None:
+def take_wake(name: str, only: dict | None = None) -> dict | None:
+    """`only`: the request as it was when its fate was decided. One somebody has added to since is left pending."""
     with _editing_state() as st:
+        if only is not None and st.get("wake", {}).get(name) != only:
+            return None
         req = st.get("wake", {}).pop(name, None)
     return req
 
@@ -887,17 +890,17 @@ def tick(children: dict, now: datetime, start, names: list[str], awake_of) -> No
         if (cycles.get(name) or "") > req.get("last", req["since"]):
             # A cycle began after the last request (a timed wake, `shaft live`): it saw what was asked for. Without
             # this, a deferred request (not_before) or one kept while that cycle ran woke the instance again for it.
-            take_wake(name)
-            log(f"{name}: wake asked by {_wakers(req['by'])} dropped — its cycle at {cycles[name][11:16]} came after")
+            if take_wake(name, only=req):
+                log(f"{name}: wake asked by {_wakers(req['by'])} dropped — its cycle at {cycles[name][11:16]} came after")
             continue
         if req.get("not_before") and now.isoformat(timespec="seconds") < req["not_before"]:
             continue   # kept: paced (request_wake's not_before)
-        done = spoken_work.done(name, req["by"])
+        if spoken_work.done(name, req["by"]):
+            if take_wake(name, only=req):   # a request added while the inbox was read still gets its cycle
+                log(f"{name}: wake asked by {_wakers(req['by'])} dropped — already done by the cycle that was running")
+            continue
         taken = take_wake(name)
         if taken is None:
-            continue
-        if done and taken == req:   # a request added while the inbox was read still gets its cycle
-            log(f"{name}: wake asked by {_wakers(req['by'])} dropped — already done by the cycle that was running")
             continue
         from .autonomy import record
         record("wake", name)   # counts as its wake: the next scheduled one is a full interval later
