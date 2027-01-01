@@ -109,7 +109,8 @@ struct WidgetSnapshotTests {
         let recent = try #require(WidgetPageRef(id: "wisp/recent"))
         let later = Self.now.addingTimeInterval(31 * 24 * 60 * 60)
         _ = await f.loader.loadPage(old, now: Self.now)
-        _ = await f.loader.loadPage(recent, now: later.addingTimeInterval(-60))
+        // Before the old page expires: loading a page prunes too.
+        _ = await f.loader.loadPage(recent, now: later.addingTimeInterval(-2 * 24 * 60 * 60))
         let before = try String(contentsOf: f.file, encoding: .utf8)
         #expect(before.contains("Old page text"))
         #expect(before.contains("Recent page text"))
