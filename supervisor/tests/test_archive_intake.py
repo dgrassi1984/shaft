@@ -192,6 +192,34 @@ class FillTest(Base):
         self.assertNotEqual(self.section_of("diary.md"), sec)
         self.assertEqual(self.texts(doc), ["# Notes\n"])
 
+    def test_it_is_still_told_as_one_only_the_archive_has_while_the_operator_is_asked(self):
+        doc, _ = self.shared("# Notes\n")
+        self.file("a.md").rename(self.file("b.md"))
+        self.fill()
+        self.assertEqual([d["id"] for d in archive.lost()], [doc])
+
+    def test_what_was_certain_of_one_text_is_not_done_with_another(self):
+        doc, sec = self.shared("# Notes\n")
+        self.file("a.md").rename(self.file("b.md"))
+        with self.assertRaises(archive.Busy):
+            archive.moved(doc, "b.md", ("0" * 64, sec))
+        with self.assertRaises(archive.Busy):
+            archive.moved(doc, "b.md", (archive.docs.digest("wisp", "b.md"), "sec-other"))
+        self.assertEqual(set(self.of("wisp")), {"a.md"})
+
+    def test_an_archive_from_before_asks_too_when_nothing_else_is_to_enter(self):
+        self.instance("moth")
+        self.doc("# Notes\n", "a.md")
+        archive.add("wisp", "a.md")
+        doc = self.of("wisp")["a.md"]["id"]
+        sec = aa.create_section("Together")
+        aa.move(doc, sec, aa.move_preview(doc, sec)["token"])
+        with archive._db() as db:
+            self.assertFalse(archive.Rules(db, "").auto)
+        self.file("a.md").rename(self.file("b.md"))
+        self.fill()
+        self.assertEqual(self.why(), {"b.md": "doubt"})
+
     def test_the_operator_may_say_that_it_was_moved_after_all(self):
         doc, sec = self.shared("# Notes\n")
         self.file("a.md").rename(self.file("b.md"))

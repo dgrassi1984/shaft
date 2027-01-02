@@ -90,14 +90,17 @@ def _follow(name: str, gen: str, until: float) -> None:
     """A document whose file the instance moved goes on with it: the same text, in a folder whose documents enter. Where
     others may read its section, a text that two files may well share proves nothing: the operator decides."""
     with archive._db() as db:
-        rules = archive.Rules(db, gen)
-        if not rules.auto:
-            return
+        auto, rules = archive.Rules(db, gen).auto, archive.Rules(db, gen, True)
         listing = docs.listing(name)
         places = archive._moved_whole(db, name, gen, listing)
+        if not places:
+            return
+        last = {doc: (archive._head(db, doc)[1], db.execute("SELECT section FROM document WHERE id=?", (doc,)).fetchone()[0]) for doc in places}
         sure = {doc for doc, rel in places.items() if _own(db, doc, gen) or _only(db, name, gen, listing, doc, rel)}
+    if not auto:                                                 # an archive from before this, with nothing else to take in
+        start()
     calm = {d["path"]: d for d in listing if abs(time.time() - d["mtime"]) >= archive.CALM_S}
-    out = outside(name, gen) if places else None
+    out = outside(name, gen)
     for doc, rel in places.items():
         if rel in calm and rules.enters(rel) and not known(name, gen, calm[rel], out):       # one that is out may say the same
             if doc not in sure:
@@ -105,7 +108,7 @@ def _follow(name: str, gen: str, until: float) -> None:
                     db.execute("INSERT OR IGNORE INTO left_out VALUES (?, 'doubt', ?, ?, 'moved')", (gen, rel, archive._now()))
                 continue
             try:
-                archive.moved(doc, rel)
+                archive.moved(doc, rel, last[doc])
             except archive.Unavailable:
                 raise
             except (archive.Refused, docs.Refused, OSError) as e:      # the operator can still say so
