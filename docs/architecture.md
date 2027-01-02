@@ -377,6 +377,25 @@ off. A file that disappears leaves its document; one that holds its last text, o
 moved to. Comments follow their file, and one goes only when its file says it was deleted: a comments file that was lost and began
 again takes none away.
 
+The operator can make the archive's version of a document the one that counts (`supervisor/doc_lead.py`, `lead`). Nothing
+leads by itself. `notes/docs/<path>` is then the instance's copy, which it reads and writes as before; every reading
+function of `docs.py` answers the operator with the last accepted version. Only accepted texts enter `doc_history`, and the
+archive takes them from there as it does any other, so its format does not change. Each run, reply and job is a *writer*:
+it locks a file of its own that says what every copy was when it began, and a file nobody locks is a writer that was
+killed. At a writer's end a changed copy becomes the next version; if the operator wrote since the writer began, the two
+are merged (`docs.merge3`). Where both changed the same words the operator's stay and the instance's whole text waits for
+them as a proposal, and so does the text of a writer that failed or was killed, a change nothing explains, one that is no
+valid text, or an old version that would undo an edit of the operator's. Two writers at work share one file, so a text of
+one that fails later may already be a version: never one that undoes the operator. A scheduled job's text is merged from
+what the job published before, not from the file. A copy is replaced by swapping two files (`renameatx_np`), and the one
+that was there is kept until no writer can have it open: what was written into it at the last moment becomes a proposal.
+
+Which documents lead is one file per generation in `archive/leading/`, outside the database, with `writers/`,
+`proposals/` and `aside/` next to it. `release` gives one document or all back to their files, with their last version.
+Putting a backup back does the same first. An older SHAFT knows nothing of it and follows the files, which hold the last
+version except for what a writer had not settled. Deleting an instance asks about the texts that wait, as about any
+document that would be lost.
+
 Documents deleted for good are remembered in the archive (`tombstone`) and beside it (`archive/deleted`, ids and digests
 only), so a backup put back does not bring them back, even when the archive itself was lost.
 

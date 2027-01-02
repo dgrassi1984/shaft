@@ -2502,12 +2502,31 @@ def _archived(d: dict) -> dict:
 
 def _archive(req: Request) -> Response:
     """§10.15: everything in the document archive."""
-    from . import archive
+    from . import archive, doc_lead
     with _archive_refusals():
-        found = archive.listing()
-    at = found["backup"]["at"]
-    return _json(200, {**found, "documents": [_archived(d) for d in found["documents"]],
+        found, led = archive.listing(), doc_lead.states()
+    at, plain = found["backup"]["at"], {"leads": False, "waiting": []}
+    return _json(200, {**found, "can_lead": True,
+                       "documents": [{**_archived(d), **_led(led.get(d["id"], plain))} for d in found["documents"]],
                        "backup": {**found["backup"], "at": at and stamp(at)}})
+
+
+def _led(state: dict) -> dict:
+    return {**state, "waiting": [{**w, "at": stamp(w["at"])} for w in state["waiting"]]}
+
+
+def _archive_waiting(req: Request) -> Response:
+    """A text the instance wrote that waits for the operator, beside the document as it is now."""
+    from . import doc_lead, docs
+    pid = req.query.get("waiting", "")
+    with _archive_refusals():
+        name, rel = doc_lead.place(req.query.get("id", ""))
+        one = next((p for p in doc_lead.proposals(name) if p["id"] == pid and p["path"] == rel), None)
+        if one is None:
+            raise Refusal(404, "not_found", "That text no longer waits for you.")
+        text, sha = docs.read(name, rel)
+        return _json(200, {"id": pid, "at": stamp(one["at"]), "why": one["why"],
+                           "text": doc_lead.proposal_text(name, pid).decode(errors="replace"), "now": text or "", "sha": sha})
 
 
 def _archive_zip_pieces(resources, file):
@@ -2537,10 +2556,11 @@ def _archive_export(req: Request) -> Response:
 
 
 def _archive_doc(req: Request) -> Response:
-    from . import archive
+    from . import archive, doc_lead
     with _archive_refusals():
         d = archive.read(req.query.get("id", ""))
-    return _json(200, {**_archived(d), "threads": [_thread(t, d["sha"], d["text"]) for t in d["threads"]]})
+        led = doc_lead.states().get(d["id"], {"leads": False, "waiting": []})
+    return _json(200, {**_archived(d), **_led(led), "can_lead": True, "threads": [_thread(t, d["sha"], d["text"]) for t in d["threads"]]})
 
 
 def _archive_versions(req: Request) -> Response:
@@ -2585,10 +2605,25 @@ def _archive_folder(req: Request) -> Response:
 
 
 def _archive_change(req: Request) -> Response:
-    from . import archive
+    from . import archive, doc_lead
     data = _body(req)
     doc, action = _str(data, "id", ""), _str(data, "action", "")
     with _archive_refusals():
+        if action in ("lead", "release"):
+            (doc_lead.lead if action == "lead" else doc_lead.release)(*doc_lead.place(doc))
+            return _said("This version counts now. The instance works on a copy." if action == "lead"
+                         else "It follows the instance's file again.")
+        if action in ("accept", "discard"):
+            name, rel = doc_lead.place(doc)
+            pid = _str(data, "waiting", "")
+            if not any(p["id"] == pid and p["path"] == rel for p in doc_lead.proposals(name)):
+                raise Refusal(404, "not_found", "That text no longer waits for you.")
+            if action == "discard":
+                doc_lead.discard(name, pid)
+                return _said("Discarded.")
+            n = doc_lead.accept(name, pid)
+            return _said("It is the document's last version now." + (
+                f" It replaced {n} passage{'s' if n > 1 else ''} written since; the version before has them." if n else ""))
         if action in ("trash", "untrash"):
             archive.trash(doc, action == "trash")
             return _said("Moved to the trash." if action == "trash" else "Out of the trash.")
@@ -2598,7 +2633,7 @@ def _archive_change(req: Request) -> Response:
         if action == "moved":
             archive.moved(doc, _doc_path(_str(data, "path", "")))
             return _said("It follows that file now.")
-    raise Refusal(400, "bad_request", "action is trash, untrash, delete or moved.")
+    raise Refusal(400, "bad_request", "action is trash, untrash, delete, moved, lead, release, accept or discard.")
 
 
 def _thread(t: dict, sha: str, text: str | None = None) -> dict:
@@ -5706,6 +5741,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/archive/version", {"GET": _archive_version}),
     (r"/archive/add", {"POST": _archive_add}),
     (r"/archive/folder", {"POST": _archive_folder}),
+    (r"/archive/waiting", {"GET": _archive_waiting}),
     (r"/archive/change", {"POST": _archive_change}),
     (r"/search/docs", {"GET": _search_docs}),
     (rf"/docs/{N}", {"GET": _docs}),

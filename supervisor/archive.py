@@ -786,6 +786,13 @@ def _there(db, doc: str) -> tuple:
     return row
 
 
+def place(doc: str) -> tuple[str, str, str]:
+    """(instance, generation, path) of the file a document follows, or followed."""
+    with _db() as db:
+        _, _, name, gen, rel = _there(db, doc)
+    return name, gen, rel
+
+
 def trash(doc: str, on: bool = True) -> None:
     """In the trash a document is kept but no longer follows its file; taken out, it catches up."""
     with _db() as db:

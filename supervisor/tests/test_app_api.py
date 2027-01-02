@@ -2697,6 +2697,42 @@ class DocsTest(AppTest):
         self.error(self.api("/app/v1/archive"), 503, "archive_unavailable")
         self.assertIsNone(self.get("/app/v1/docs/wisp")["archive"])
 
+    def test_a_document_whose_version_in_the_archive_counts(self):
+        """§10.15: lead, a text of the instance that waits, taken and discarded, and back to the file."""
+        from supervisor import archive, doc_lead
+        archive._taken.clear()
+        post = lambda data: self.get("/app/v1/archive/change", method="POST", data=data)["said"]
+        self.doc("plan.md", "one\n")
+        path = self.inst / "wisp/notes/docs/plan.md"
+        doc = self.get("/app/v1/archive/add", method="POST", data={"instance": "wisp", "path": "plan.md"})["id"]
+        listed = lambda: self.get("/app/v1/archive")["documents"][0]
+        self.assertIs(self.get("/app/v1/archive")["can_lead"], True)
+        self.assertEqual((listed()["leads"], listed()["waiting"]), (False, []))
+        post({"id": doc, "action": "lead"})
+        for text, action in (("hers\n", "discard"), ("hers too\n", "accept")):
+            writer = doc_lead.Writer("wisp")
+            writer.begin()
+            path.write_text(text)
+            self.assertEqual(self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"], "one\n")
+            writer.end(False)
+            self.assertEqual(path.read_text(), "one\n")
+            detail = self.get(f"/app/v1/archive/doc?id={doc}")
+            [waits] = detail["waiting"]
+            self.assertEqual((detail["leads"], detail["can_lead"], listed()["waiting"]), (True, True, [waits]))
+            one = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
+            self.assertEqual((one["text"], one["now"], one["at"]), (text, "one\n", waits["at"]))
+            post({"id": doc, "action": action, "waiting": waits["id"]})
+            self.error(self.api("/app/v1/archive/change", "POST", {"id": doc, "action": action, "waiting": waits["id"]}),
+                       404, "not_found")
+        self.error(self.api(f"/app/v1/archive/waiting?id={doc}&waiting=x"), 404, "not_found")
+        self.assertEqual((self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"], path.read_text()), ("hers too\n",) * 2)
+        writer = doc_lead.Writer("wisp")
+        writer.begin()
+        self.error(self.api("/app/v1/archive/change", "POST", {"id": doc, "action": "release"}), 409, "refused")
+        writer.end(True)
+        post({"id": doc, "action": "release"})
+        self.assertEqual((listed()["leads"], listed()["waiting"]), (False, []))
+
     def archive_export_staging(self):
         from supervisor import archive
         self.enterContext(mock.patch.object(archive, "KEEP_FREE", 0))

@@ -2119,12 +2119,15 @@ counts as one `skipped`. Older servers ignore the parameter.
 ### 10.15 The document archive
 
 The documents the operator keeps, with every version and comment, whatever later happens to their file or their
-instance. Only the operator sees it: no instance can. For now the file in `notes/docs/` decides and the archive follows
-it, so an archived document is read here and edited where it always was. An older server answers `404 not_found`.
+instance. Only the operator sees it: no instance can. The file in `notes/docs/` decides and the archive follows it, until
+the operator makes the archive's version the one that counts (`lead`): the file is then the instance's copy. Either way a
+document is read here and edited where it always was (§10.2), which shows the version that counts. An older server
+answers `404 not_found`.
 Every route answers `503 archive_unavailable` when the archive cannot be opened or written, with what to do.
 
 **`GET /app/v1/archive`** → `{"documents": [document], "sections": [{id, title, instance}], "folders": {"<n>": [path]},
-"backup": {at, kept, bytes}}`, the last changed first. `instance` in a section is null once its instance was deleted.
+"backup": {at, kept, bytes}, "can_lead": true}`, the last changed first. Offer `lead` and its companions only when
+`can_lead` is true; it is absent from an older server. `instance` in a section is null once its instance was deleted.
 `backup.at` is the last good backup's time or null, `kept` how many there are, `bytes` the archive's size.
 
 **`GET /app/v1/archive/export`** prepares the whole portable archive and streams it as an `application/zip` attachment
@@ -2143,12 +2146,14 @@ A `document`:
 | `file` | str | `there`; `gone` (the file was deleted or moved); `deleted` (its instance was deleted) |
 | `moved_to` | str or null | with `gone`: a file with the same text that is not in the archive. Offer `moved` below |
 | `problem` | str or null | why its latest changes are not in, to show as it is |
+| `leads` | bool | the archive's version counts, and the file is the instance's copy |
+| `waiting` | list | `{id, at, why}`: texts of the instance that did not become a version, for the operator to take or discard |
 | `trashed` | str or null | since when it is in the trash. Show these apart |
 | `added`, `at` | str | when it entered; when its last version was made |
 | `by` | str | who made the last version: `operator` or the instance |
 | `sha`, `bytes`, `versions`, `open_comments` | | of the last version; how many versions; how many open threads |
 
-**`GET /app/v1/archive/doc?id=<id>`** → the document with `text` and `threads` (as §10.2), to read only.
+**`GET /app/v1/archive/doc?id=<id>`** → the document with `text`, `threads` (as §10.2) and `can_lead`, to read only.
 
 **`GET /app/v1/archive/versions?id=<id>`** and **`GET /app/v1/archive/version?id=<id>&n=<version id>`** → as the two
 routes of §10.7 Versions, with every version there ever was since it entered.
@@ -2163,6 +2168,12 @@ is in stays in.
 **`POST /app/v1/archive/change`** `{"id", "action"}` → `{"said": str}`. `trash`: it stops following its file.
 `untrash`: it catches up. `delete`, only from the trash: for good, with every version; backups made before still have
 it until they expire, within four weeks when a backup succeeds every night. `moved`, with `"path"`: it follows that file of its instance from now on.
+`lead`: the archive's version counts from now on. `release`: back to the file, which gets the last version; `409 refused`
+while its instance is working. `accept` and `discard`, with `"waiting"`: take that text as the operator's own version,
+together with what was written since where the two do not meet, or delete it.
+
+**`GET /app/v1/archive/waiting?id=<id>&waiting=<waiting id>`** → `{id, at, why, text, now, sha}`: the text that waits, and
+the document as it is now.
 
 `404 not_found` for an unknown id, version, document or instance.
 

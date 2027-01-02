@@ -456,6 +456,28 @@ def waiting(gen: str) -> list[dict]:
     return [json.loads(p.read_text()) for p in sorted(_folder("proposals", gen).glob("*.json"))]
 
 
+def states() -> dict[str, dict]:
+    """{document id: {"leads", "waiting": [{id, at, why}]}} of every document that leads, or has a text waiting."""
+    found: dict[str, dict] = {}
+    for name in core.instance_names():
+        state, texts = leading(name), proposals(name)
+        if not state and not texts:
+            continue
+        for rel, doc in archive.ids(name).items():
+            waits = [{k: p[k] for k in ("id", "at", "why")} for p in texts if p["path"] == rel]
+            if rel in state or waits:
+                found[doc] = {"leads": rel in state, "waiting": waits}
+    return found
+
+
+def place(doc: str) -> tuple[str, str]:
+    """(instance, path) of a document in the archive whose instance is still there."""
+    name, gen, rel = archive.place(doc)
+    if archive.generation(name) != gen:
+        raise docs.Refused("its instance was deleted")
+    return name, rel
+
+
 def proposal_text(name: str, pid: str) -> bytes:
     _proposal(name, pid)
     return (_folder("proposals", archive.generation(name)) / f"{pid}.text").read_bytes()
