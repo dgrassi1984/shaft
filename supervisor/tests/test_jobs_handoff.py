@@ -318,7 +318,7 @@ class LongJobTest(JobCase):
         self.assertEqual(started, ["a", "short"])
         jobs.tick({}, now, start, ["wisp"], lambda n: "")                   # a ended: b starts at the next tick
         self.assertEqual(started, ["a", "short", "b"])
-        with jobs._long_slot("wisp") as free:                              # `shaft job run` holds to it as well
+        with jobs._slot("long", "wisp") as free:                              # `shaft job run` holds to it as well
             self.assertTrue(free)
             self.assertEqual(jobs.run("wisp", "b"), 3)
         self.assertEqual(self.rows()[-1]["skipped"], "another long job of mine is running")
