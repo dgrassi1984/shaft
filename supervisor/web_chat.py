@@ -1945,6 +1945,9 @@ def _went_on(chat: dict) -> tuple[set[int], dict[int, str], str]:
         else:
             waiting = ""
         said = ""
+    if waiting and len(chat.get("turns") or []) in clears:       # cleared since, and nothing said yet
+        cut.discard(last)
+        waiting = ""
     return cut, before, waiting
 
 

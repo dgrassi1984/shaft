@@ -416,6 +416,8 @@ class PositionTest(AppTest):
             web_chat.warm_voice(chat, "for four")
         body = post.call_args.args[2]
         self.assertEqual(body["text"], "Book the table for four")
+        cleared = {**chat, "clears": [{"turn": len(chat["turns"])}]}         # cleared, and these are its first words
+        self.assertEqual(web_chat._went_on(cleared), (set(), {}, ""))
         chat["turns"].append(turn("user", TS, "for four", shown="for four", via="voice", surface=self.CAR))
         said = self.said(chat)
         self.assertEqual(said[-1]["content"], body["text"])
