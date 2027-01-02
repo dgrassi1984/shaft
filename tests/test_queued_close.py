@@ -10,7 +10,7 @@ from unittest import mock
 
 
 def setUpModule():
-    global agent, config, live, Reply, LLMError, State
+    global agent, config, live, Reply, LLMError, Truncated, State
     modules = mock.patch.dict(sys.modules)
     modules.start()
     unittest.addModuleCleanup(modules.stop)
@@ -19,7 +19,7 @@ def setUpModule():
             del sys.modules[name]
     agent, config, live = (importlib.import_module(f"shaft.{name}") for name in ("agent", "config", "live"))
     llm = importlib.import_module("shaft.llm")
-    Reply, LLMError = llm.Reply, llm.LLMError
+    Reply, LLMError, Truncated = llm.Reply, llm.LLMError, llm.Truncated
     State = importlib.import_module("shaft.state").State
 
 
@@ -505,6 +505,52 @@ class QueuedCloseTest(unittest.TestCase):
                 self.assertEqual(episode["queued_closed"], [row(READY)])
                 self.assertNotIn("queued_refused", episode)
                 self.assertEqual(len(self.promises()), before + 1)
+
+    def test_cancelled_commitment_leaves_work_open_though_another_is_named(self):
+        self.queue(READY, WAITING)
+        ids = []
+
+        def draft():
+            for _ in range(2):
+                made = live.commitments.add(self.root, {**PROMISE, "inbox_file": MESSAGE}, "cycle", live.clock.now())
+                ids.append(live.commitments.ID.search(made)[0])
+            return finish([row(READY, "committed", f"Held by {ids[0]}, beside {ids[1]}"), row(WAITING, "invalid")])
+
+        def cancel():
+            return [{"name": "settle_commitment", "arguments": json.dumps(
+                {"id": ids[0], "status": "void", "evidence": "No longer needed"})}]
+
+        episode = self.cycle(draft, cancel, [], steps=3)
+        self.assertEqual(episode["queued_closed"], [])
+        self.assertIn(ids[0], next(r["why"] for r in episode["queued_refused"] if r["file"] == READY))
+        self.assertWaiting(READY)
+
+    def test_cut_off_correction_keeps_the_draft(self):
+        self.queue(READY, WAITING)
+
+        def cut_off():
+            raise Truncated("The answer was cut off.")
+
+        with self.assertRaises(Truncated):
+            self.cycle(finish([row(READY), row(WAITING, "invalid")], commitments=[PROMISE]), cut_off, steps=3)
+        episode = self.state.last_episode()
+        self.assertIsNotNone(episode)
+        self.assertEqual(episode["finish"]["what_happened"], REPORT["what_happened"])
+        self.assertEqual(episode["queued_closed"], [])
+        self.assertEqual(episode["inbox_left"], [READY, WAITING])
+        self.assertFalse(self.archived(READY))
+        self.assertEqual(self.promises(), [])
+
+    def test_goal_that_is_not_text_is_refused_and_the_report_kept(self):
+        for field in ("goal", "success_criterion"):
+            with self.subTest(field):
+                self.told.clear()
+                declare = [{"name": "declare_intent", "arguments": json.dumps(
+                    {"goal": "Check the shed", "success_criterion": "Send the result", "confidence": 80,
+                     "origin": "self", field: {"task": "inspect"}})}]
+                episode = self.cycle(declare, finish([]), steps=2)
+                self.assertRefused(self.told[1][0], "goal", "text")
+                self.assertEqual(episode["finish"], REPORT)
 
 
 if __name__ == "__main__":

@@ -205,6 +205,13 @@ class _QueuedError(ValueError):
         self.refused, self.closed = refused, closed
 
 
+def _holding(how: str, state: State) -> set[str]:
+    """The open commitments `how` names."""
+    ledger = commitments.fold(state.root, clock.now())
+    return {cid for cid in re.findall(r"\b" + commitments.ID.pattern + r"\b", how)
+            if ledger.get(cid, {}).get("status") in ("open", "overdue")}
+
+
 def check_queued(value, pending: dict, state: State) -> list[dict]:
     if not isinstance(value, list):
         raise _QueuedError([{"file": "queued", "why": "must be an array"}], [])
@@ -231,12 +238,11 @@ def check_queued(value, pending: dict, state: State) -> list[dict]:
             elif outcome == "committed":
                 # A plan to create a commitment later still leaves the work without a record.
                 try:
-                    ledger = commitments.fold(state.root, clock.now())
+                    holding = _holding(how, state)
                 except Exception as e:   # whatever stops me reading it, the other rows and my report stand
                     why.append(f"could not check commitments ledger ({_queued_label(str(e), 180)})")
                 else:
-                    ids = re.findall(r"\b" + commitments.ID.pattern + r"\b", how)
-                    if not any(ledger.get(cid, {}).get("status") in ("open", "overdue") for cid in ids):
+                    if not holding:
                         why.append("outcome committed needs the id of an existing open commitment in how")
         if why:
             refused.append({"file": file if file.strip() else entry, "why": "; ".join(why)})
@@ -555,6 +561,8 @@ def run(cfg, state: State, client: Client) -> str:
             conf = None   # the supervisor combines these; the instance never supplies the combined probability
         else:
             conf = int(args.get("confidence", -1))
+        if any(args.get(k) and not isinstance(args[k], str) for k in ("goal", "success_criterion")):
+            return "ERROR: goal and success_criterion must be text"
         if not args.get("goal") or not args.get("success_criterion") or (mode != "clauses" and not 0 <= conf <= 100):
             return "ERROR: need goal, success_criterion and confidence 0-100"
         length = len(args["success_criterion"])
@@ -717,7 +725,14 @@ def run(cfg, state: State, client: Client) -> str:
         report = finish_report(args, met, delivered, closed)
         promised = commitments.clean(args.get("commitments")) if toolbox.commit_source else []
         if refused:
-            draft = report, promised, refused
+            held_by = {}        # the commitments each row rests on now: one settled before I end no longer holds it
+            for row in closed:
+                if row["outcome"] == "committed":
+                    try:
+                        held_by[row["file"]] = _holding(row["how"], state)
+                    except Exception as e:
+                        held_by[row["file"]] = {f"(not read: {type(e).__name__})"}      # unknown: the work stays open
+            draft = report, promised, refused, held_by
             errors = _clip(_queued_error_text(refused), 2000)
             choices = ("files that can be closed here: " + _clip(", ".join(map(_queued_label, pending)), 1000) if pending
                        else "no files can be closed here")
@@ -949,7 +964,8 @@ def run(cfg, state: State, client: Client) -> str:
         # The model failed for good after its retries (#241: a hung call lost 34 tool calls of work on 11-16): this
         # cycle still writes its record of what it did, so my next cycle's hand-off has it, then ends as a failure.
         # Leave the inbox unread except for queue items with a confirmed answer.
-        if getattr(e, "outcome", None) is None and not sent:
+        # An answer cut off carries no outcome; a report I had drafted before it is kept all the same.
+        if getattr(e, "outcome", None) is None and not sent and draft is None:
             raise
         failure = e
         outcome = getattr(e, "outcome", None) or agent.Outcome(None, "llm_error", assistant_turns(messages))
@@ -966,7 +982,7 @@ def run(cfg, state: State, client: Client) -> str:
 
     queued_refused = []
     if record["finish"] is None and draft is not None:
-        report, promised, refused = draft
+        report, promised, refused, held_by = draft
         queued_refused += refused
         # Work may have been withdrawn or answered since I made this report, and a commitment that held it settled.
         rows = []
@@ -974,12 +990,18 @@ def run(cfg, state: State, client: Client) -> str:
             if row["file"] not in pending or row["file"] in receipts:
                 continue
             try:
-                if (state.root / "inbox" / row["file"]).is_file():
-                    rows += check_queued([row], pending, state)
+                if not (state.root / "inbox" / row["file"]).is_file():
+                    continue
+                checked = check_queued([row], pending, state)
+                settled = held_by[row["file"]] - _holding(row["how"], state) if row["file"] in held_by else set()
+                if settled:
+                    queued_refused.append({"file": row["file"], "why": f"no longer held by {', '.join(sorted(settled))}"})
+                else:
+                    rows += checked
             except _QueuedError as e:
                 queued_refused += e.refused
-            except OSError as e:
-                queued_refused.append({"file": row["file"], "why": f"could not check its file ({_queued_label(str(e), 180)})"})
+            except Exception as e:
+                queued_refused.append({"file": row["file"], "why": f"could not be checked again ({_queued_label(str(e), 180)})"})
         if rows:
             report["queued"] = rows
         keep_finish(report, [] if failure else promised)
@@ -1036,7 +1058,7 @@ def run(cfg, state: State, client: Client) -> str:
             closed.append(row)
             closed_names.add(name)
     if failure and getattr(failure, "outcome", None) is None:
-        if not closed:
+        if not closed and not fin:
             raise failure
         failure.outcome = outcome
     if stale := notes.corrected() & closed_names:      # what I sent answered it as it was before he corrected it
