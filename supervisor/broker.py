@@ -3776,6 +3776,12 @@ class Broker:
         last = max((i for i, t in enumerate(turns) if t["role"] == "assistant"), default=-1)
         return any(t.get("page") for t in turns[last + 1:])
 
+    def _message_began(self) -> str:
+        """When the message this reply answers began, if the operator said it in pieces (web_chat.message_began)."""
+        from . import web_chat
+        chat = web_chat.load(cid) if self.talk_id and (cid := self._own_thread()) else None
+        return web_chat.message_began(chat) if chat else ""
+
     def _request_context(self, chat, since):
         from . import superseded
         turns = chat.get("turns") or []
@@ -7572,7 +7578,7 @@ class Broker:
         if self._only_a_page_asked():
             raise outbox.Refused("not sent: a page wrote the message you are answering, not the operator. He sends the "
                                  "draft from its card")
-        if why := outbox.sendable(draft, self.talk_id, self.turn):
+        if why := outbox.sendable(draft, self.talk_id, self.turn, self._message_began()):
             note = outbox.edited_note(self.name, draft) if draft["state"] == "sent" else ""
             raise outbox.Refused(f"not sent: {why}" + ("\n\n" + note if note else ""))
         alias = draft["account"]
