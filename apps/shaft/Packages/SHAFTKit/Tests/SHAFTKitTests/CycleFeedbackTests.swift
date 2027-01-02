@@ -156,6 +156,8 @@ struct CycleFeedbackTests {
         #expect(store.ratingError?.message == "Try again.")
         #expect(store.feedbackText(for: "plans") == "second line")
 
+        // iOS changes the field again on the retry: the same words still go under the first id.
+        store.setFeedbackText("Second", for: "plans")
         await store.sendFeedback(page: "plans", quote: quote, cid: nil, text: textAtSend)
         await store.sendFeedback(page: "plans", quote: quote, cid: nil, text: "Other words")
         let forms = try server.requests.map { request in

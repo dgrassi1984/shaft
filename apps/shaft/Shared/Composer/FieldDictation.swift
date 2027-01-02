@@ -307,7 +307,7 @@ final class FieldDictation {
     }
 
     /// Undo a change the system made in the held field.
-    private func putBackHeld() {
+    func putBackHeld() {
         guard let heldField, let text = held.restored(from: heldField.wrappedValue) else { return }
         heldField.wrappedValue = text
     }
@@ -323,12 +323,13 @@ final class FieldDictation {
         awaited += 1
         defer {
             awaited -= 1
-            if awaited == 0 { releaseHeld() }
+            // Whoever waited reads the field next.
+            if awaited == 0 { releaseHeld() } else { putBackHeld() }
         }
         if phase == .listening { _ = beginFinishing() }
         guard phase == .refining, let task = refineTask else {
             if phase != .idle {
-                stopNow()
+                endRun()                                 // not stopNow: the field is held until this returns
                 await release()
             }
             return problem == nil
@@ -448,6 +449,10 @@ final class FieldDictation {
     /// Stop writing at once, for a send that reads the field next; the microphone is let go right after.
     func stopNow() {
         releaseHeld()
+        endRun()
+    }
+
+    private func endRun() {
         generation += 1
         cancelRefinement()
         if phase != .idle { phase = .idle }

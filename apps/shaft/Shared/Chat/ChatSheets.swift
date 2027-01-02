@@ -138,6 +138,7 @@ struct RatingSheet: View {
     @State private var reason = ""
     @State private var submission: RatingSubmission?
     @State private var busy = false
+    @State private var cancelled = false
     @State private var dictation = FieldDictation()
     @FocusState private var focused: Bool
     private var showsNotNeeded: Bool { target.thumb == "down" && !cycle }
@@ -199,7 +200,7 @@ struct RatingSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
             }
             .onAppear {
                 reason = target.reason
@@ -217,13 +218,20 @@ struct RatingSheet: View {
         return "Sent, it goes with your next message in this chat (or to its inbox); kept, it stays with you."
     }
 
+    /// A rating that waits for its last words is not sent after Cancel.
+    private func cancel() {
+        cancelled = true
+        dictation.stopNow()
+        dismiss()
+    }
+
     private func finish(send: Bool) {
         guard !busy else { return }
         dictation.hold($reason)
         busy = true
         Task {
             defer { busy = false }
-            guard await dictation.finishForSend(timeout: .seconds(4)) else { return }
+            guard await dictation.finishForSend(timeout: .seconds(4)), !cancelled else { return }
             var result = submission ?? RatingSubmission(target)
             await result.finish(reason: reason, send: send)
             submission = result

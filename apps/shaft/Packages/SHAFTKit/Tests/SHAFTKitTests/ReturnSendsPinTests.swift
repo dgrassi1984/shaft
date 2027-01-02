@@ -39,7 +39,16 @@ struct ReturnSendsPinTests {
         let field = try source("Composer/FieldDictation.swift")
         #expect(field.contains("if heldField != nil { return putBackHeld() }"))
         #expect(field.contains("flushing, let field else { return }\n        putBackHeld()"))
-        #expect(field.contains("if awaited == 0 { releaseHeld() }"))
+        #expect(field.contains("if awaited == 0 { releaseHeld() } else { putBackHeld() }"))
+        // A start that Send ends keeps the field held until its caller reads it.
+        #expect(field.contains("endRun()                                 // not stopNow"))
+        #expect(field.contains("putBackHeld()\n            let current = target.wrappedValue"))
+        // Held before it is disabled.
+        let comment = try source("Documents/CommentViews.swift")
+        #expect(comment.contains("dictation.hold($entry.text) }\n        entry.submitted = true"))
+        #expect(try source("Artifacts/ArtifactsPanel.swift").contains("draft.finishing = false\n        draft.dictation.putBackHeld()"))
+        // Cancel while a rating waits for its last words sends nothing.
+        #expect(try source("Chat/ChatSheets.swift").contains("finishForSend(timeout: .seconds(4)), !cancelled else"))
         #expect(field.contains("held.wrote(value)"))
     }
 

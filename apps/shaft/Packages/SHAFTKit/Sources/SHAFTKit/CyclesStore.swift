@@ -34,7 +34,8 @@ public final class CyclesStore {
 
     private struct FeedbackDraft {
         var text: String
-        var mid: String?
+        /// The words of the last send and its id: only the same words go again under it.
+        var sent: (answer: String, mid: String)?
     }
 
     private var feedbackDrafts: [String: FeedbackDraft] = [:]
@@ -219,10 +220,7 @@ public final class CyclesStore {
 
     public func setFeedbackText(_ text: String, for page: String) {
         guard !sendingFeedback.contains(page) else { return }
-        let draft = feedbackDrafts[page]
-        // Changed words are a new message: under the id of a send whose answer was lost they would be dropped.
-        let same = draft.map { Self.answer($0.text) == Self.answer(text) } ?? false
-        feedbackDrafts[page] = FeedbackDraft(text: text, mid: same ? draft?.mid : nil)
+        feedbackDrafts[page] = FeedbackDraft(text: text, sent: feedbackDrafts[page]?.sent)
     }
 
     private static func answer(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -233,9 +231,11 @@ public final class CyclesStore {
         guard let draftText = text ?? draft?.text else { return }
         let answer = Self.answer(draftText)
         guard !answer.isEmpty else { return }
-        let previousMid = draft.flatMap { Self.answer($0.text) == answer ? $0.mid : nil }
-        let mid = previousMid ?? OutgoingMessage.newMid()
-        feedbackDrafts[page] = FeedbackDraft(text: draftText, mid: mid)
+        // Changed words are a new message: under the id of a send whose answer was lost they would be dropped. The same
+        // words keep it, whatever the field read in between (iOS changes it after Send), or they would arrive twice.
+        let sent = draft?.sent
+        let mid = sent?.answer == answer ? sent?.mid ?? OutgoingMessage.newMid() : OutgoingMessage.newMid()
+        feedbackDrafts[page] = FeedbackDraft(text: draftText, sent: (answer, mid))
         sendingFeedback.insert(page)
         defer { sendingFeedback.remove(page) }
         do {

@@ -1015,6 +1015,7 @@ struct ArtifactPageView: View {
         guard pageDraft === draft, !draft.sending else { return }
         if changed, draft.closing { return }
         draft.finishing = false
+        draft.dictation.putBackHeld()
         draft.proposal.finish(sent: false)
         guard changed, draft.dictation.hasPendingAudio else {
             if changed { pendingPageChange = PageChange(editedText: draft.edited ? draft.text : nil) }
