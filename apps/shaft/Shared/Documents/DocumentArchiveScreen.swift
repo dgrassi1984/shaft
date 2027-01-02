@@ -778,6 +778,7 @@ struct ArchivedDocumentView: View {
                 Spacer()
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.canvas)
         .modifier(ArchivePageTitle(title: detail?.document.title
                                    ?? String(localized: "Archived Document", table: "DocumentArchive")) {
