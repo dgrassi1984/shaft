@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 import WebKit
 
@@ -60,6 +60,50 @@ struct CodeCopyTests {
             let shown = try await view.evaluateJavaScript("ShaftCodeCopy.place()", in: nil, contentWorld: CodeCopy.world)
             #expect(shown as? Int == 1, "at \(zoom)")
         }
+    }
+
+    /// The whole press, through WebKit: the code is copied, the check shows, and the page never hears of it.
+    @Test func aRealClickCopiesAndThePageHearsNothing() async throws {
+        var copied: [String] = []
+        let view = try await page("""
+            <body style="margin:20px;font:14px system-ui"><p>A page</p><pre style="background:#8882;padding:12px">if ready:\n    go()</pre>
+            <script>window.heard = 0;
+            for (const type of ['pointerdown', 'mousedown', 'click']) addEventListener(type, () => heard++, true);</script></body>
+            """) { copied.append($0) }
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 600, height: 500), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderBack(nil)
+        defer { window.close() }
+        #expect(try await view.evaluateJavaScript("ShaftCodeCopy.place()", in: nil, contentWorld: CodeCopy.world) as? Int == 1)
+        let place = try await view.evaluateJavaScript("""
+            (() => { const r = document.querySelector('pre').getBoundingClientRect(); return [r.right - 20, r.top + 20]; })()
+            """) as? [Double]
+        let point = try #require(place)
+        try await snapshot(view, "code-copy-before")
+
+        let at = view.convert(NSPoint(x: point[0], y: view.isFlipped ? point[1] : view.bounds.height - point[1]), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(
+                with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while copied.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(copied == ["if ready:\n    go()"])
+        #expect(try await view.evaluateJavaScript("heard") as? Int == 0)
+        try await Task.sleep(for: .milliseconds(150))
+        try await snapshot(view, "code-copy-after")
+    }
+
+    /// A picture of the page in `$SHAFT_TEST_SHOTS`, when that is set.
+    private func snapshot(_ view: WKWebView, _ name: String) async throws {
+        guard let folder = ProcessInfo.processInfo.environment["SHAFT_TEST_SHOTS"] else { return }
+        let image = try await view.takeSnapshot(configuration: nil)
+        let data = image.tiffRepresentation.flatMap(NSBitmapImageRep.init)?.representation(using: .png, properties: [:])
+        try data?.write(to: URL(filePath: folder).appending(path: "\(name).png"))
     }
 
     /// A page with the production install, and the script as it is bundled: this test bundle has no app around it.
