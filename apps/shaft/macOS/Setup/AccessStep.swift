@@ -95,6 +95,18 @@ struct AccessStepView: View {
                     }
                 }
             }
+            if let archive = steps.access?.archive, let store = session.store,
+               let instance = setup.state.createdInstance {
+                group(String(localized: "Document archive", table: "DocumentArchive")) {
+                    ArchiveAccessRows(archive: archive) { grant in
+                        steps.setArchiveGrant(grant, name: instance, store: store)
+                    }
+                    .disabled(steps.busy)
+                    if let failure = steps.savingArchiveGrant.failure {
+                        Text(failure).foregroundStyle(Color.warning)
+                    }
+                }
+            }
             google
             group("Elsewhere") {
                 row(.web, detail: "Search the web through ScrapeBadger. The key is SHAFT's, for every instance: "
@@ -484,7 +496,7 @@ struct AccessStepView: View {
                     settingUpGoogle = true
                 }
                 .disabled(steps.googleChosen.isEmpty || problem != nil || steps.granting.running
-                          || steps.savingBrowserGrant.running)
+                          || steps.savingBrowserGrant.running || steps.savingArchiveGrant.running)
                 if steps.googleChosen.isEmpty {
                     Text("Tick what \(name) may read in Google first.")
                         .font(.caption).foregroundStyle(Color.textSecondary)

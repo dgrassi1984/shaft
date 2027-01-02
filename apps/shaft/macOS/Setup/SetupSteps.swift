@@ -98,6 +98,7 @@ final class SetupSteps {
     var remarkableCode = ""
     private(set) var granting: Work = .idle
     private(set) var savingBrowserGrant: Work = .idle
+    private(set) var savingArchiveGrant: Work = .idle
     /// The row being applied now, and the row the last failure stopped at.
     private(set) var grantingRow: AccessRow?
     private(set) var failedRow: AccessRow?
@@ -134,7 +135,7 @@ final class SetupSteps {
     /// Something of the step on screen runs: Back and Continue wait.
     var busy: Bool {
         [saving, testing, signingIn, loadingDrives, loadingModels, creating, loadingAccess, granting, loadingSettings,
-         savingBrowserGrant, savingAlone, greeting].contains(.running) || google.busy
+         savingBrowserGrant, savingArchiveGrant, savingAlone, greeting].contains(.running) || google.busy
     }
 
     // MARK: - Lifecycle
@@ -167,6 +168,7 @@ final class SetupSteps {
          greeting) = (.idle, .idle, .idle, .idle, .idle, .idle, .idle, .idle, .idle, .idle)
         (models, loadingModels) = (nil, .idle)
         savingBrowserGrant = .idle
+        savingArchiveGrant = .idle
         (coverage, saved, check, checked, settings, restarting) = (nil, nil, nil, nil, nil, nil)
         clearLoginDetails()
         (signedIn, drives, capText) = (false, [], "")
@@ -545,6 +547,15 @@ final class SetupSteps {
         }
     }
 
+    func setArchiveGrant(_ grant: AccessGrant, name: String, store: InstancesStore) {
+        guard accessPrepared == name, !busy else { return }
+        perform("archive-grant", \.savingArchiveGrant, store: store) { [weak self] client, current in
+            let fresh = try await client.grantAccess(name, grant)
+            guard current(), let self, self.accessPrepared == name else { return }
+            self.access?.archive = fresh.archive
+        }
+    }
+
     func updateLinkedBrowsers(_ linked: [AccessResponse.BrowserTabs.LinkedBrowser], name: String) {
         guard accessPrepared == name else { return }
         access?.browserTabs?.linked = linked
@@ -566,7 +577,8 @@ final class SetupSteps {
     /// stops there with its real words (Try again sends what is left, never a row already applied); all applied, the
     /// wizard goes on. A key or a token is held only until its route has it.
     func applyAccess(store: InstancesStore?, setup: MacSetup) {
-        guard !savingBrowserGrant.running, let name = setup.state.createdInstance, accessPrepared == name else { return }
+        guard !savingBrowserGrant.running, !savingArchiveGrant.running,
+              let name = setup.state.createdInstance, accessPrepared == name else { return }
         let rows = AccessRow.applied.filter { $0.isAvailable(in: access) && accessChecked.contains($0) && !isOn($0) }
         failedRow = nil
         perform("access", \.granting, store: store) { [weak self] client, current in
@@ -691,7 +703,7 @@ final class SetupSteps {
 
     /// "Skip all": on to "How it works alone", granting nothing; a key or a token typed here is dropped.
     func skipAccess(setup: MacSetup) {
-        guard !granting.running, !savingBrowserGrant.running else { return }
+        guard !granting.running, !savingBrowserGrant.running, !savingArchiveGrant.running else { return }
         (webKey, telegramToken, failedRow) = ("", "", nil)
         if granting.failure != nil { granting = .idle }
         setup.go(to: setup.state.adding ? .alone : .voiceAndScreen)

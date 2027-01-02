@@ -290,6 +290,126 @@ struct DocumentArchiveTests {
         #expect(requests[4].json as? [String: String] == ["id": id, "action": "discard", "waiting": "p1"])
     }
 
+    @Test func decodesOptionalSharingFields() throws {
+        struct Fixture: Decodable {
+            let listing: DocumentArchive
+            let access: AccessResponse
+            let waiting: ArchivedWaitingTextDetail
+        }
+        let url = try #require(Bundle.module.url(forResource: "archive-sharing", withExtension: "json", subdirectory: "Fixtures"))
+        let data = try Data(contentsOf: url)
+        let sample = try SHAFTJSON.decoder().decode(Fixture.self, from: data)
+        #expect(sample.listing.canShare == true)
+        #expect(sample.listing.readers?.first?.level == .read)
+        #expect(sample.listing.sections.first?.own == true)
+        #expect(sample.listing.sections.first?.readers?.map(\.via) == ["all", "section"])
+        #expect(sample.access.archive?.sections.first?.level == .propose)
+        #expect(sample.access.archive?.all == nil)
+        #expect(sample.waiting.by == "example-writer")
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let waitingJSON = try #require(object["waiting"])
+        let waitingRow = try SHAFTJSON.decoder().decode(ArchivedWaitingText.self,
+                                                       from: JSONSerialization.data(withJSONObject: waitingJSON))
+        #expect(waitingRow.by == "example-writer")
+
+        let old = try decode(DocumentArchive.self, """
+            {"sections":[{"id":"sec_reference","title":"Reference"}],"documents":[],"folders":{},
+             "backup":{"at":null,"kept":0,"bytes":0}}
+            """)
+        #expect(old.canShare == nil)
+        #expect(old.readers == nil)
+        #expect(old.sections.first?.own == nil)
+        #expect(old.sections.first?.readers == nil)
+
+        var access = try #require(object["access"] as? [String: Any])
+        for archive in [nil, NSNull()] as [NSNull?] {
+            access["archive"] = archive
+            let answer = try SHAFTJSON.decoder().decode(AccessResponse.self, from: JSONSerialization.data(withJSONObject: access))
+            #expect(answer.archive == nil)
+        }
+        let waiting = try decode(ArchivedWaitingText.self, """
+            {"id":"waiting_example","at":"2027-01-02T09:00:00Z","why":"Waiting"}
+            """)
+        #expect(waiting.by == nil)
+        let ownText = try decode(ArchivedWaitingText.self, """
+            {"id":"waiting_example","at":"2027-01-02T09:00:00Z","why":"Waiting","by":""}
+            """)
+        #expect(ownText.by == "")
+    }
+
+    @Test func sendsSectionChangesAndArchiveGrantBodies() async throws {
+        let server = StubServer { request in
+            if request.path == "/app/v1/archive/section" {
+                return .json(200, request.json?["delete"] as? Bool == true
+                    ? #"{"said":"The section is gone."}"# : #"{"id":"sec_reference"}"#)
+            }
+            return .json(200, """
+                {"instance":"example","browser":{"run":false},"web_search":false,"telegram":false,
+                 "mail":[],"calendar":[],"drive":[],"chat":[],"google_accounts":[]}
+                """)
+        }
+        let client = server.client
+        #expect(try await client.saveArchiveSection(title: "Reference").id == "sec_reference")
+        _ = try await client.saveArchiveSection(id: "sec_reference", title: "Later")
+        _ = try await client.deleteArchiveSection("sec_reference")
+        let grants: [(String?, ArchiveLevel?)] = [
+            ("sec_reference", .read), (nil, .write), ("sec_reference", nil), (nil, nil)
+        ]
+        for (section, level) in grants {
+            _ = try await client.grantAccess("example", .archive(section: section, level: level))
+        }
+        let requests = server.requests
+        #expect(requests.map(\.method) == Array(repeating: "POST", count: 7))
+        #expect(requests.map(\.path) == Array(repeating: "/app/v1/archive/section", count: 3)
+                + Array(repeating: "/app/v1/access/example", count: 4))
+        let bodies: [[String: Any]] = [
+            ["title": "Reference"],
+            ["id": "sec_reference", "title": "Later"],
+            ["id": "sec_reference", "delete": true],
+            ["grant": "archive", "action": "grant", "what": "sec_reference", "level": "read"],
+            ["grant": "archive", "action": "grant", "all": true, "level": "write"],
+            ["grant": "archive", "action": "revoke", "what": "sec_reference"],
+            ["grant": "archive", "action": "revoke", "all": true],
+        ]
+        for (request, body) in zip(requests, bodies) {
+            #expect(NSDictionary(dictionary: request.json ?? [:]) == NSDictionary(dictionary: body))
+        }
+    }
+
+    @Test func changedMoveFetchesAnotherPreviewAndWaitsForConfirmation() async throws {
+        let old = try decode(ArchiveMovePreview.self, """
+            {"title":"Field notes","section":"sec_reference","to":"Reference","token":"old",
+             "gains":[],"loses":[],"changes":[],"keeps_file":null}
+            """)
+        let server = StubServer { request in
+            guard request.path == "/app/v1/archive/move" else { return .json(404, "{}") }
+            if request.method == "GET" {
+                return .json(200, """
+                    {"title":"Field notes","section":"sec_reference","to":"Reference","token":"fresh",
+                     "gains":[{"instance":"example","level":"propose"}],"loses":[],"changes":[],
+                     "keeps_file":"example-writer"}
+                    """)
+            }
+            if request.json?["token"] as? String == "old" {
+                return .json(409, #"{"error":{"code":"changed","message":"Who sees it changed."}}"#)
+            }
+            return .json(200, #"{"said":"Moved."}"#)
+        }
+        let client = server.client
+        let fresh = try #require(try await client.confirmArchiveMove("doc_example", preview: old))
+        #expect(fresh.gains.first?.level == .propose)
+        #expect(fresh.keepsFile == "example-writer")
+        #expect(server.requests.map(\.method) == ["POST", "GET"])
+        #expect(server.requests.last?.query("section") == "sec_reference")
+        #expect(server.requests.last?.query("id") == "doc_example")
+        #expect(try await client.confirmArchiveMove("doc_example", preview: fresh) == nil)
+        #expect(server.requests.map(\.method) == ["POST", "GET", "POST"])
+        #expect(server.requests[0].json as? [String: String] ==
+                ["id": "doc_example", "section": "sec_reference", "token": "old"])
+        #expect(server.requests[2].json as? [String: String] ==
+                ["id": "doc_example", "section": "sec_reference", "token": "fresh"])
+    }
+
     private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         try SHAFTJSON.decoder().decode(type, from: Data(json.utf8))
     }

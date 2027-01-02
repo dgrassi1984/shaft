@@ -1348,6 +1348,17 @@ def setup(base: Path, port: int):
         if not args:
             raise ValueError("fixture command needs a verb")
         verb = args[0]
+        if verb == "archive" and len(args) == 5 and args[1] == "access":
+            from supervisor import archive, archive_access
+            _, _, name, section, level = args
+            if name not in names():
+                return False, f"no instance named {name!r}"
+            try:
+                archive_access.change_access(name, archive_access.ALL if section == "all" else section,
+                                             None if level == "off" else level)
+            except (archive.Refused, OSError) as exc:
+                return False, f"refused: {exc}"
+            return True, "Archive access saved."
         if verb == "docs":
             out = []
             name, action, path = args[1:4]
@@ -2359,8 +2370,8 @@ def _invite_approval(name: str, title: str) -> dict:
 
 
 def seed(base: Path, web, web_chat, messages) -> None:
-    from supervisor import (allowances, calendar_proposals, core, doc_comments, event_threads, feedback,
-                            reminder_threads, reminders)
+    from supervisor import (allowances, archive, archive_access, calendar_proposals, core, doc_comments, doc_lead,
+                            event_threads, feedback, reminder_threads, reminders)
     if (base / "seeded").exists():
         return
     inst = base / "instances"
@@ -2405,6 +2416,12 @@ def seed(base: Path, web, web_chat, messages) -> None:
     (docs_dir / "plans").mkdir(exist_ok=True)
     (docs_dir / "plans" / "q4.md").write_text("# Q4 plan\n\nShip the nightly report.\n")
     (inst / "wisp" / "notes" / "docs" / "garden.md").write_text("# Garden\n\nWater the basil.\n")
+
+    doc = archive.add("wisp", "garden.md")
+    archive_access.create_section("Reference")
+    sha = archive.read(doc)["sha"]
+    doc_lead.propose("wisp", archive.generation("wisp"), "garden.md", doc,
+                     b"# Garden\n\nWater the basil. Check the soil first.\n", sha, sha, "asks", by="tundra")
 
     cid = "web-3f9a1c0d7e2b4a65"
     yesterday = "web-77ab02c4e9d15f30"

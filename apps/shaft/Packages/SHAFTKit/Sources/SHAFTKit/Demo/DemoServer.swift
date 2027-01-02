@@ -370,6 +370,11 @@ private final class DemoState: @unchecked Sendable {
     private var calendarMuted: Set<String> = []
     private var eventStart: Date { now.addingTimeInterval(2 * 3600) }
     private var eventEnd: Date { eventStart.addingTimeInterval(3600) }
+    private var archiveSections = ["sec_notes": "Notes", "sec_reference": "Reference"]
+    private var archiveGrants: [String: [String: ArchiveLevel]] = [:]
+    private var archiveDocumentSection = "sec_notes"
+    private var archiveRevision = 0
+    private var archiveWaiting = true
     private var askFirstEnabled: Set<String> = []
     private static let sampleAllowanceID = "a-0123456789ab"
     private var sampleAllowanceStopped = false
@@ -1559,6 +1564,130 @@ private final class DemoState: @unchecked Sendable {
         return (filename, Data(body[headerEnd.upperBound..<end.lowerBound]))
     }
 
+    private func archiveReaders(_ section: String?) -> [[String: String]] {
+        let levels = ArchiveLevel.allCases.reversed()
+        return names.compactMap { name in
+            let all = archiveGrants[name]?["*"]
+            let direct = section.flatMap { archiveGrants[name]?[$0] }
+            guard let level = levels.first(where: { $0 == all || $0 == direct }) else { return nil }
+            var reader = ["instance": name, "level": level.rawValue]
+            if section != nil { reader["via"] = level == direct ? "section" : "all" }
+            return reader
+        }
+    }
+
+    private func archiveAccessJSON(_ name: String) -> [String: Any] {
+        let grants = archiveGrants[name, default: [:]]
+        return ["all": grants["*"].map { $0.rawValue as Any } ?? NSNull(),
+                "sections": archiveSections.keys.sorted().map { id -> [String: Any] in
+                    ["id": id, "title": archiveSections[id]!,
+                     "level": grants[id].map { $0.rawValue as Any } ?? NSNull()]
+                }]
+    }
+
+    private func setDemoArchiveAccess(_ name: String, json: [String: Any]) -> DemoResponse {
+        let all = json["all"] as? Bool == true
+        let section = json["what"] as? String
+        guard all ? section == nil : section.flatMap({ archiveSections[$0] }) != nil else {
+            return .error(400, code: "bad_request", message: "Choose an archive section or the whole archive.")
+        }
+        let action = json["action"] as? String
+        let level = (json["level"] as? String).flatMap(ArchiveLevel.init(rawValue:))
+        guard (action == "grant" && level != nil) || (action == "revoke" && json["level"] == nil) else {
+            return .error(400, code: "bad_request", message: "Choose an archive access level.")
+        }
+        archiveGrants[name, default: [:]][section ?? "*"] = level
+        archiveRevision += 1
+        return .json(accessJSON(name))
+    }
+
+    private func archiveResponse(_ method: String, route: [String], query: [URLQueryItem],
+                                 json: [String: Any]) -> DemoResponse {
+        func value(_ key: String) -> String? { query.first { $0.name == key }?.value }
+        let id = "doc_field_notes"
+        let stamp = DemoData.stamp(now)
+        let text = DemoData.document
+        let waiting = ["id": "waiting_example", "at": stamp, "by": "wisp", "why": "Another instance proposed a change.",
+                       "reason": "asks"]
+        let doc: [String: Any] = ["id": id, "section": archiveDocumentSection, "title": "Field notes",
+                                  "instance": "ada", "path": "field-notes.md", "file": "there",
+                                  "added": stamp, "at": stamp, "by": "ada", "sha": DemoData.documentSHA,
+                                  "bytes": text.utf8.count, "versions": 1, "open_comments": 0,
+                                  "waiting": archiveWaiting ? [waiting] : []]
+        switch (method, route) {
+        case ("GET", []):
+            let sections = archiveSections.keys.sorted().map { section -> [String: Any] in
+                ["id": section, "title": archiveSections[section]!, "instance": NSNull(), "own": true,
+                 "readers": archiveReaders(section)]
+            }
+            return .json(["can_share": true, "readers": archiveReaders(nil), "sections": sections,
+                          "documents": [doc], "folders": [:], "backup": ["at": NSNull(), "kept": 0, "bytes": text.utf8.count]])
+        case ("GET", ["doc"]) where value("id") == id:
+            return .json(doc.merging(["text": text, "threads": [], "can_lead": true]) { _, new in new })
+        case ("GET", ["waiting"]) where archiveWaiting && value("id") == id && value("waiting") == waiting["id"]:
+            let detail: [String: Any] = ["text": text + "\nCheck the soil first.", "now": text,
+                                         "sha": DemoData.documentSHA, "can_accept": false]
+            return .json(detail.merging(waiting.mapValues { $0 as Any }) { _, new in new })
+        case ("POST", ["change"]) where json["id"] as? String == id && json["action"] as? String == "discard"
+            && json["waiting"] as? String == waiting["id"] && archiveWaiting:
+            archiveWaiting = false
+            return .json(["said": "Discarded."])
+        case ("GET", ["versions"]) where value("id") == id:
+            return .json(["versions": [["id": 1, "sha": DemoData.documentSHA, "at": stamp, "by": "ada",
+                                        "bytes": text.utf8.count, "added": 3, "removed": 0]]])
+        case ("GET", ["version"]) where value("id") == id && value("n") == "1":
+            return .json(["id": 1, "sha": DemoData.documentSHA, "at": stamp, "by": "ada", "bytes": text.utf8.count,
+                          "path": "field-notes.md", "text": text, "changes": text, "first": true])
+        case ("POST", ["section"]):
+            let section = json["id"] as? String
+            if let section, archiveSections[section] == nil { return .unavailable }
+            if json["delete"] as? Bool == true, let section {
+                guard section != archiveDocumentSection else {
+                    return .error(409, code: "refused", message: "It still has a document. Move it first.")
+                }
+                archiveSections[section] = nil
+                for name in names { archiveGrants[name]?[section] = nil }
+                archiveRevision += 1
+                return .json(["said": "The section is gone."])
+            }
+            let title = (json["title"] as? String ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            guard (1...80).contains(title.count) else {
+                return .error(409, code: "refused", message: "A section name has 1 to 80 characters.")
+            }
+            guard !archiveSections.contains(where: { $0.key != section && $0.value.caseInsensitiveCompare(title) == .orderedSame }) else {
+                return .error(409, code: "refused", message: "There is a section with that name already.")
+            }
+            let key = section ?? "sec_\(UUID().uuidString.lowercased())"
+            archiveSections[key] = title
+            archiveRevision += 1
+            return .json(["id": key])
+        case ("GET", ["move"]), ("POST", ["move"]):
+            let get = method == "GET"
+            guard (get ? value("id") : json["id"] as? String) == id,
+                  let section = get ? value("section") : json["section"] as? String,
+                  let title = archiveSections[section] else { return .unavailable }
+            let token = "\(section):\(archiveRevision)"
+            if !get {
+                guard json["token"] as? String == token else {
+                    return .error(409, code: "changed", message: "The document or who sees it changed.")
+                }
+                archiveDocumentSection = section
+                archiveRevision += 1
+                return .json(["said": "Moved."])
+            }
+            let before = archiveReaders(archiveDocumentSection)
+            let after = archiveReaders(section)
+            return .json(["title": "Field notes", "section": section, "to": title, "token": token, "keeps_file": "ada",
+                          "gains": after.filter { next in !before.contains { $0["instance"] == next["instance"] } },
+                          "loses": before.filter { old in !after.contains { $0["instance"] == old["instance"] } },
+                          "changes": after.filter { next in before.contains {
+                              $0["instance"] == next["instance"] && $0["level"] != next["level"]
+                          } }])
+        default:
+            return .unavailable
+        }
+    }
+
     private func accessJSON(_ name: String) -> [String: Any] {
         let hosts = tailnetHosts[name, default: [Self.sampleTailnetHost]]
             .sorted { ($0.host, $0.port) < ($1.host, $1.port) }
@@ -1575,7 +1704,7 @@ private final class DemoState: @unchecked Sendable {
             ? [["ts": DemoData.stamp(now), "id": Self.sampleAllowanceID, "label": label, "allowed": true, "why": ""]]
             : []
         return ["instance": name, "browser": ["run": false], "web_search": false, "telegram": false,
-                "mail": [], "calendar": [], "drive": [], "chat": [],
+                "mail": [], "calendar": [], "drive": [], "chat": [], "archive": archiveAccessJSON(name),
                 "google_accounts": [["alias": "example", "address": "operator@example.com", "scopes": []]],
                 "ask_first": ["on": askFirstEnabled.contains(name), "overreach": false],
                 "allowances": ["active": active, "log": log],
@@ -2185,6 +2314,9 @@ private final class DemoState: @unchecked Sendable {
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
             let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+            if parts.first == "archive" {
+                return archiveResponse(method, route: Array(parts.dropFirst()), query: query, json: json)
+            }
             if parts.starts(with: ["plans", "claude"]) {
                 var response = claudeResponse(method, route: Array(parts.dropFirst(2)))
                 response.headers["Cache-Control"] = "no-store"
@@ -2504,6 +2636,8 @@ private final class DemoState: @unchecked Sendable {
                 return .json(urgentAlertsJSON(name))
             case ("POST", "urgent-alerts") where parts.count == 3 && action == "cancel":
                 return cancelDemoUrgentAlert(name, json: json)
+            case ("POST", "access") where parts.count == 2 && json["grant"] as? String == "archive":
+                return setDemoArchiveAccess(name, json: json)
             case ("POST", "access") where parts.count == 2 && json["grant"] as? String == "ask_first":
                 switch json["action"] as? String {
                 case "grant": askFirstEnabled.insert(name)

@@ -749,6 +749,15 @@ private struct InstanceAccessSection: View {
             #endif
             personalSection(access)
             if let appleReminders = access.appleReminders { appleRemindersSection(appleReminders) }
+            if let archive = access.archive {
+                Section {
+                    ArchiveAccessRows(archive: archive) { setGrant($0) }
+                        .disabled(saving)
+                } header: {
+                    Text("Document archive", tableName: "DocumentArchive")
+                }
+                .listRowBackground(Color.elevated)
+            }
             if let tabs = access.browserTabs {
                 Section {
                     BrowserTabAccessRows(tabs: tabs, client: client, showEmpty: error == nil, setGrant: setGrant,
