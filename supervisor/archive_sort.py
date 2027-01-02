@@ -382,12 +382,13 @@ def _hold(name: str, why: str | None) -> None:
 
 def _pace() -> dict:
     """{"next": {who: when it may be asked again}, "last": {instance: when it asked}, "size": {instance: how many documents to
-    ask about, after an answer that said nothing}, "aside": {document and text: when its question, alone, got no answer}}."""
+    ask about, after an answer that said nothing}, "aside": {document and text: when its question, alone, got no answer}, "gap": {who: seconds between
+    its questions of late}}."""
     try:
         found = json.loads((archive._root() / "sorting-pace.json").read_text())
-        return {k: {n: int(t) for n, t in found[k].items()} for k in ("next", "last", "size", "aside")}
+        return {k: {n: int(t) for n, t in found.get(k, {}).items()} for k in ("next", "last", "size", "aside", "gap")}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {"next": {}, "last": {}, "size": {}, "aside": {}}
+        return {"next": {}, "last": {}, "size": {}, "aside": {}, "gap": {}}
 
 
 def _text(d: tuple[str, str, str]) -> str:
@@ -414,7 +415,10 @@ def _put_back(due: list[tuple[str, str, str]]) -> None:
 def _begin(name: str, route: tuple[str, str, str]) -> None:
     """Written down before the call, so that one that never ends counts too."""
     pace, now = _pace(), time.time()
-    pace["next"][route[0]] = now + (PAUSE_HERE_S if _here(route) else PAUSE_S)
+    who, pause = route[0], PAUSE_HERE_S if _here(route) else PAUSE_S
+    gap = max(PAUSE_FIRST_S, min(now - pace["next"].get(who, now) + pause, pause))
+    pace["gap"][who] = round(0.7 * pace["gap"].get(who, pause) + 0.3 * gap)           # steady, for who reads how long it takes
+    pace["next"][who] = now + pause
     pace["last"][name] = now
     _write("sorting-pace.json", pace)
 
@@ -536,7 +540,7 @@ def _minutes(name: str, due: int) -> tuple[str, float, float] | None:
     here = _here(route)
     calls = math.ceil(due / (HERE if here else BATCH))
     paid = [] if here or planchannel.prefix(route[1]) else [usd for _, usd in ledger.spend(cloudllm.USAGE, _usage(name))[-20:] if usd]
-    return route[0], calls * (PAUSE_HERE_S if here else PAUSE_S) / 60, calls * sum(paid) / len(paid) / DAILY_USD * 24 * 60 if paid else 0
+    return route[0], calls * _pace()["gap"].get(route[0], PAUSE_HERE_S if here else PAUSE_S) / 60, calls * sum(paid) / len(paid) / DAILY_USD * 24 * 60 if paid else 0
 
 
 def state() -> dict:

@@ -358,6 +358,21 @@ class PaceTest(Base):
         sort.run()
         self.assertEqual(len(self.asked), 3)                         # a pause is never added to another
 
+    def test_how_long_it_takes_follows_the_pace_it_goes_at(self):
+        self.models["moth"] = ""
+        self.enter(mock.patch.object(sort, "MANY", 10))
+        self.enter(mock.patch.object(sort, "BATCH", 1))
+        self.assertIsNone(sort.state()["minutes"])                   # moth's wait for the operator
+        self.models["moth"] = "openrouter/a"
+        slow = sort.state()
+        self.assertEqual(slow["minutes"], slow["waiting"] * sort.PAUSE_S / 60)
+        for _ in range(9):
+            sort.run()
+            self.now += sort.PAUSE_FIRST_S
+        fast = sort.state()
+        self.assertLess(fast["minutes"], fast["waiting"] * sort.PAUSE_S / 60 / 3)
+        self.assertGreaterEqual(fast["minutes"], fast["waiting"] * sort.PAUSE_FIRST_S / 60)
+
     def test_the_last_of_a_first_filling_and_changed_ones_take_their_time(self):
         self.models["moth"] = ""
         self.enter(mock.patch.object(sort, "MANY", 10))
