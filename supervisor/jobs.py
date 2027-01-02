@@ -378,6 +378,7 @@ def _slot(what: str):
             yield None
             return
         try:
+            lock.truncate(0)                                     # the number in it was of the last one (_end_left_over)
             yield lock
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
@@ -393,8 +394,8 @@ def _end_left_over(name: str, plugin: str) -> None:
     try:
         pid = int((_dir() / f"{what}.lock").read_text())
         said = subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout
-        if "shaft.plugin_runner" not in said or said.split()[-1] != plugin:          # its number is another's now
-            return
+        if said and not said.rstrip("\n").endswith(f"-m shaft.plugin_runner {plugin}"):
+            return                                               # another's; with none, its group is what it started
         os.killpg(pid, signal.SIGKILL)
         log(f"{name}: job {plugin}: what a stopped run had left at work was ended")
     except (OSError, ValueError, subprocess.SubprocessError):
