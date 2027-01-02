@@ -53,7 +53,7 @@ struct ArchiveSharingSheet: View {
                                                    section: target.section.map { (sectionTitle ?? $0.title, documents) },
                                                    keepsDocuments: keepsDocuments,
                                                    covers: covers, everything: person.everything) {
-                                    setLevel($0, for: person.id)
+                                    setLevel($0, everything: $1, for: person.id)
                                 }
                                 .disabled(!read.confirmed)
                             } else {
@@ -146,14 +146,14 @@ struct ArchiveSharingSheet: View {
         read.fail(String(localized: "This section is gone.", table: "DocumentArchive"))
     }
 
-    private func setLevel(_ level: ArchiveLevel?, for name: String) {
+    private func setLevel(_ level: ArchiveLevel?, everything: Bool, for name: String) {
         guard !saving, read.confirmed else { return }
         saving = true
         Task {
             defer { saving = false }
             do {
                 let fresh = try await client.grantAccess(name, .archive(section: target.section?.id, level: level,
-                                                                       everything: covers != nil))
+                                                                       everything: everything))
                 if let index = people?.firstIndex(where: { $0.id == name }) {
                     if let access = fresh.archive {
                         if let section = target.section {
