@@ -219,6 +219,7 @@ struct RatingSheet: View {
 
     private func finish(send: Bool) {
         guard !busy else { return }
+        dictation.hold($reason)
         busy = true
         Task {
             defer { busy = false }

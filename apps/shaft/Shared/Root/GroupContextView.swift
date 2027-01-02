@@ -290,6 +290,7 @@ struct GroupContextSheet: View {
     private func saveInstructions(andDismiss: Bool = false) {
         guard canSaveInstructions else { return }
         cancelledInstructions = false
+        dictation.hold($instructions)
         finishingInstructions = true
         Task {
             defer { finishingInstructions = false }
@@ -565,6 +566,7 @@ struct DecisionSheet: View {
     private func confirm() {
         guard canConfirm else { return }
         cancelled = false
+        dictation.hold($text)
         finishing = true
         Task {
             guard await dictation.finishForSend(timeout: .seconds(4)), !cancelled else {

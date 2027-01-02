@@ -94,6 +94,7 @@ struct QuestionCard: View {
     private func submit() {
         guard let file = message.file, canSend else { return }
         let textAtSend = dictation.phase == .idle ? otherText : nil
+        if textAtSend == nil { dictation.hold($other) }
         finishing = true
         Task {
             defer { finishing = false }

@@ -223,6 +223,30 @@ public struct DictationSpan: Sendable, Equatable {
     }
 }
 
+/// A field's text from Send until dictation's last words are in. The field is disabled meanwhile, so a change that
+/// dictation did not write is the system's (iOS accepts its suggestion for the last words), not the operator's.
+public struct HeldFieldText: Sendable, Equatable {
+    /// What the field should read; nil while no Send waits.
+    public private(set) var text: String?
+
+    public init() {}
+
+    /// Send was pressed over `text`.
+    public mutating func hold(_ text: String) { self.text = text }
+
+    /// Dictation wrote `text` into the field.
+    public mutating func wrote(_ text: String) {
+        if self.text != nil { self.text = text }
+    }
+
+    public mutating func release() { text = nil }
+
+    /// What to put back in a field that reads `current`; nil when it reads as it should, or no Send waits.
+    public func restored(from current: String) -> String? {
+        text == current ? nil : text
+    }
+}
+
 /// The dictation phase relevant to deciding whether Composer Send should wait for Whisper refinement.
 public enum DictationSendPhase: Sendable, Equatable {
     case idle

@@ -1022,6 +1022,7 @@ struct ArtifactPageView: View {
             return
         }
         // He is dictating: what he said last goes into the text he can copy.
+        draft.dictation.hold(Bindable(draft).text)
         draft.closing = true
         Task {
             let finished = await draft.dictation.finishForSend(timeout: .seconds(4))

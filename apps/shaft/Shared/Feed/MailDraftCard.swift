@@ -251,6 +251,7 @@ struct MailDraftCard: View {
 
     private func submit(send: Bool) {
         guard !sending, !conflict, pending?.answer == nil, !send || canSend else { return }
+        dictation.hold(binding(\.text))
         finishing = true
         focused = false          // else the keyboard returns when the fields are enabled again, under the next tap
         headerFocus = nil

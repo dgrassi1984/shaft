@@ -26,6 +26,23 @@ struct ReturnSendsPinTests {
         #expect(feedbackAtSend.lowerBound < (try #require(feedback.range(of: "finishing = true"))).lowerBound)
     }
 
+    /// 2027-01-02: while Send waits for dictation's last words its field is disabled, and a change iOS makes there is undone.
+    @Test func aFieldThatWaitsForDictationIsHeld() throws {
+        for path in ["Documents/CommentViews.swift", "Artifacts/PageMessageSheet.swift", "Artifacts/ArtifactsPanel.swift",
+                     "Feed/QuestionCard.swift", "Feed/FeedRowsViews.swift", "Feed/DraftCard.swift", "Feed/MailDraftCard.swift",
+                     "Cycles/CyclesPanel.swift", "Chat/ChatSheets.swift", "Settings/InstanceOrdersSection.swift",
+                     "Root/GroupContextView.swift"] {
+            let view = try source(path)
+            let waits = view.components(separatedBy: "ictation.finishForSend(timeout:").count
+            #expect(view.components(separatedBy: "ictation.hold(").count == waits, "\(path) waits without holding its field")
+        }
+        let field = try source("Composer/FieldDictation.swift")
+        #expect(field.contains("if heldField != nil { return putBackHeld() }"))
+        #expect(field.contains("flushing, let field else { return }\n        putBackHeld()"))
+        #expect(field.contains("if awaited == 0 { releaseHeld() }"))
+        #expect(field.contains("held.wrote(value)"))
+    }
+
     private func source(_ path: String) throws -> String {
         let app = URL(filePath: #filePath)
             .deletingLastPathComponent()  // SHAFTKitTests

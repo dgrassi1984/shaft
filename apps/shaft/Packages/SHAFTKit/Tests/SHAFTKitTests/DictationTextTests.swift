@@ -11,6 +11,46 @@ final class DictationTextTests: XCTestCase {
         XCTAssertEqual(DictationText(base: "Hello").text, "Hello")
     }
 
+    /// 2027-01-02: Send disables the field while it waits for the last words, and iOS then accepts its suggestion. That
+    /// change passed for the operator's: late words and the server's refinement were dropped without a word.
+    func testASystemChangeWhileSendWaitsLosesNoWords() {
+        var text = DictationText(base: "")
+        text.apply(event("teh second line", final: false))
+        let changed = "the second line"
+
+        // Taken for the operator's edit, it ends the span, and the refinement with it.
+        var lost = text.span
+        lost.trackFieldEdit(to: changed)
+        XCTAssertFalse(lost.isIntact)
+        XCTAssertNil(lost.apply(refined: "The second line, please.", to: changed))
+
+        var held = HeldFieldText()
+        held.hold(text.text)
+        XCTAssertEqual(held.restored(from: changed), "teh second line")
+        XCTAssertNil(held.restored(from: text.text))
+
+        // The words that come late are written, and are then what the field should read.
+        text.apply(event("teh second line please", final: true))
+        held.wrote(text.text)
+        XCTAssertNil(held.restored(from: text.text))
+        let field = held.restored(from: changed)
+        XCTAssertEqual(field, "teh second line please")
+        var span = text.span
+        span.trackFieldEdit(to: field ?? changed)
+        XCTAssertEqual(span.apply(refined: "The second line, please.", to: field ?? changed), "The second line, please.")
+    }
+
+    /// With no Send waiting, every change that dictation did not write is the operator's.
+    func testAnEditWithNoSendWaitingIsKept() {
+        var held = HeldFieldText()
+        XCTAssertNil(held.restored(from: "typed"))
+        held.wrote("dictated")
+        XCTAssertNil(held.restored(from: "typed"))
+        held.hold("dictated")
+        held.release()
+        XCTAssertNil(held.restored(from: "typed"))
+    }
+
     func testVolatileReplacesAndFinalsAccumulate() {
         var text = DictationText(base: "")
         text.apply(event("Ciao", final: false))

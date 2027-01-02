@@ -84,6 +84,9 @@ final class FieldDictation {
     private(set) var wroteWords = false
     /// A send or save waits for its last words: its field going away does not stop it, only its Cancel does.
     @ObservationIgnored private var awaited = 0
+    /// The field Send disabled, and what it should read until the last words are in.
+    @ObservationIgnored private var heldField: Binding<String>?
+    @ObservationIgnored private var held = HeldFieldText()
 
     private func clearComposeTiming() {
         firstTypedAt = nil
@@ -129,6 +132,7 @@ final class FieldDictation {
             if !UXLog.shared.isOn { main.clearComposeTiming() }
             else if !value.isEmpty { main.wroteDictation = true }
         }
+        held.wrote(value)
         // An empty text view has no font to give what is put in: its binding does.
         let read = target.wrappedValue
         if let editor, !read.isEmpty { _ = editor.replace(read, with: value, caret: caret) }
@@ -295,10 +299,32 @@ final class FieldDictation {
         await release()
     }
 
+    /// Send was pressed, and disables `field` until `finishForSend` returns: call it before the field is disabled.
+    func hold(_ field: Binding<String>) {
+        putBackHeld()                                    // the page closes its sheet while a Send waits
+        heldField = field
+        held.hold(field.wrappedValue)
+    }
+
+    /// Undo a change the system made in the held field.
+    private func putBackHeld() {
+        guard let heldField, let text = held.restored(from: heldField.wrappedValue) else { return }
+        heldField.wrappedValue = text
+    }
+
+    private func releaseHeld() {
+        putBackHeld()
+        heldField = nil
+        held.release()
+    }
+
     /// Flush the local recognizer before sending, then wait for refinement if enabled.
     func finishForSend(timeout floor: Duration) async -> Bool {
         awaited += 1
-        defer { awaited -= 1 }
+        defer {
+            awaited -= 1
+            if awaited == 0 { releaseHeld() }
+        }
         if phase == .listening { _ = beginFinishing() }
         guard phase == .refining, let task = refineTask else {
             if phase != .idle {
@@ -378,6 +404,7 @@ final class FieldDictation {
             return
         }
         if let refined {
+            putBackHeld()
             let current = target.wrappedValue
             tracked.trackFieldEdit(to: current)
             let end = tracked.end ?? current.utf16.count
@@ -420,6 +447,7 @@ final class FieldDictation {
 
     /// Stop writing at once, for a send that reads the field next; the microphone is let go right after.
     func stopNow() {
+        releaseHeld()
         generation += 1
         cancelRefinement()
         if phase != .idle { phase = .idle }
@@ -528,6 +556,7 @@ final class FieldDictation {
     /// The field's text changed: by dictation (nothing to do), or by hand while dictating (stops it) or while refining
     /// (tracks the span or drops the refinement if the dictated span itself was edited).
     func textChanged(to text: String) {
+        if heldField != nil { return putBackHeld() }
         if phase == .refining {
             pendingSpan?.trackFieldEdit(to: text)
             if pendingSpan?.isIntact == false {
@@ -550,6 +579,7 @@ final class FieldDictation {
 
     private func heard(_ event: TranscriptEvent, generation mine: Int) {
         guard mine == generation, phase == .starting || phase == .listening || flushing, let field else { return }
+        putBackHeld()
         // Typed into while a result was on its way: the hand wins, and dictation stops.
         if field.wrappedValue != written {
             if flushing, text.heard.isEmpty {

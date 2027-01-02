@@ -282,6 +282,7 @@ struct WaitingMessageEditor: View {
     private func submit() {
         guard canSave else { return }
         cancelled = false
+        dictation.hold($text)
         finishing = true
         Task {
             guard await dictation.finishForSend(timeout: .seconds(4)), !cancelled else {

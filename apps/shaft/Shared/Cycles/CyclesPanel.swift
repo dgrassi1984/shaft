@@ -561,6 +561,7 @@ struct CycleFeedbackField: View {
     private func send() {
         guard canSend else { return }
         let textAtSend = dictation.phase == .idle ? text.wrappedValue : nil
+        if textAtSend == nil { dictation.hold(text) }
         finishing = true
         let cid = screen.chat.chatID
         Task {
@@ -568,7 +569,7 @@ struct CycleFeedbackField: View {
             if textAtSend == nil, !(await dictation.finishForSend(timeout: .seconds(4))) { return }
             let feedback = textAtSend ?? text.wrappedValue
             guard !feedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            await cycles.sendFeedback(page: page, quote: quote, cid: cid, text: textAtSend)
+            await cycles.sendFeedback(page: page, quote: quote, cid: cid, text: feedback)
         }
     }
 }
