@@ -45,6 +45,7 @@ rate-limited per instance: SHAFT_INBOX_PER_HOUR messages, SHAFT_INBOX_WAKES_PER_
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import hashlib
 import json
 import subprocess
@@ -85,9 +86,11 @@ VOICE_SESSION_IDLE_S, _ = knob(
     "spoken turns (its model session and memory stay warm); 0: none, every spoken turn starts its own process",
     group="Runs and conversations", services=("api",))
 TYPED_SESSION_IDLE_S, _ = knob(
-    "SHAFT_TYPED_SESSION_IDLE_S", "90", whole, "seconds to keep a process between streamed typed web replies "
-    "(one per instance, three in all); 0: every typed reply starts its own process",
+    "SHAFT_TYPED_SESSION_IDLE_S", "300", whole, "seconds to keep a process between streamed typed web replies "
+    "(one per instance, three in all; past 90 only the last used, while the Mac has memory to spare); 0: every typed "
+    "reply starts its own process",
     group="Runs and conversations", services=("api",))
+TYPED_SESSION_TIGHT_S = 90       # what a typed process waits at most when memory is short, or another was used since
 PREPARE_TYPED, _ = knob(
     "SHAFT_PREPARE_TYPED", "on", core.on_off, "prepare a typed session while the operator writes in the apps",
     group="Runs and conversations", services=("api",))
@@ -725,6 +728,18 @@ class TalkHolds:
             threading.Event().wait(0.5)
 
 
+def memory_short() -> bool:
+    """macOS says that memory is under pressure (kern.memorystatus_vm_pressure_level: 1 normal, 2 warning, 4 critical).
+    False where the system does not say."""
+    try:
+        level, size = ctypes.c_int(0), ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+        sysctl = ctypes.CDLL(None).sysctlbyname
+    except (OSError, AttributeError):
+        return False
+    return sysctl(b"kern.memorystatus_vm_pressure_level", ctypes.byref(level), ctypes.byref(size), None,
+                  ctypes.c_size_t(0)) == 0 and level.value > 1
+
+
 class VoiceSessions:
     """Warm processes by conversation and mode. Speech and typed web chat use different prompts and budgets.
     The sweep ends quiet sessions after their idle limit, write-up, pause, deletion or process exit,
@@ -822,10 +837,17 @@ class VoiceSessions:
             return "its process ended"
         if s.access_changed():                  # quiet, it would keep a folder no longer shared until the next turn
             return "what its instance may use changed"
-        idle = s.idle_s or VOICE_SESSION_IDLE_S
-        if time.monotonic() - s.last > idle:
+        idle, quiet = s.idle_s or VOICE_SESSION_IDLE_S, time.monotonic() - s.last
+        if s.typed and idle > TYPED_SESSION_TIGHT_S < quiet and (self._used_since(s) or memory_short()):
+            idle = TYPED_SESSION_TIGHT_S
+        if quiet > idle:
             return f"no turn for {idle}s"
         return None
+
+    def _used_since(self, s: Warm) -> bool:
+        """Another typed process is up and was used after this one: each holds about a gigabyte."""
+        with self.lock:
+            return any(w is not s and w.typed and not w.closed and w.last > s.last for w in self.sessions.values())
 
     def sweep(self) -> None:
         """End the sessions that are over (why_end); a session in a turn is left for the next sweep."""
