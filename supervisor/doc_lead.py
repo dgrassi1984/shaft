@@ -478,8 +478,8 @@ def _settle(name: str, gen: str, state: dict, live: list[dict], dead: list[Path]
             failed = True
             doc_history._log(f"archive: {name}/{docs.DIR}/{rel} could not be settled: {type(e).__name__}: {e}")
             began = mine or {}
-            if not live and not explained and _sha(name, rel) not in ("none", state[rel]["base"]):
-                began = {rel: {"base": "unknown", "n": UNKNOWN}}         # or the next writer's end would explain it
+            if not live and not explained:                       # or the next writer's end would explain what is there
+                began = {rel: {"base": "unknown", "n": UNKNOWN}}
             known = _keep_start(gen, state, rel, began) and known
     if not live and not failed:                                  # all that the killed ones left is settled
         for path in dead:
@@ -593,7 +593,7 @@ def _at(rows: list[dict], start: dict) -> int | None:
 def _from(rows: list[dict], starts: list[dict]) -> tuple[dict, bool]:
     """(the version the instance's text was written from, whether anything was written beside its copy since)."""
     if gone := [s for s in starts if _at(rows, s) is None]:      # older than all that history keeps
-        return gone[0], True
+        return _first(gone), True
     start = _first(starts)
     return start, any(_apart(r) for r in rows if r["id"] > start["n"])
 

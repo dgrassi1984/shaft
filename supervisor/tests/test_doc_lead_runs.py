@@ -136,6 +136,25 @@ class JobTest(Led, JobCase):
         else:
             self.fail("the plugin of the killed run is still at work")
 
+    def test_what_a_job_starts_ends_with_it(self):
+        """Bug guarded: a process that the plugin left behind wrote its file for the next run to publish."""
+        self.plugin("report", """
+            import subprocess
+            def run():
+                left = subprocess.Popen(["/bin/sleep", "60"], stdin=-3, stdout=-3, stderr=-3)
+                open(".jobs/report/pid", "w").write(str(left.pid))
+                return ""
+            """, schedule={"every_minutes": 60})
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        left = int((self.root / ".jobs/report/pid").read_text())
+        for _ in range(50):
+            try:
+                os.kill(left, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        self.fail("it is still at work")
+
     def test_a_kill_between_two_documents_forgets_neither(self):
         """Bug guarded: the second one's mark replaced the first's, which then passed for published as before."""
         self.plugin("report", """

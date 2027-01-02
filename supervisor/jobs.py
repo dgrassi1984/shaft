@@ -385,18 +385,22 @@ def _slot(what: str):
 
 def _end_left_over(name: str, plugin: str) -> None:
     """End the plugin of a run whose supervisor was killed: it goes on by itself, writes where the next one does, and
-    nothing else would stop it. Only it can hold the job's slot then."""
-    e = entry(name, plugin)
-    if _running(e) or not isinstance(e.get("group"), int):
-        return
-    with _slot(f"run-{name}-{plugin}") as free:
-        if free:
+    nothing else would stop it. It holds the job's slot, and wrote who it is there before it began."""
+    what = f"run-{name}-{plugin}"
+    with _slot(what) as free:
+        if free or _running(entry(name, plugin)):
             return
-    with contextlib.suppress(OSError):
-        os.killpg(e["group"], signal.SIGKILL)
+    try:
+        pid = int((_dir() / f"{what}.lock").read_text())
+        said = subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout
+        if "shaft.plugin_runner" not in said or said.split()[-1] != plugin:          # its number is another's now
+            return
+        os.killpg(pid, signal.SIGKILL)
         log(f"{name}: job {plugin}: what a stopped run had left at work was ended")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return
     for _ in range(50):
-        with _slot(f"run-{name}-{plugin}") as free:
+        with _slot(what) as free:
             if free:
                 return
         time.sleep(0.1)
@@ -440,7 +444,7 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
     started, stamp = time.monotonic(), datetime.now()
     # resume cleared while it runs: the tick would otherwise find it due every 30 s and log it as skipped
     _update(name, plugin, last_start=stamp.isoformat(timespec="seconds"), running=stamp.isoformat(timespec="seconds"),
-            pid=os.getpid(), group=None, resume=None)
+            pid=os.getpid(), resume=None)
     # The project the instance lives in (its broker's own folder, grants and environment are found from it).
     broker = Broker(name, root.parent.parent, secrets_env(), SUP_DIR / "broker.log", max_calls=max_calls)
     broker.unavailable = dict(OFF_IN_JOBS)
@@ -489,6 +493,8 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
     def limits():
         resource.setrlimit(resource.RLIMIT_CPU, (timeout + 5, timeout + 5))
         resource.setrlimit(resource.RLIMIT_FSIZE, (100 * 1024 ** 2, 100 * 1024 ** 2))
+        os.ftruncate(slot.fileno(), 0)                           # who holds the slot, should this process be killed
+        os.write(slot.fileno(), str(os.getpid()).encode())
 
     def stopped(*_):                                             # no SystemExit: what goes on past errors would go on
         raise KeyboardInterrupt
@@ -500,7 +506,6 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
                                 cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, start_new_session=True, preexec_fn=limits,
                                 pass_fds=(slot.fileno(),))       # the job's slot is taken for as long as it lives
-        _update(name, plugin, group=proc.pid)
         try:
             out, err = proc.communicate(json.dumps(job["args"]), timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -509,13 +514,13 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
             timed_out = True
         code = proc.returncode
     except BaseException:
-        if proc is not None and proc.poll() is None:
-            with contextlib.suppress(OSError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
         _update(name, plugin, running=None, pid=None)
         raise
     finally:
+        if proc is not None:                                     # also what it started and left behind: it writes there too
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
         if usual is not None:
             signal.signal(signal.SIGTERM, usual)
         broker.stop()
@@ -791,7 +796,7 @@ def _publish(name: str, root: Path, job: dict, begun: dict[str, str] = {}) -> li
         _leads(doc_lead.job_over, name, target, plugin)
         now[target], done = digest, done + [target]
     key = hashlib.sha256("\n".join(problems).encode()).hexdigest()[:16] if problems else None
-    _update(name, plugin, published=now, publishing=[t for t in unsure if t not in now] or None, publish_problem=key)
+    _update(name, plugin, published=now, publishing=[t for t in unsure if t not in done] or None, publish_problem=key)
     if problems and key != e.get("publish_problem"):
         _deliver(name, "scheduler", f"My scheduled job {plugin} ran, but did not publish:\n\n"
                  + "\n".join(f"- {p}" for p in problems))
