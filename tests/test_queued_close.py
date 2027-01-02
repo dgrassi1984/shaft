@@ -372,6 +372,140 @@ class QueuedCloseTest(unittest.TestCase):
         self.assertNotIn("Left:", (self.root / "inbox" / READY).read_text())
         self.assertEqual(self.promises(), [])
 
+    # A draft's rows were right when I made it: the ledger may say otherwise by the time it becomes my report.
+    def promise_then_draft(self):
+        made = live.commitments.add(self.root, {**PROMISE, "inbox_file": MESSAGE}, "cycle", live.clock.now())
+        self.cid = live.commitments.ID.search(made)[0]
+        return finish([row(READY, "committed", self.cid), row(WAITING, "invalid")])
+
+    def test_commitment_cancelled_after_draft_leaves_its_work_open(self):
+        self.queue(READY, WAITING)
+
+        def cancel():
+            return [{"name": "settle_commitment", "arguments": json.dumps(
+                {"id": self.cid, "status": "void", "evidence": "No longer needed"})}]
+
+        episode = self.cycle(self.promise_then_draft, cancel, [], steps=3)
+        self.assertIn("settled", self.told[-1][-1])
+        self.assertEqual(episode["finish"], REPORT)
+        self.assertEqual(episode["queued_closed"], [])
+        self.assertEqual(episode["inbox_left"], [READY, WAITING])
+        self.assertEqual([r["file"] for r in episode["queued_refused"]], [WAITING, READY])
+        self.assertIn("open commitment", episode["queued_refused"][1]["why"])
+        self.assertWaiting(READY)
+        self.assertWaiting(WAITING)
+
+    def test_commitment_still_open_closes_its_work_from_the_draft(self):
+        self.queue(READY, WAITING)
+        episode = self.cycle(self.promise_then_draft, [], steps=2)
+        self.assertEqual(episode["queued_closed"], [row(READY, "committed", self.cid)])
+        self.assertTrue(self.archived(READY))
+        self.assertWaiting(WAITING)
+
+    def test_promise_that_cannot_be_written_keeps_the_report(self):
+        bad = {**PROMISE, "promise": "Check the roof \ud800"}
+        for rows, closed in (([row(READY)], "accepted"), ([row(READY), row(WAITING, "invalid")], "draft")):
+            with self.subTest(closed):
+                self.told.clear()
+                self.queue(READY, WAITING)
+                episode = self.cycle(finish(rows, commitments=[bad, PROMISE]), steps=1)
+                noted = episode["finish"].pop("commitments")
+                self.assertRefused(noted[0], "commitment not recorded", "UnicodeEncodeError")
+                self.assertIn("recorded, due", noted[1])
+                self.assertEqual(episode["finish"], {**REPORT, "queued": [row(READY)]})
+                self.assertEqual(episode["queued_closed"], [row(READY)])
+                self.assertTrue(self.archived(READY))
+                self.assertWaiting(WAITING)
+                self.assertIn("Checked the shed.", self.state.read(self.state.journal))
+        self.assertEqual(self.promises(), [PROMISE["promise"]] * 2)
+
+    def test_unexpected_promise_error_keeps_the_report(self):
+        self.queue(READY, WAITING)
+        with mock.patch.object(live.commitments, "add", side_effect=RuntimeError("no ledger today")):
+            episode = self.cycle(finish([row(READY), row(WAITING, "invalid")], commitments=[PROMISE]), steps=1)
+        self.assertRefused(episode["finish"].pop("commitments")[0], "no ledger today")
+        self.assertDraft(episode)
+
+    def test_unexpected_ledger_error_while_checking_rows_keeps_the_report(self):
+        self.queue(READY, WAITING)
+
+        def broken_ledger():
+            self.enterContext(mock.patch.object(live.commitments, "fold", side_effect=ValueError("odd ledger")))
+            return finish([row(WAITING, "committed", "c1101-0915-1"), row(READY)])
+
+        episode = self.cycle(broken_ledger, steps=1)
+        self.assertRefused(self.results(episode)[0], WAITING, "odd ledger")
+        self.assertDraft(episode)
+
+    def test_file_that_cannot_be_checked_stays_open_and_keeps_the_report(self):
+        self.queue(READY, WAITING)
+        real = Path.is_file
+
+        def is_file(path, *args, **kwargs):
+            if path == self.root / "inbox" / READY:
+                raise PermissionError("inbox is closed")
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "is_file", is_file):
+            episode = self.cycle(finish([row(READY), row(WAITING, "invalid")]), steps=1)
+        self.assertEqual(episode["finish"], REPORT)
+        self.assertEqual(episode["queued_closed"], [])
+        self.assertIn("inbox is closed", next(r["why"] for r in episode["queued_refused"] if r["file"] == READY))
+        self.assertWaiting(READY)
+
+    def test_text_no_file_can_hold_keeps_the_cycle(self):
+        declare = [{"name": "declare_intent", "arguments": json.dumps(
+            {"goal": "Check \ud800", "success_criterion": "Send the result", "confidence": 80, "origin": "self"})}]
+        for rows in ([], [row("unknown.md")]):
+            with self.subTest(rows=rows):
+                self.told.clear()
+                out = []
+                real = live.run
+                with mock.patch.object(live, "run", lambda *a: out.append(real(*a))):
+                    episode = self.cycle(declare, finish(rows, what_happened="Checked \ud800 the shed."), steps=2)
+                self.assertEqual(episode["finish"]["what_happened"], "Checked ? the shed.")
+                self.assertIn("Checked ? the shed.", self.state.read(self.state.journal))
+                out[0].encode("utf-8")      # printed by the caller
+
+    def test_error_in_a_closing_step_keeps_the_report(self):
+        broken = {"my count of what waits": (live, "leave_queued"), "my surprises": (live.surprises, "fold"),
+                  "what I read whole": (live, "read_whole"), "my journal": (live.State, "append_journal")}
+        for what, (where, name) in broken.items():
+            for bad in ([], [row("unknown.md")]):
+                with self.subTest(what, draft=bool(bad)):
+                    self.told.clear()
+                    self.queue(READY, WAITING)
+                    broken_step = mock.patch.object(where, name, side_effect=RuntimeError("out of ink"))
+
+                    def report():       # the same step may serve the start of a cycle too
+                        broken_step.start()
+                        return finish([row(READY), *bad])
+
+                    try:
+                        episode = self.cycle(report, steps=1)
+                    finally:
+                        broken_step.stop()
+                    self.assertEqual(episode["finish"], {**REPORT, "queued": [row(READY)]})
+                    self.assertEqual(episode["closing_errors"], [f"{what}: RuntimeError: out of ink"])
+                    self.assertTrue(self.archived(READY))
+                    self.assertFalse(self.archived(WAITING))
+
+    def test_second_finish_after_an_accepted_one_is_refused(self):
+        self.queue(READY)
+        for second in (finish([row(MESSAGE)], commitments=[PROMISE], what_happened="Went home."),
+                       finish([row("unknown.md")], what_happened="Went home.")):
+            with self.subTest(second=second):
+                self.told.clear()
+                self.queue(READY)
+                before = len(self.promises())
+                episode = self.cycle(finish([row(READY)], commitments=[PROMISE]) + second, steps=3)
+                self.assertEqual(episode["ended_by"], "control")
+                self.assertRefused(self.results(episode)[1], "already")
+                self.assertEqual(episode["finish"]["what_happened"], REPORT["what_happened"])
+                self.assertEqual(episode["queued_closed"], [row(READY)])
+                self.assertNotIn("queued_refused", episode)
+                self.assertEqual(len(self.promises()), before + 1)
+
 
 if __name__ == "__main__":
     unittest.main()
