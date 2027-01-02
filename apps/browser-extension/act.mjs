@@ -383,6 +383,10 @@ async function perform(state, object, mode, arg, data) {
     state.dispatched = false;
     fail("changed");
   }
+  if (value === "address") {
+    state.dispatched = false;
+    fail("in-address");
+  }
   if (value !== "done") fail("unknown");
 }
 
@@ -531,7 +535,8 @@ async function operation(state, op, getTab) {
       state.selected = new Map(open.filter(tab => tab.active).map(tab => [tab.windowId, tab.id]));
       clearTimeout(refusalTimer);
       state.refusing = true;
-      await refuseDuringAction(actRules(tab.id, tab.url, others, state.args.never ?? [], state.args.approved === true));
+      await refuseDuringAction(actRules(tab.id, tab.url, others, state.args.never ?? [], state.args.approved === true,
+        state.args.account !== undefined ? String(state.args.destination ?? "") : undefined));
     }
     await changeGuard(tabs => {
       wasGuarded = tabs.includes(tab.id);

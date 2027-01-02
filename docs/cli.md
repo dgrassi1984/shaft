@@ -365,7 +365,7 @@ The codes are `exists`, `not_found`, `refused` and `bad_request`.
 the allowed `hosts` and `account.state`. `shaft secret <name> account <key> --json` reads a JSON object with optional
 `username` and `password` from stdin and returns fresh key metadata. Omitted or empty values keep what is stored.
 `shaft secret <name> show <key>` prints an account password only to a terminal. To approve a login that names a
-saved account, leave the user name and password blank. `shaft secret <name> delete <key>` removes the saved account
+saved account, answer `y` when it names the account; there is nothing to type. `shaft secret <name> delete <key>` removes the saved account
 from SHAFT.
 
 See [operator Drive access](integrations.md#the-operators-drive-shaft-gdrive) for reach, limits, and deletion

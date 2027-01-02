@@ -72,6 +72,12 @@ class AccountStoreTest(unittest.TestCase):
         self.make()
         self.assertTrue(core.delete_instance_secret(self.root, "example"))
         self.make()
+        # Deleted and made again, it would be approved as the one the operator saw in the login's request.
+        logins.propose(self.root, "api", logins.recipe(["api.shop.example"], send={"headers": {
+            "Authorization": "Basic {{basic}}"}}, account="example"))
+        with self.assertRaisesRegex(ValueError, "delete that login first"):
+            core.delete_instance_secret(self.root, "example")
+        core.delete_instance_secret(self.root, "api")
         accounts.mark_used(self.root, "example")
         with self.assertRaisesRegex(ValueError, "Only the operator"):
             core.delete_instance_secret(self.root, "example")
@@ -102,6 +108,7 @@ class AccountStoreTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "blank"):
             logins.fill(self.root, "api", "", "unexpected", shown["digest"])
         logins.fill(self.root, "api", "", "", shown["digest"])
+        self.assertEqual(accounts.get(self.root, "example")["state"], "used")   # it once stayed "new": deletable
         old = core.read_secrets(self.root)["api"]
         self.assertEqual(old["password"], accounts.get(self.root, "example")["password"])
         core._change_secrets(self.root, lambda store: store["api"].update(session={"tokens": {"s": "test-token"}}))
@@ -114,6 +121,42 @@ class AccountStoreTest(unittest.TestCase):
         after = core.read_secrets(self.root)["api"]
         self.assertNotIn("password", after)
         self.assertEqual(logins.shown(after)["state"], "waiting")
+
+    def test_reading_an_account_login_on_a_terminal_does_not_approve_it(self):
+        """With nothing to type, `secret <n> login <key>` once approved and sent the password as soon as it was run."""
+        self.make()
+        logins.propose(self.root, "api", logins.recipe(["api.other.example"], send={"headers": {
+            "Authorization": "Basic {{basic}}"}}, account="example"))
+        stdin = mock.Mock(isatty=lambda: True)
+        for said, filled in (("", False), ("n", False), ("y", True)):
+            out = io.StringIO()
+            with mock.patch("sys.stdin", stdin), mock.patch("sys.stdout", out), \
+                    mock.patch("builtins.input", return_value=said) as asked, \
+                    mock.patch.object(logins, "session", return_value=None):
+                cli.main(["secret", "example", "login", "api"])
+            asked.assert_called_once()
+            self.assertIn("saved account example, made for shop.example", out.getvalue())
+            self.assertEqual("password" in core.read_secrets(self.root)["api"], filled)
+
+    def test_an_app_that_cannot_show_the_account_cannot_approve_it(self):
+        self.make()
+        logins.propose(self.root, "api", logins.recipe(["api.other.example"], send={"headers": {
+            "Authorization": "Basic {{basic}}"}}, account="example"))
+        code, out, err = self.cli("login", "api", "--json", stdin="{}")
+        self.assertNotEqual(code, 0)
+        self.assertIn("update the SHAFT app", out + err)
+        self.assertNotIn("password", core.read_secrets(self.root)["api"])
+
+    def test_mask_knows_every_usual_spelling(self):
+        """A form leaves `*` alone where Python writes %2A, and encodeURIComponent leaves `!` too: both once leaked."""
+        secret = "Ab1*!@x+z&12\"3é"
+        for text in (secret, "Ab1*%21%40x%2Bz%2612%223%C3%A9", "Ab1*!%40x%2bz%2612%223%c3%a9", "Ab1%2A%21%40x%2Bz%2612%223%C3%A9",
+                     "Ab1*!%2540x%252Bz%252612%25223%25C3%25A9", "Ab1&#42;&#33;&#x40;x+z&amp;12&quot;3&eacute;",
+                     json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1],
+                     "Ab1*!@x+z\\u002612\\u00223\\u00E9", "Ab1*!@x+z\\x2612\\x223é"):
+            with self.subTest(text=text):
+                self.assertEqual(accounts.mask({"a": [f"<{text}>"]}, {secret: "example"}), {"a": ["<(hidden)>"]})
+        self.assertEqual(accounts.mask("Ab1*!@x+z&12 3é", {secret: "example"}), "Ab1*!@x+z&12 3é")
 
     def test_cli_change_uses_stdin_and_only_a_terminal_can_show(self):
         self.make()

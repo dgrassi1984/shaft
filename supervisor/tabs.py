@@ -46,6 +46,7 @@ _ERRORS = {
     "covered": "The element is covered. Look again.",
     "no-element": "The element is gone. Look again.",
     "not-allowed": "This action is not allowed.",
+    "in-address": "This form would put the password in the page address, so it was not sent.",
     "expired": "The browser request expired.",
     "stopped": "The operator stopped this browser run.",
     "unknown": "Outcome unknown. Check on the site.",

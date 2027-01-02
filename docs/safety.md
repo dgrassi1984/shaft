@@ -463,10 +463,21 @@ With browser actions on, `account_new` makes a password for an instance's own ac
 `browser_act` types it into an HTTPS password field for an allowed host. The supervisor saves the account and records
 `used` before dispatch. A new host requires approval. A form with sensitive fields can be submitted only if every
 sensitive field holds that account's password. Creating or changing the account requires approval. A later sign-in
-can run immediately when both hosts are already allowed, the form has one password field, and both the visible text
-and accessible name identify a sign-in. The card keeps the account name and masks the password.
+can run immediately when both hosts are already allowed, the form has one password field, both the visible text and
+accessible name identify a sign-in, the page sells nothing, and no address names another step such as `oauth` or
+`delete`. The card keeps the account name and masks the password.
 
-SHAFT masks saved account passwords in browser text, including text a site echoes. Before and after taking a tab
+While the password is filled in, the browser blocks every form request from the tab. When the form is submitted, form
+requests can reach only the destination host that was checked, over HTTPS: a redirect or a last-moment change of the
+form is blocked. A form the browser would send with GET is stopped, since the password would be in the address. A
+page that has the password can still send it with its own scripts, as any site can with what is typed into it.
+
+An HTTP login that names an account marks it `used` when the operator approves it. The instance cannot delete an
+account a login refers to, or one that has been used.
+
+SHAFT masks the saved account passwords of every instance in browser text, including text a site echoes, in their
+usual address, JSON and HTML spellings. A site can still show one in a form of its own making. A control that may show
+a filled password asks first. Before and after taking a tab
 image, the extension checks reachable frames and open shadow roots for filled inputs that it recognizes as password
 fields and that use a type other than `password`. SHAFT refuses the image if either check finds one or if the check
 fails. Tab images can still show passwords in plain page text, canvas drawings or images.

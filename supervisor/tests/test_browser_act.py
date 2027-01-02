@@ -17,7 +17,7 @@ from supervisor.tests.test_tabs import BrowserCase, FIRST, HANDLE, LINK, URL, ta
 def facts(**changes):
     return {"url": URL, "frame_url": changes.get("url", URL), "doc": "loader", "title": "Example",
             "tag": "button", "role": "button", "label": "Search", "fields": [], "shop": False,
-            "form": None} | changes
+            "form": None, "hidden_mismatch": False} | changes
 
 
 class DecideTest(unittest.TestCase):
@@ -90,15 +90,32 @@ class DecideTest(unittest.TestCase):
                 with self.subTest(edits=edits):
                     self.assertEqual(browser_act.decide(submit | {"form": form | edits}, "click", {}, [], account)[0], "refuse")
             for edits in ({"passwords": None}, {"passwords": 2}, {"passwords": True}, {"new_password": True},
-                          {"new_password": None}, {"hidden_mismatch": True}, {"action": "https://other.example"}):
+                          {"new_password": None}, {"action": "https://other.example"},
+                          {"action": URL + "/account/delete"}, {"action": URL + "/login?next=/oauth/authorize"}):
                 with self.subTest(edits=edits):
                     self.assertEqual(browser_act.decide(submit | {"form": form | edits}, "click", {}, [], account)[0], "ask")
-            for edits in ({"text": "Create account"}, {"label": "Sign in now"}, {"text": ""}, {"submits": False}):
+            # Each of these once went without a card: a page that sells, text nobody sees, another app's access.
+            for edits in ({"text": "Create account"}, {"label": "Sign in now"}, {"text": ""}, {"submits": False},
+                          {"shop": True}, {"shop": None}, {"hidden_mismatch": True}, {"hidden_mismatch": None},
+                          {"url": URL + "/oauth/authorize?client_id=1", "frame_url": None}):
                 with self.subTest(edits=edits):
                     self.assertEqual(browser_act.decide(submit | edits, "click", {}, [], account)[0], "ask")
             for state in ("used", "new"):
                 self.assertEqual(browser_act.decide(submit, "click", {}, [], account | {"state": state})[0], "ask")
             self.assertEqual(browser_act.decide(submit, "press", {"key": "Tab"}, [], account)[0], "refuse")
+            dotted = {"url": "https://private.example../", "frame_url": None}
+            self.assertEqual(browser_act.decide(submit | dotted, "click", {}, [], account)[0], "refuse")
+
+    def test_a_control_that_may_show_a_filled_password_asks(self):
+        form = {"sensitive": True}
+        for expected, changes in (
+                ("ask", {"toggle": True, "label": "Show password"}), ("ask", {"toggle": True, "label": "Mostra"}),
+                ("ask", {"toggle": True, "label": ""}), ("ask", {"popup": True, "label": "Reveal"}),
+                ("free", {"toggle": True, "label": "Remember me"}),
+                ("free", {"toggle": True, "label": "Show sizes", "form": {"sensitive": False}})):
+            with self.subTest(changes=changes), mock.patch.object(tabs.socket, "getaddrinfo", return_value=PUBLIC_IP):
+                self.assertEqual(browser_act.decide(facts(**{"in_form": True, "form": form} | changes), "click", {}, [])[0],
+                                 expected)
 
 
 class ActCase(BrowserCase):
@@ -195,6 +212,9 @@ class AccountActTest(ActCase):
             entry = accounts.get(self.root, "shop")
             self.assertEqual(entry["state"], "used")
             self.assertEqual(entry["hosts"], ["first.example", "private.example"])
+            # The one host a form may go to, and none while the password is filled in.
+            self.assertEqual(args.get("destination"), None if fill else "private.example")
+            self.assertIs(args["approved"], not fill)
             return {"done": True, "url": URL, "dialog": password}
 
         for action in ("password", "click"):
@@ -231,6 +251,14 @@ class AccountActTest(ActCase):
             self.assertTrue(self.b.call("browser_act", request)["ok"])
         draft = outbox._load("example")[-1]
         core.delete_secret(self.root, "shop")
+        accounts.make(self.root, "shop", "first.example", "shopper")   # made again under the card: another password
+        core._change_secrets(self.root, lambda store: store["shop"].update(created="2020-01-01T00:00:00"))
+        with mock.patch.object(tabs, "call") as wire:
+            self.assertIn("changed", browser_act.execute("example", draft, [0]))
+            wire.assert_not_called()
+        core.delete_secret(self.root, "shop")
+        outbox.update("example", draft["id"], state="pending", outcome=None)
+        draft = outbox._load("example")[-1]
         with mock.patch.object(tabs, "call") as wire:
             self.assertIn("no usable account", browser_act.execute("example", draft, [0]))
             wire.assert_not_called()
@@ -252,6 +280,18 @@ class AccountActTest(ActCase):
             result = self.b.call("browser_tabs", {})
             self.assertIn("Browser error (hidden)", result["error"])
         self.assertNotIn(password, self.b.log_path.read_text())
+
+    def test_another_instances_password_is_masked_in_the_shared_browser(self):
+        other = self.root / "other"
+        other.mkdir()
+        accounts.make(other, "shop", "private.example", "shopper")
+        password = accounts.get(other, "shop")["password"]
+        with mock.patch.object(core, "instance_names", return_value=["example", "other"]), \
+                mock.patch.object(core, "instance_root", side_effect=lambda name: other if name == "other" else self.root), \
+                mock.patch.object(tabs, "call", return_value={"url": URL, "title": "x", "text": f"Your password: {password}"}):
+            result = self.b.call("browser_read", {"tab": HANDLE})
+        self.assertIn("(hidden)", result["result"])
+        self.assertNotIn(password, repr(result))
 
     def test_old_extension_refuses_before_sending(self):
         with mock.patch.object(tabs._SPOOL, "exchange") as exchange:

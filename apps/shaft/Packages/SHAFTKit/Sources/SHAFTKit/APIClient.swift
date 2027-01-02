@@ -1539,17 +1539,19 @@ public final class APIClient: Sendable {
     }
 
     public func fillInstanceLogin(_ instance: String, name: String, username: String, password: String,
-                                  digest: String, cloud: Bool = false) async throws -> InstanceKeys {
+                                  digest: String, cloud: Bool = false,
+                                  account: Bool = false) async throws -> InstanceKeys {
         struct Body: Encodable {
             let name: String
             let username: String
             let password: String
             let digest: String
             let cloud: Bool?
+            let account: Bool?
         }
         return try await post("/app/v1/keys/\(instance)/login",
                               json: Body(name: name, username: username, password: password, digest: digest,
-                                         cloud: cloud ? true : nil))
+                                         cloud: cloud ? true : nil, account: account ? true : nil))
     }
 
     public func sendInstanceLoginCode(_ instance: String, name: String) async throws -> InstanceKeys {

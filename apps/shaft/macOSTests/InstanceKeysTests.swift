@@ -781,7 +781,9 @@ struct InstanceKeysTests {
         #expect(await form.submit(to: store))
         let request = try #require(server.requests.first)
         #expect((request.method, request.path) == ("POST", "/app/v1/keys/wisp/login"))
-        #expect(request.json as? [String: String] == [
+        let sent = try #require(request.json)
+        #expect(sent["account"] as? Bool == true)   // says the account was on screen: the server refuses an approval without it
+        #expect(sent.filter { $0.key != "account" } as? [String: String] == [
             "name": "sitter-api", "username": "", "password": "", "digest": "original",
         ])
     }

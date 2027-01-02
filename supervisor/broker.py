@@ -2690,7 +2690,7 @@ class Broker:
                 result, failure = {"ok": False, "error": str(e)}, e.kind
             except Exception as e:
                 result, failure = {"ok": False, "error": f"{type(e).__name__}: {e}"}, type(e).__name__
-        if tool in BROWSER_TAB_TOOLS + BROWSER_ACT_TOOLS:
+        if tool in (*BROWSER_TAB_TOOLS, *BROWSER_ACT_TOOLS, "screen_look", "describe_image"):   # words read off a picture too
             field = "result" if result["ok"] else "error"
             result[field] = accounts.mask(result[field], self._browser_passwords())
         if tool == "mail_read" and result["ok"]:
@@ -7135,6 +7135,10 @@ class Broker:
     def _browser_passwords(self):
         if not hasattr(self, "_browser_known_passwords"):
             self._browser_known_passwords = {}
+        # The operator's browser is one for all of them: a tab another instance signed in may show that one's password.
+        for other in core.instance_names():
+            with contextlib.suppress(OSError, ValueError, SystemExit):
+                self._browser_known_passwords.update(accounts.passwords(core.instance_root(other)))
         self._browser_known_passwords.update(accounts.passwords(self._keys_root()))
         return self._browser_known_passwords
 
@@ -7296,7 +7300,8 @@ class Broker:
             shown = accounts.mask(metadata, passwords)
             body = accounts.mask(browser_act.card_text(safe_facts, action, args, shown), passwords)
             draft = self._outbox_new("browser", conversation=tab, label=browser_act.host(safe_facts["url"]), text=body,
-                                     act={"tab": tab, "action": action, "args": args, "facts": safe_facts, "digest": digest})
+                                     act={"tab": tab, "action": action, "args": args, "facts": safe_facts, "digest": digest,
+                                          **({"account_created": entry["created"]} if entry is not None else {})})
             if not draft.get("card"):
                 if draft["text"] != body:
                     self._outbox_update(draft["id"], text=body)

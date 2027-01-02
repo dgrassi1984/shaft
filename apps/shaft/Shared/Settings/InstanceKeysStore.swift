@@ -114,11 +114,12 @@ final class InstanceKeysStore {
 
     @discardableResult
     func fillLogin(name: String, username: String, password: String, digest: String,
-                   cloud: Bool = false) async -> LoginOutcome {
+                   cloud: Bool = false, account: Bool = false) async -> LoginOutcome {
         await changeLogin(name: name, redacting: password, fallback: "Couldn't save the login.",
                           warningFallback: "Saved, but the service could not be reached.") {
             try await client.fillInstanceLogin(instance, name: name, username: username,
-                                               password: password, digest: digest, cloud: cloud)
+                                               password: password, digest: digest, cloud: cloud,
+                                               account: account)
         } result: { login, warning in
             signInOutcome(login, warning: warning)
         }
@@ -383,7 +384,8 @@ final class InstanceLoginForm {
         let sentUsername = usesAccount ? "" : trimmedUsername
         let sentPassword = usesAccount ? "" : password
         let result = await store.fillLogin(name: name, username: sentUsername, password: sentPassword,
-                                           digest: login.digest, cloud: login.cloud != nil)
+                                           digest: login.digest, cloud: login.cloud != nil,
+                                           account: usesAccount)
         switch result {
         case .saved:
             clearSecret()

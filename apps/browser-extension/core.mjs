@@ -86,7 +86,9 @@ const frames = ["main_frame", "sub_frame"];
 // What may not load while an action runs, in its tab and in any tab the action opens: such a tab starts loading before
 // anyone could add it to a rule, so its rules name every other tab instead. Local addresses in the tab itself are the
 // guard's; form requests in it are the submit rule's.
-export function actRules(tabId, page, otherTabs, never, approved) {
+// `destination` is the one host that may get a form holding an account's password: the page's own code can change where
+// it goes after the last look, and a redirect with 307 or 308 carries it on.
+export function actRules(tabId, page, otherTabs, never, approved, destination) {
   const here = { tabIds: [tabId] };
   const opened = { excludedTabIds: otherTabs, initiatorDomains: [new URL(page).hostname] };
   const conditions = [
@@ -94,6 +96,17 @@ export function actRules(tabId, page, otherTabs, never, approved) {
     ...(approved ? [] : [{ ...opened, requestMethods: ["post", "put", "patch", "delete"] }]),
   ];
   for (const where of [here, opened]) {
+    if (destination !== undefined) {
+      const sends = { ...where, requestMethods: ["post", "put", "patch", "delete"] };
+      const name = destination.replace(/\./g, "\\.");
+      if (!destination) {   // filling the password in: no form may go at all
+        conditions.push(sends);
+        continue;
+      }
+      conditions.push({ ...sends, excludedRequestDomains: [destination] },   // this leaves its subdomains
+        { ...sends, regexFilter: `^[a-z]+://(?:[^/?#@]*@)?[^/?#@]+\\.${name}\\.?(?::\\d+)?(?:[/?#]|$)` },
+        { ...sends, regexFilter: "^http:" });
+    }
     if (never.length) conditions.push({ ...where, requestDomains: never });
     // Extensions may not use the debugger's own download switch, so the response is refused by its headers.
     conditions.push({ ...where, responseHeaders: [
@@ -205,13 +218,14 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
   // Keep the classifier in the source injected into each frame.
   function classifySensitiveField(type, autocomplete, name, label) {
     const hint = `${name} ${label}`.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase();
-    if (type === "password" || /(?:^|\s)(?:current-password|new-password)(?:\s|$)/i.test(autocomplete) ||
-        /password|passwort|mot de passe|contrase[ñn]a|\b(?:pwd|passwd|passphrase)\b/.test(hint)) return "password";
     if (/(?:^|\s)cc-[\w-]+(?:\s|$)/i.test(autocomplete) ||
         /credit ?card|debit ?card|card ?(?:number|no|num|name|holder|exp|cvc|cvv|code)|\b(?:ccnum|cc ?number|cc ?exp|cvc|cvv|csc|pan)\b|numero (?:della |di )?carta|scadenza carta|\b(?:exp|expiry|expiration) ?(?:month|year|date)\b/.test(hint)) return "card";
     if (/\bone-time-code\b/i.test(autocomplete) ||
         [...name.split(" "), label].some(text => /^\W*(?:code|codice|passcode|token)\W*$/i.test(text)) ||
         /\b(?:otp|totp|mfa|2fa|pin)\b|(?:one ?time|verification|security|auth(?:entication)?|access|codice) ?(?:code|otp|passcode|token)|codice di (?:verifica|sicurezza)/.test(hint)) return "code";
+    // Last: a masked card or one-time code is a password field too, and no account password goes there.
+    if (type === "password" || /(?:^|\s)(?:current-password|new-password)(?:\s|$)/i.test(autocomplete) ||
+        /password|passwort|mot de passe|contrase[ñn]a|\b(?:pwd|passwd|passphrase)\b/.test(hint)) return "password";
     return "";
   }
   if (mode === "classify-sensitive-field") return classifySensitiveField(...arg);
@@ -221,6 +235,7 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
     "switch", "combobox", "listbox", "option", "tab", "menuitem", "menuitemcheckbox", "menuitemradio",
     "slider", "spinbutton", "treeitem"]);
   const attr = (el, name) => el?.getAttribute(name) ?? "";
+  const bare = text => String(text ?? "").replace(/\s+/g, "").toLowerCase();
   const clean = text => String(text ?? "").replace(/\s+/g, " ").trim();
   const tag = el => el?.localName ?? "";
   // Web components: the parent as drawn, and everything below a node, both through open shadow roots.
@@ -354,6 +369,9 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
       url: location.href, doc: arg.doc, frame_url: location.href, title: document.title,
       tag: tag(el), type: kind, role: role(el), label: label(el),
       text: el && !editable(el) && tag(el) !== "select" ? clean(labelText(el)).slice(0, 300) : "",
+      // Text in the element that nobody sees can name it as something else.
+      hidden_mismatch: !!el && !["input", "select", "textarea"].includes(tag(el)) &&
+        bare(labelText(el)) !== bare(el.innerText),
       href: tag(el) === "a" ? String(el.href?.baseVal ?? el.href ?? "") : "", download: !!el?.hasAttribute("download"), target,
       editable: editable(el), autocomplete: attr(el, "autocomplete"), name_id: nameId(el), disabled: disabled(el),
       submits, toggle: toggle(el), popup: !!el && (el.hasAttribute("aria-haspopup") || el.hasAttribute("aria-expanded")),
@@ -392,6 +410,23 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
     }
     return true;
   }
+  // Left to the browser, a form sent with GET puts the password in the address, the history and the site's logs. A page
+  // that answers the submit itself names no method either, so only what it does not answer is stopped.
+  const sending = send => {
+    if (arg.args?.account === undefined) return send();
+    let stopped = false;
+    const last = event => {
+      const method = event.submitter?.getAttribute("formmethod") ??
+        Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "method").get.call(event.target);
+      if (!event.defaultPrevented && !/^(?:post|dialog)$/i.test(method)) {
+        event.preventDefault();
+        stopped = true;
+      }
+    };
+    window.addEventListener("submit", last);
+    try { send(); } finally { window.removeEventListener("submit", last); }
+    return stopped;
+  };
   if (mode === "click") {
     const top = under(arg.point);
     const down = { ...pointer(arg.point), button: 0, buttons: 1, detail: 1 };
@@ -406,7 +441,7 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
     if (mouse) fire(MouseEvent, top, "mouseup", up);
     if (!same()) return "altered";
     // A menu that opened at the press has the pointer now, as with a real mouse.
-    if (under(arg.point) === top) fire(PointerEvent, top, "click", up);
+    if (under(arg.point) === top && sending(() => void fire(PointerEvent, top, "click", up))) return "address";
     return "done";
   }
   if (mode === "insert") {
@@ -431,11 +466,15 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
         const { submitter } = gather(arg.args);
         if (this.isContentEditable) document.execCommand("insertParagraph");
         else if (tag(this) === "textarea") { if (field) document.execCommand("insertLineBreak"); }
-        else if (this.matches("a[href], button, summary") || ["submit", "button", "reset", "image"].includes(type(this))) this.click();
-        else if (tag(this) === "input" && this.form && submitter) submitter.click();   // a disabled one does nothing
+        else if (this.matches("a[href], button, summary") || ["submit", "button", "reset", "image"].includes(type(this))) {
+          if (sending(() => this.click())) return "address";
+        } else if (tag(this) === "input" && this.form && submitter) {
+          if (sending(() => submitter.click())) return "address";   // a disabled one does nothing
+        }
         else if (tag(this) === "input" && this.form && below(document, "input").filter(el => el.form === this.form &&
           ["text", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number"]
-            .includes(type(el))).length < 2) HTMLFormElement.prototype.requestSubmit.call(this.form);
+            .includes(type(el))).length < 2 &&
+          sending(() => HTMLFormElement.prototype.requestSubmit.call(this.form))) return "address";
       } else if (key === "Backspace") {
         if (field) document.execCommand("delete");
       } else if (key === "Escape") {

@@ -1950,6 +1950,11 @@ def _delete_secret(root: Path, key: str, *, instance: bool, account_only=False) 
         if accounts.is_account(entry):
             if instance and entry.get("state") != "new":
                 raise ValueError("Only the operator can delete an account after its password has been used.")
+            # Made again under the same name, it would be approved as the one the operator saw.
+            if instance and any(logins.is_login(login) and any((login.get(part) or {}).get("account") == key
+                                                               for part in ("recipe", "proposed") if isinstance(login.get(part), dict))
+                                for login in store.values()):
+                raise ValueError("A login uses this account: delete that login first.")
             for login in store.values():
                 if logins.is_login(login) and logins.sound(login) and (login.get("recipe") or {}).get("account") == key:
                     logins.account_removed(login)

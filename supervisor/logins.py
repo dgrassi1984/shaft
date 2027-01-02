@@ -441,6 +441,8 @@ def fill(root: Path, key: str, username: str, password: str, approved: str) -> N
             saved = accounts._get(store, account)
             if saved is None:
                 raise ValueError("This instance has no usable account with that name.")
+            if saved["state"] == "new":          # about to be sent: from here only the operator deletes it
+                saved["state"] = "used"
         if not rec.get("mqtt") or rec != entry.get("recipe"):   # chosen for another recipe: never back by itself
             entry.pop("devices", None)
             entry.pop("grant", None)

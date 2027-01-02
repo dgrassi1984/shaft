@@ -1,13 +1,11 @@
 """Passwords SHAFT makes and keeps for an instance's own accounts."""
 from __future__ import annotations
 
-import html
-import json
+import html.entities
 import re
 import secrets
 import string
 from datetime import datetime
-from urllib.parse import quote, quote_plus
 
 from . import core
 
@@ -145,14 +143,38 @@ def passwords(root):
             and isinstance(entry.get("password"), str) and entry["password"]}
 
 
+_ENTITIES: dict[str, list[str]] = {}
+for _name, _sign in html.entities.html5.items():
+    if _name.endswith(";"):
+        _ENTITIES.setdefault(_sign, []).append(re.escape("&" + _name))
+
+
+def _spelled(secret):
+    """A pattern for a password whose signs are each escaped or not: a browser, a script and a server each leave other
+    signs alone in an address, in JSON and in HTML (a form keeps `*`, encodeURIComponent keeps `!` as well)."""
+    out = []
+    for ch in secret:
+        if ch.isascii() and ch.isalnum():
+            out.append(ch)
+            continue
+        units = ch.encode("utf-16-be", "surrogatepass")
+        ways = [re.escape(ch), *_ENTITIES.get(ch, ()),
+                "".join(rf"\\u{units[i:i + 2].hex()}" for i in range(0, len(units), 2)),
+                "".join(f"%(?:25)*{b:02x}" for b in ch.encode(errors="surrogatepass")),
+                rf"&#0*{ord(ch)};", rf"&#x0*{ord(ch):x};"]
+        if ch.isascii():
+            ways += [rf"\\x{ord(ch):02x}", r"\\" + re.escape(ch)]
+        if ch == " ":
+            ways.append(r"\+")
+        out.append("(?i:" + "|".join(ways) + ")")
+    return "".join(out)
+
+
 def mask(value, passwords):
     """Mask a browser payload before formatting, truncating or writing it."""
-    forms = {form for secret in passwords for form in
-             (secret, quote(secret, safe=""), quote_plus(secret), html.escape(secret),
-              json.dumps(secret, ensure_ascii=False)[1:-1], json.dumps(secret)[1:-1])}
-    if not forms:
+    if not passwords:
         return value
-    pattern = re.compile("|".join(map(re.escape, sorted(forms, key=len, reverse=True))))
+    pattern = re.compile("|".join(map(_spelled, sorted(passwords, key=len, reverse=True))))
 
     def clean(item):
         if isinstance(item, str):

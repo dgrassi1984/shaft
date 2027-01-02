@@ -3232,7 +3232,7 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | POST | `/access/<n>` | `{grant, action, alias?, what?, all?, writable?, signed?, unfiled?}` | 200, the fresh access object, with `granted` after a folder grant (§18.6) |
 | GET | `/keys/<n>` | | 200, `{"keys": [key]}` (§18.6.1) |
 | POST | `/keys/<n>` | `{name, value, hosts, header?, scheme?, replace?}` | 200, the fresh keys object (§18.6.1) |
-| POST | `/keys/<n>/login` | `{name, digest, username?, password?, cloud?}` | 200, the fresh keys object, with `warning` when the service could not be reached (§18.6.1) |
+| POST | `/keys/<n>/login` | `{name, digest, username?, password?, cloud?, account?}` | 200, the fresh keys object, with `warning` when the service could not be reached (§18.6.1) |
 | POST | `/keys/<n>/account` | `{name, username?, password?}` | 200, the fresh keys object (§18.6.1) |
 | POST | `/keys/<n>/reveal` | `{name}` | 200, `{name, username, password}`, with `Cache-Control: no-store` (§18.6.1) |
 | POST | `/keys/<n>/devices` | `{name}` or `{name, digest, devices, commands}` | 200, the fresh keys object: asks the service for a cloud login's devices, or keeps the operator's choice (§18.6.1) |
@@ -3543,7 +3543,8 @@ the values on stdin. Saving approves what `digest` names: if the instance has ch
 `400 bad_request`. The server then signs in at once: a refusal still answers 200, with `state: "failed"` and the
 service's words in `problem`; `warning` says the service could not be reached. An unknown login is `404 not_found`.
 `POST /keys/<n>` never replaces a login (`409 refused`). To approve a login with `account`, send the digest and
-leave both values blank. The server copies the saved credentials.
+leave both values blank, with `"account": true`, which says the account's name was shown; without it the answer is
+`409 refused`, so an older app cannot approve what it does not show. The server copies the saved credentials.
 
 When the login has `code`, saving does not sign in: the service is asked to send the code (if `sends`), and the state is
 `code`. `POST /keys/<n>/code` with `{"name", "code"}` then signs in (`secret <n> code <key> --json`, the code on stdin).

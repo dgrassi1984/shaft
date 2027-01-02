@@ -37,6 +37,13 @@ PATH_CONSEQUENTIAL = frozenset("""delete remove logout signout unsubscribe confi
 elimina cancella rimuovi conferma disiscriviti accetta supprimer confirmer löschen bestätigen abmelden eliminar borrar
 confirmar""".split())
 LINK_WORDS = 3
+# An address with one of these is more than a sign-in, whatever its button says: another app's access, a new password,
+# a payment. There the account's password asks first.
+NOT_SIGN_IN = PATH_CONSEQUENTIAL | frozenset("""oauth oauth2 consent grant sudo password reset register signup checkout
+payment pay billing transfer purchase order""".split())
+# What may put a filled password in clear on the page: a control with one of these words, or with no name at all.
+REVEALS = frozenset("""show reveal display view hide see unmask visible visibility eye toggle password mostra vedi
+visualizza nascondi afficher voir masquer anzeigen zeigen verbergen mostrar ver ocultar""".split())
 # Banks, payments, brokers and exchanges: read only. The words also count at either end of a longer name (mybank, bancaexample).
 BANK_WORDS = frozenset("payment payments pagamento pagamenti pay checkout wallet trading".split())
 BANK_NAME = re.compile(r"(?:^|[.-])(?:bank|banca|banco|banque|sparkasse)|(?:bank|banking|banca|banco|banque)(?:[.-]|$)")
@@ -65,6 +72,10 @@ def consequential(value):
     value = " ".join(re.findall(r"[^\W_]+", normalized(unquote(str(value or "")))))
     return bool(words(value) & CONSEQUENTIAL or any(re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", value)
                                                    for phrase in CONSEQUENTIAL_PHRASES))
+
+
+def not_sign_in(*addresses):
+    return any(words(unquote(parts.path + " " + parts.query)) & NOT_SIGN_IN for parts in map(urlsplit, addresses))
 
 
 def host(url):
@@ -105,6 +116,8 @@ def decide(facts, action, args, never, account=None):
     page_host = host(url)
     dest_host = host(urljoin(url, destination)) if destination else ""
     if with_account:
+        if page_host.endswith("..") or dest_host.endswith(".."):
+            return "refuse", "The address is not a usable host name."
         page_host, dest_host = page_host.rstrip("."), dest_host.rstrip(".")
     banking = financial(page_host) or bool(dest_host and financial(dest_host))
     if action not in MOVES and (banking or facts.get("page_sensitive_card")):
@@ -141,8 +154,8 @@ def decide(facts, action, args, never, account=None):
         if (submitting and account["state"] == "registered" and core.key_allows(account, page_host)
                 and core.key_allows(account, dest_host)
                 and type(form.get("passwords")) is int and form["passwords"] == 1
-                and form.get("new_password") is False and not facts.get("hidden_mismatch")
-                and not form.get("hidden_mismatch") and label in SIGN_IN
+                and form.get("new_password") is False and facts.get("hidden_mismatch") is False
+                and facts.get("shop") is False and not not_sign_in(url, urljoin(url, destination)) and label in SIGN_IN
                 and normalized(facts.get("text")).strip() in SIGN_IN):
             return "free", "Sign-in with this registered account."
         return "ask", "The operator needs to approve this use of the account password."
@@ -157,6 +170,10 @@ def decide(facts, action, args, never, account=None):
     if named or role == "switch" or words(unquote(address.path + " " + address.query)) & PATH_CONSEQUENTIAL \
             or submitting and consequential(urlsplit(form.get("action") or "").path):
         return "ask", "This may change something on the site."
+    text = f"{label} {normalized(facts.get('text'))} {normalized(facts.get('name_id'))}"
+    if action == "click" and form.get("sensitive") and (facts.get("popup") or facts.get("toggle")) \
+            and (not label or words(text) & REVEALS):
+        return "ask", "This may show a password on the page."
     search = facts.get("search")
     # Where something is sold, only looking around is free: following a link, searching, filling in.
     if facts.get("shop") is not False and action == "click" and not link and not (facts.get("submits") and search):
@@ -295,9 +312,13 @@ def account_dispatch(root, args, entry, facts):
             accounts.mark_used(root, name, expected=current)
         except KeyError:
             raise tabs.ActionError("changed") from None
+        args = {**args, "approved": False}   # the card approved the host, not a form the page sends as it is filled in
     elif verdict == "free":
         # A sign-in allowed by policy can pass the extension's form request guard.
         args = {**args, "approved": True}
+    if args["action"] != "password":
+        # Only the host that was judged, or shown on the card, may get the form: a redirect would carry it elsewhere.
+        args = {**args, "destination": host(urljoin(facts["url"], facts["form"]["action"])).rstrip(".")}
     return account_wire("act", args, current, timeout=40)
 
 
@@ -362,6 +383,8 @@ def execute(name, draft, picked, other=None):
             if tabs.foreign(name, act["tab"]):
                 raise tabs.Refused("Another instance opened this tab.")
             entry = account_entry(root, account)
+            if entry["created"] != act.get("account_created"):   # deleted and made again under the card
+                raise tabs.ActionError("changed")
             passwords[entry["password"]] = account
             checked = account_wire("facts", wire, entry, timeout=30)
             facts = checked["facts"]

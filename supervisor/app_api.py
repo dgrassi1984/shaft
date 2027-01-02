@@ -5302,7 +5302,8 @@ def _fill_login(req: Request, n: str) -> Response:
             or not all(isinstance(data.get(k, ""), str) for k in ("username", "password")):
         raise Refusal(400, "bad_request", "A login takes name, digest, username and password.")
     typed = {k: data.get(k, "") for k in ("username", "password")}
-    return _keys_verb(req, n, ["login", name, "--digest=" + digest, *(["--cloud"] if data.get("cloud") else [])], json.dumps(typed))
+    return _keys_verb(req, n, ["login", name, "--digest=" + digest, *(["--cloud"] if data.get("cloud") else []),
+                               *(["--account"] if data.get("account") else [])], json.dumps(typed))
 
 
 def _login_code(req: Request, n: str) -> Response:
