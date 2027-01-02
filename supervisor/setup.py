@@ -183,7 +183,7 @@ def _granted(a: dict) -> list[str]:
 def opening_text(name: str) -> str:
     """The setup's hidden opening, in English: the instance reads it as the first message of its conversation, and the
     operator sees only its reply."""
-    from . import opconfig
+    from . import mac_commands, opconfig
     operator = core.instance_config(name).get("OPERATOR_NAME", "").strip()
     drive, _ = opconfig.drive(name)
     if drive is None:
