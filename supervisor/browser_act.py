@@ -351,7 +351,7 @@ def account_dispatch(root, args, entry, facts):
             if verdict == "ask":
                 accounts.allow_host(root, name, host(facts["url"]), expected=current)
             accounts.mark_used(root, name, expected=current)
-            tabs.set_typed(args["who"], args["tab"], name, facts.get("doc"))
+            tabs.set_typed(args["who"], args["tab"], name, facts["doc"])
         except KeyError:
             raise tabs.ActionError("changed") from None
         args = {**args, "approved": False}   # the card approved the host, not a form the page sends as it is filled in
@@ -361,10 +361,7 @@ def account_dispatch(root, args, entry, facts):
     if args["action"] != "password":
         # Only the host that was judged, or shown on the card, may get the form: a redirect would carry it elsewhere.
         args = {**args, "destination": host(urljoin(facts["url"], (facts.get("form") or {}).get("action") or "")).rstrip(".")}
-    result = account_wire("act", args, current, timeout=40)
-    if args["action"] != "password" and result.get("done") and not result.get("blocked"):
-        tabs.set_typed(args["who"], args["tab"], None, None)
-    return result
+    return account_wire("act", args, current, timeout=40)
 
 
 def remember_result(name, tab, talk, facts, result):

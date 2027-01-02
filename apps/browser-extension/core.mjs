@@ -91,7 +91,8 @@ const files = ["stylesheet", "script", "image", "font", "object", "csp_report", 
 // With a password filled in the page, `destination` is the one host that may get a form: the page's own code can change
 // where it goes after the last look, and a redirect with 307 or 308 carries it on. Empty, the tab goes nowhere and no
 // script may send anything: the action was only to fill something in. `secret` may be in no address at all.
-// A form can also name a tab that was open before: there only what this page starts is held, and only forms.
+// A form can also name a tab that was open before: there only forms are held, since the operator may be using that tab on
+// the same site, and its scripts save what he does.
 export function actRules(tabId, page, otherTabs, never, approved, destination, secret) {
   const here = { tabIds: [tabId] };
   const opened = { excludedTabIds: otherTabs, initiatorDomains: [new URL(page).hostname] };
@@ -104,7 +105,8 @@ export function actRules(tabId, page, otherTabs, never, approved, destination, s
   for (const where of [here, opened, ...(before.length && destination !== undefined ? [named] : [])]) {
     const sends = { ...where, requestMethods: ["post", "put", "patch", "delete"] };
     if (destination === "") {
-      conditions.push(where === named ? sends : where, { ...sends, resourceTypes: scripts }, { ...where, resourceTypes: ["websocket", "webtransport"] });
+      conditions.push(...(where === named ? [sends] :
+        [where, { ...sends, resourceTypes: scripts }, { ...where, resourceTypes: ["websocket", "webtransport"] }]));
     } else if (destination !== undefined) {
       const name = destination.replace(/\./g, "\\.");
       conditions.push({ ...sends, excludedRequestDomains: [destination] },   // this leaves its subdomains
@@ -113,9 +115,10 @@ export function actRules(tabId, page, otherTabs, never, approved, destination, s
         { ...sends, regexFilter: `^[a-z]+://(?:[^/?#@]*@)?${name}\\.?:\\d+` }, { ...sends, regexFilter: "^http:" });
     }
     for (const urlFilter of inAddress(secret)) {
-      conditions.push({ ...where, urlFilter, isUrlFilterCaseSensitive: true, resourceTypes: [...frames, ...scripts, ...files] });
+      conditions.push({ ...where, urlFilter, isUrlFilterCaseSensitive: false, resourceTypes: [...frames, ...scripts, ...files] });
     }
     if (never.length) conditions.push({ ...where, requestDomains: never });
+    if (where === named) continue;
     // Extensions may not use the debugger's own download switch, so the response is refused by its headers.
     conditions.push({ ...where, responseHeaders: [
       { header: "content-disposition", values: ["attachment*"] },
@@ -128,7 +131,7 @@ export function actRules(tabId, page, otherTabs, never, approved, destination, s
 }
 
 // A password as an address spells it: by a form, by a script, by a strict writer, and by the browser when it is put there
-// as it is. In a filter `*` stands for anything and `|` for an end, so both are left to match anything.
+// as it is. Matched in any case, for %2b and %2B. In a filter `*` stands for anything and `|` for an end, so both are left to match anything.
 export function inAddress(secret) {
   if (typeof secret !== "string" || secret === "") return [];
   const script = encodeURIComponent(secret.toWellFormed());
@@ -310,7 +313,8 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
   const sensitive = el => el && (["input", "select", "textarea"].includes(tag(el)) ||
     el.isContentEditable || ["textbox", "searchbox", "combobox", "spinbutton"].includes(role(el))) ?
     sensitiveField(type(el), attr(el, "autocomplete"), nameId(el), label(el)) : "";
-  const pagePassword = () => below(document, "input").some(el => !!el.value && sensitive(el) === "password");
+  const pagePassword = () => below(document, "input, textarea, [contenteditable]")
+    .some(el => !!(el.value ?? el.textContent) && sensitive(el) === "password");
   if (mode === "page-password") return { url: location.href, page_password: pagePassword() };
   const editable = el => !!el && (el.isContentEditable || tag(el) === "textarea" ||
     tag(el) === "input" && !["hidden", "file", "submit", "button", "reset", "image", "checkbox", "radio", "range", "color"].includes(type(el))) &&

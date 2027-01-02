@@ -11,7 +11,8 @@
     "nativeMessaging",
     "storage",
     "declarativeNetRequest",
-    "debugger"
+    "debugger",
+    "alarms"
   ],
   "optional_host_permissions": [
     "<all_urls>"

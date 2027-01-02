@@ -20,7 +20,7 @@ from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from supervisor import browser as browser_module, browser_act, tabs
+from supervisor import accounts, browser as browser_module, browser_act, core, tabs
 from supervisor.core import PROJECT
 
 EXTENSION = PROJECT / "apps/browser-extension"
@@ -88,6 +88,27 @@ socket.onopen = async () => {
 
 
 
+# What the browser does to an idle worker, at any moment. No tab is opened or closed: that would wake it again.
+STOP_WORKERS = """
+const [port, path] = require("fs").readFileSync(process.argv[1] + "/DevToolsActivePort", "utf8").split("\\n");
+const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+let last = 0;
+const waiting = new Map();
+const send = (method, params, sessionId) => new Promise(resolve => {
+  waiting.set(++last, resolve);
+  socket.send(JSON.stringify({id: last, method, params, sessionId}));
+});
+socket.onmessage = event => { const m = JSON.parse(event.data); waiting.get(m.id)?.(m); };
+socket.onopen = async () => {
+  const {result: {targetInfos}} = await send("Target.getTargets", {});
+  const {targetId} = targetInfos.find(target => target.type === "page");
+  const {result: {sessionId}} = await send("Target.attachToTarget", {targetId, flatten: true});
+  await send("ServiceWorker.enable", {}, sessionId);
+  const {error} = await send("ServiceWorker.stopAllWorkers", {}, sessionId);
+  console.log(error ? JSON.stringify(error) : "stopped");
+  process.exit(0);
+};
+"""
 STOP = """
 const [port, path] = require("fs").readFileSync(process.argv[1] + "/DevToolsActivePort", "utf8").split("\\n");
 const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
@@ -265,6 +286,10 @@ class Site(BaseHTTPRequestHandler):
                 <button type="button" onclick="join()">Next</button></div><button type="button" onclick="step()">Step</button>
                 <script>let kept; const join = () => fetch("/joined", {method: "POST", body: user.value + pw.value});
                   const step = () => { kept = pw.value; pw.remove(); }</script>""",
+            "/autosave": """<!doctype html><title>Autosave</title><iframe name="sink"></iframe>
+                <form method="post" action="/form-saved" target="sink"><input name="draft" value="1"></form>
+                <script>setInterval(() => { document.forms[0].submit();
+                  fetch("/saved", {method: "POST", body: "draft"}).catch(() => fetch("/save-lost")); }, 200)</script>""",
             # The password below is the fixture's account secret. Password fields stay masked; a show button and a
             # copied note are how a page can put the same value in clear.
             "/own": """<!doctype html><title>Own</title>
@@ -343,6 +368,8 @@ class Site(BaseHTTPRequestHandler):
             "/clickable": """<body onmousedown="fetch('/frame-clicked')" style="height:200px">x</body>""",
             "/image-password": """<title>Image password</title>
                 <iframe src="http://frame.example/image-password-frame"></iframe>""",
+            "/image-password-area": """<title>Image password</title><label>Password <textarea>Picture-fixture!02</textarea></label>
+                <script>fetch("/image-area-ready")</script>""",
             "/image-password-frame": """<div id="host"></div><script>
                 document.querySelector("#host").attachShadow({mode: "open"}).innerHTML =
                   '<label>Password <input value="Picture-fixture!02"></label>';
@@ -879,23 +906,23 @@ class ChromiumTest(unittest.TestCase):
         self.put()
         self.start()
         self.said(lambda row: row.get("hello"), 60)
-        url = "http://news.example/image-password"
-        subprocess.run([NODE, "-e", """
-            const [port, path] = require("fs").readFileSync(process.argv[1] + "/DevToolsActivePort", "utf8").split("\\n");
-            const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
-            socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: "Target.createTarget",
-              params: { url: process.argv[2] } }));
-            socket.onmessage = event => process.exit(JSON.parse(event.data).result?.targetId ? 0 : 1);
-            """, str(self.dir / "profile"), url], check=True, timeout=30)
-        deadline = time.monotonic() + 10
-        ready = ("frame.example", "/image-password-ready")
-        while ready not in self.site.seen and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertIn(ready, self.site.seen)
-        tab = next(row["tab"] for row in self.ask(1, "tabs")["result"]["tabs"] if row["url"] == url)
-        answer = self.ask(2, "image", tab=tab)
-        self.assertTrue(answer["ok"], answer)
-        self.assertEqual(answer["result"], {"url": url, "title": "Image password", "page_password": True})
+        for n, url, ready in ((1, "http://news.example/image-password", ("frame.example", "/image-password-ready")),
+                              (3, "http://news.example/image-password-area", ("news.example", "/image-area-ready"))):
+            subprocess.run([NODE, "-e", """
+                const [port, path] = require("fs").readFileSync(process.argv[1] + "/DevToolsActivePort", "utf8").split("\\n");
+                const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+                socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: "Target.createTarget",
+                  params: { url: process.argv[2] } }));
+                socket.onmessage = event => process.exit(JSON.parse(event.data).result?.targetId ? 0 : 1);
+                """, str(self.dir / "profile"), url], check=True, timeout=30)
+            deadline = time.monotonic() + 10
+            while ready not in self.site.seen and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertIn(ready, self.site.seen)
+            tab = next(row["tab"] for row in self.ask(n, "tabs")["result"]["tabs"] if row["url"] == url)
+            answer = self.ask(n + 1, "image", tab=tab)
+            self.assertTrue(answer["ok"], answer)
+            self.assertEqual(answer["result"], {"url": url, "title": "Image password", "page_password": True})
 
     def test_account_password_is_typed_submitted_and_never_returned(self):
         """Fill and submit the account password, and refuse a form that is not entirely that password.
@@ -1084,6 +1111,79 @@ class ChromiumTest(unittest.TestCase):
             answer = act(look, action, name, approved=True, **args)
             self.assertTrue(answer["ok"], answer)
             self.assertEqual([path for path, _ in server.posts], ["/joined"])
+
+        # An approved step that sends nothing: the field is gone, but the page's script still has the password.
+        root = self.dir / "example"
+        root.mkdir()
+        accounts.make(root, "mail", "news.example", "shopper")
+        entry = accounts.get(root, "mail")
+
+        def wire(op, args, timeout=30):
+            answer = request(op, **args)
+            self.assertTrue(answer["ok"], answer)
+            self.assertNotIn(entry["password"], json.dumps(answer))
+            return answer["result"]
+        tab = ok("open", url="https://news.example/no-form")["tab"]
+        server.posts.clear()
+        with mock.patch.object(core, "SUP_DIR", self.dir), mock.patch.object(tabs, "call", wire), \
+                mock.patch.object(tabs.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+            look = ok("look")
+            for action, name in (("password", "Password"), ("click", "Step")):
+                args = {"tab": tab, "run": "own-run", "who": "example", "account": "mail", "action": action,
+                        "ref": ref(look, name), "never": [], "approved": True, "expires": int(time.time() * 1000) + 60_000}
+                found = browser_act.account_wire("facts", args, entry, 30)
+                browser_act.account_dispatch(root, args | {"digest": found["digest"]}, entry, found["facts"])
+                entry = accounts.get(root, "mail")
+            after = ok("facts", action="click", ref=ref(look, "Next"))["facts"]
+            self.assertIs(after["page_password"], False)
+            marked = browser_act.with_typed(str(tab), after)   # the server's handles are text
+            self.assertEqual(browser_act.decide(marked, "click", {}, [])[0], "ask")
+        self.assertEqual(server.posts, [])
+
+    @unittest.skipUnless(NODE, "node")
+    def test_the_rules_of_a_fill_spare_other_tabs_and_end_without_the_worker(self):
+        """They held the scripts of the operator's other tabs on the same site, and stayed for good when the browser
+        stopped the worker before its timer."""
+        server = self.tls()
+        self.put()
+        self.start(("--ignore-certificate-errors",), server.server_port)
+        self.said(lambda row: row.get("hello") == 1, 60)
+        self.assertTrue(self.ask(1, "open", url="https://news.example/autosave")["ok"])
+        tab = self.ask(2, "open", url="https://news.example/own")["result"]["tab"]
+        n = 2
+
+        def ask(op, **args):
+            nonlocal n
+            n += 1
+            answer = self.ask(n, op, tab=tab, run="fill", who="example", expires=int(time.time() * 1000) + 60_000, **args)
+            self.assertTrue(answer["ok"], answer)
+            return answer["result"]
+
+        def count(path):
+            return sum(row[0] == path for row in server.posts)
+
+        def fill():
+            args = {"action": "password", "secret": "pw-own-9F3a", "account": "mail",
+                    "ref": next(row["ref"] for row in ask("look")["outline"] if row.get("name") == "Password")}
+            ask("act", **args, digest=ask("facts", **args)["digest"], approved=False)
+
+        def wait(path, seconds):
+            before, end = count(path), time.monotonic() + seconds
+            while count(path) == before and time.monotonic() < end:
+                time.sleep(0.05)
+            return count(path) > before
+        self.assertTrue(wait("/form-saved", 10))
+        fill()
+        self.assertTrue(wait("/saved", 1.5))     # the rules are still there
+        time.sleep(3)
+        self.assertNotIn("/save-lost", [path for _, path in server.seen])
+        self.assertTrue(wait("/form-saved", 5))
+        fill()
+        r = subprocess.run([NODE, "-e", STOP_WORKERS, str(self.dir / "profile")], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.strip(), "stopped", r.stderr)
+        time.sleep(0.5)                          # one already on its way
+        self.assertFalse(wait("/form-saved", 4), "the worker was not stopped")
+        self.assertTrue(wait("/form-saved", 50), "the rules stayed")
 
 
 if __name__ == "__main__":

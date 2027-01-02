@@ -356,25 +356,24 @@ def remember(name, handle, talk, url, *, opened=False):
 
 
 def set_typed(name, handle, account, doc):
-    """An account's password goes into this page (`doc`), or, with no account, was sent from it."""
+    """An account's password goes into this page (`doc`). Nothing takes the mark away: no click proves that the page sent
+    it, or that its script let it go. Another page is another `doc`."""
     with _CONTROL.locked() as path:
         file = path / f"{name}.json"
         data = _CONTROL.read(file) or {}
         row = data.setdefault(handle, {"at": time.time()})
-        row.pop("typed", None)
-        if account is not None:
-            row["typed"] = {"account": account, "doc": doc}
+        row["typed"] = {**row.get("typed", {}), doc: account}   # going back can bring an earlier page as it was
         _CONTROL.write(file, data)
 
 
 def typed(handle, doc):
-    """(instance, account) whose password was filled in on this page and not sent yet: the page's script may still hold it
+    """(instance, account) whose password was filled in on this page: the page's script may still hold it
     after its field is gone, and another instance may be the next to act there."""
     with _CONTROL.locked() as path:
         for file in path.glob("*.json"):
-            row = (_CONTROL.read(file) or {}).get(handle, {}).get("typed")
-            if row and doc and row["doc"] == doc:
-                return file.stem, row["account"]
+            account = (_CONTROL.read(file) or {}).get(handle, {}).get("typed", {}).get(doc)
+            if account:
+                return file.stem, account
     return None
 
 

@@ -102,7 +102,8 @@ struct InstanceAccountSheet: View {
                     }
                     labelled("New password") {
                         SecureField("New password", text: $form.newPassword, prompt: Text("Unchanged"))
-                            .textContentType(.newPassword)
+                            // .newPassword opens iOS's strong password panel, and each key typed beside it replaces the last one.
+                            .textContentType(.password)
                             .disabled(busy)
                     }
                     if let error = form.saveError {

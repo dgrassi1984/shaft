@@ -12,7 +12,7 @@ test("the manifest uses the contracted identity and permissions", async () => {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(codeVersion, manifest.version);
   assert.equal(manifest.incognito, "not_allowed");
-  assert.deepEqual(manifest.permissions, ["tabs", "scripting", "nativeMessaging", "storage", "declarativeNetRequest", "debugger"]);
+  assert.deepEqual(manifest.permissions, ["tabs", "scripting", "nativeMessaging", "storage", "declarativeNetRequest", "debugger", "alarms"]);
   assert.deepEqual(manifest.optional_host_permissions, ["<all_urls>"]);
   assert.equal(manifest.externally_connectable, undefined);
   assert.equal(manifest.content_scripts, undefined);
@@ -224,8 +224,16 @@ test("a filled password goes in no address and to one host, and filling it in se
     assert.equal(new Set(list.map(rule => rule.id)).size, list.length);
     assert.ok(blocks(list).some(c => c.tabIds?.[0] === 7 && c.requestDomains?.[0] === "never.example"));
     assert.ok(blocks(list).some(c => c.tabIds?.[0] === 7 && c.responseHeaders));
-    assert.ok(blocks(list).some(c => c.tabIds?.[0] === 7 && c.urlFilter === "pw-own-9F3a" && c.resourceTypes.includes("image")));
+    assert.ok(blocks(list).some(c => c.tabIds?.[0] === 7 && c.urlFilter === "pw-own-9F3a" && c.isUrlFilterCaseSensitive === false && c.resourceTypes.includes("image")));
   }
   assert.ok(blocks(rules("")).some(c => c.tabIds?.[0] === 7 && c.requestMethods && c.resourceTypes.includes("xmlhttprequest")));
   assert.ok(!blocks(rules("site.example")).some(c => c.requestMethods && c.resourceTypes.includes("xmlhttprequest")));
+});
+
+test("filling in holds only the forms of the other open tabs", () => {
+  const other = actRules(7, "https://site.example/a", [7, 8], ["never.example"], false, "", "pw-own-9F3a")
+    .map(rule => rule.condition).filter(c => c.tabIds?.includes(8));
+  assert.ok(other.some(c => c.requestMethods && !c.resourceTypes.includes("xmlhttprequest")));
+  assert.ok(other.every(c => c.urlFilter || !c.resourceTypes.some(type => !["main_frame", "sub_frame"].includes(type))));
+  assert.ok(!other.some(c => c.responseHeaders));
 });

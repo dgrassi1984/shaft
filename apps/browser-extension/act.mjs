@@ -12,6 +12,7 @@ const refs = new Map();
 const signals = new Map();
 const submitTimers = new Map();
 let refusalTimer;
+let quietAt = 0;
 const waiting = new Set();
 const stopped = new Set();
 const italian = chrome.i18n.getUILanguage().startsWith("it");
@@ -20,7 +21,7 @@ let queue = Promise.resolve();
 let stoppedQueue = Promise.resolve();
 
 const started = Promise.all([
-  clearSubmitRules(),
+  clearRules().catch(() => {}),   // the alarm that came before them tries again
   chrome.storage.session.get("stoppedRuns").then(({ stoppedRuns }) => {
     for (const run of stoppedRuns ?? []) stopped.add(run);
   }),
@@ -30,6 +31,27 @@ const started = Promise.all([
   chrome.debugger.getTargets().then(targets => Promise.all(targets.filter(target => target.attached && target.tabId)
     .map(target => letGo({ tabId: target.tabId })))),
 ]);
+
+// The rules of an action outlive this worker, which the browser may stop before its timer clears them. An alarm wakes it
+// again, and comes back until they are gone. 30 seconds is the shortest it may be.
+const sweep = "clear-rules";
+chrome.alarms.onAlarm.addListener(({ name }) => {
+  if (name !== sweep) return;
+  queue = queue.then(async () => {   // between actions, never in one
+    await started;
+    if (Date.now() < quietAt) return;
+    await clearRules();
+    await chrome.alarms.clear(sweep);
+  }).catch(() => {});
+});
+
+async function clearRules() {
+  await clearSubmitRules();
+  const { lent } = await chrome.storage.session.get("lent");
+  if (lent === undefined) return;
+  await changeGuard(tabs => tabs.filter(id => id !== lent));
+  await chrome.storage.session.remove("lent");
+}
 
 export function actingBusy() {
   return !!current || signals.size > 0;
@@ -526,6 +548,7 @@ async function operation(state, op, getTab) {
   current = state;
   let wasGuarded = false;
   try {
+    await chrome.alarms.create(sweep, { delayInMinutes: 0.5, periodInMinutes: 0.5 });
     if (op === "act") {
       await prepareSubmit(state);
       const open = await chrome.tabs.query({});
@@ -537,10 +560,12 @@ async function operation(state, op, getTab) {
         state.args.account !== undefined ? String(state.args.destination ?? "") : state.args.destination,
         state.args.secret ?? state.args.hide));
     }
-    await changeGuard(tabs => {
-      wasGuarded = tabs.includes(tab.id);
-      return wasGuarded ? tabs : [...tabs, tab.id];
-    });
+    wasGuarded = (await chrome.declarativeNetRequest.getSessionRules())
+      .some(rule => rule.id < 100 && rule.condition.tabIds.includes(tab.id));
+    if (!wasGuarded) {
+      await chrome.storage.session.set({ lent: tab.id });
+      await changeGuard(tabs => [...tabs, tab.id]);
+    }
     state.guarded = true;
     check(state);
     state.attaching = true;
@@ -571,8 +596,10 @@ async function operation(state, op, getTab) {
   } finally {
     await detach(state);
     if (state.guarded && !wasGuarded) {
-      await changeGuard(tabs => tabs.filter(id => id !== tab.id)).catch(() => { state.detachFailed = true; });
+      await changeGuard(tabs => tabs.filter(id => id !== tab.id))
+        .then(() => chrome.storage.session.remove("lent"), () => { state.detachFailed = true; });
     }
+    quietAt = Date.now() + 2000;
     if (state.refusing) refusalTimer = setTimeout(() => void refuseDuringAction().catch(() => {}), 2000);
     if (state.submit) {
       const until = Date.now() + 2000;

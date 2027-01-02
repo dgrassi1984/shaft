@@ -466,7 +466,7 @@ Banks and payment sites are read only. The operator handles their own passwords,
 With browser actions on, `account_new` makes a password for an instance's own account on a permitted public HTTPS site.
 `browser_act` types it into an HTTPS password field for an allowed host. The supervisor saves the account and records
 `used` before dispatch. A new host requires approval. Creating or changing the account requires approval: while any
-password is filled in on the page, or SHAFT filled one in and the page has not sent it, every click, key and entry asks
+password is filled in on the page, or SHAFT filled one in there since it was loaded, every click, key and entry asks
 with a card, whatever the control is called, because the page's script can send the password at any of them. Scrolling
 and going back stay free. An action that uses the account is refused if the page holds another password, a card or a
 code. Where the page has no form, the card says that its script sends the password and does not say where.
@@ -479,10 +479,15 @@ other path asks. The card keeps the account name and masks the password.
 While the password is filled in, the browser lets the tab go nowhere and stops what its scripts send. When it is
 submitted, form requests can reach only the destination host that was checked, over HTTPS and on its usual port: a
 redirect, another tab or a last-moment change of the form is blocked. No request may have the password in its address.
-These limits last for the action and about two seconds after it.
+These limits last for the action and about two seconds after it. If the browser stops the extension in between, an alarm
+clears them within about 30 seconds. Meanwhile, other tabs open on the same site cannot send forms while the password is
+filled in, but their scripts work. A company sign-in that passes its form on to another site with a POST inside those
+two seconds is blocked too.
 
-**What this does not prevent:** a page that has been given the password can send it anywhere with its own scripts once
-an action is approved or those seconds have passed, as any site can with what is typed into it. SHAFT makes one password per
+**What this does not prevent:** there is no complete defense against a hostile page. A page that has been given the
+password can send it anywhere with its own scripts once an action is approved or those seconds have passed, as any site
+can with what is typed into it. During a submission, page addresses and images on other sites still load: the check finds
+the password in an address as it is or in the usual encodings, not if the page transformed it first. SHAFT makes one password per
 account so that it opens nothing else.
 
 Approving an HTTP login that names a new account marks it `used`; a registered one stays registered. The instance cannot delete an
