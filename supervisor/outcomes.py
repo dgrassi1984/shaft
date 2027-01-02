@@ -22,12 +22,12 @@ from .docs import LETTERS
 from . import core, doc_comments, feedback, metrics, page_message, pushes, reply_links
 
 OUTCOME_WINDOW_H = 48
-NAMED = re.compile(rf"(?<![{LETTERS}/])notes/docs/[{LETTERS} ./-]+?\.md(?![{LETTERS}./-])")
+NAMED = re.compile(rf"(?<![{LETTERS}/])notes/docs/(?:(?!(?<!/)notes/docs/)[{LETTERS} ./,'’()-])+?\.md(?![{LETTERS}./-])")
 KINDS = ("followed_up", "edited", "sent", "no_link", "open")
 
 
 def _plain(text: str) -> str:
-    text = re.sub(r"\[([^\]\n]+)\]\([^\s)]*\)", r"\1", text)
+    text = re.sub(r"\[([^\]\n]+)\]\((?:[^\s()]|\([^\s()]*\))*\)", r"\1", text)
     text = re.sub(r"[*`]|(?<!\w)_|_(?!\w)", "", text)
     return " ".join(text.split())
 

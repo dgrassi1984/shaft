@@ -130,8 +130,13 @@ class NameTest(test_archive_intake.Base):
         self.assertEqual(seen, [{f"{docs.DIR}/{ONE}": "a.md"}] * 2)
 
     def test_it_is_found_in_a_text_in_any_alphabet(self):
-        for name in (ONE, "योजना.md", "แผน.md", "計画.md"):
+        for name in (ONE, "योजना.md", "แผน.md", "計画.md", "Verbale dell'incontro.md", "Costi, gennaio (1).md"):
             self.assertEqual(outcomes.NAMED.findall(f"Ho scritto notes/docs/{name}, guarda."), [f"notes/docs/{name}"])
+        text = "(vedi notes/docs/a.md, notes/docs/b c.md) e 'notes/docs/d.md', non notes/docs/x, notes/docs/e.md"
+        self.assertEqual(outcomes.NAMED.findall(text), [f"notes/docs/{n}.md" for n in ("a", "b c", "d", "e")])
+        self.assertEqual(outcomes._plain("[il piano](notes/docs/piano%20(1).md) è qui"), "il piano è qui")
+        matured._paths(f'cat "notes/docs/Verbale dell’incontro (1).md"', found := set())
+        self.assertIn("notes/docs/Verbale dell’incontro (1).md", found)
         self.assertEqual(matured.TOKEN.findall("cat notes/docs/योजना.md; ls"), ["notes/docs/योजना.md"])
 
     def test_deep_ones_and_one_under_another_docs_folder_are_listed_opened_and_taken_in(self):
@@ -146,9 +151,10 @@ class NameTest(test_archive_intake.Base):
         self.assertEqual(self.why(), {"notes/docs/plan.md": "failed"})                   # told, not waited for
 
     def test_what_may_be_a_name(self):
-        for name in ("attività.md", "Ünï 2.md", "план.md", "計画.md", "योजना.md", "a_b-c.md", "a/b/c/d/e/f/g/h.md"):
+        for name in ("attività.md", "Ünï 2.md", "план.md", "計画.md", "योजना.md", "a_b-c.md", "verbale dell'incontro.md", "verbale dell’incontro.md",
+                     "Costi, gennaio.md", "Piano (1).md", "a (b) c (d)/e.md", "a/b/c/d/e/f/g/h.md"):
             self.assertEqual(docs._rel(unicodedata.normalize("NFD", name)), unicodedata.normalize("NFC", name))
         for name in (".nascosto.md", "a/../b.md", "a//b.md", "/a.md", "è\u202e.md", "a\u00a0b.md", "a\nb.md", "a\u200bb.md", "«a».md",
-                     "\u0301a.md", "a\ufe0f.md", "a\u034f.md", "a?.md", "a\x00.md", "a/b/c/d/e/f/g/h/i.md", "è.txt"):
+                     "\u0301a.md", "a\ufe0f.md", "a\u034f.md", "a?.md", "a&b.md", "a(1.md", "a)b(.md", "a((1)).md", "(.md", "'a.md", "a;b.md", "a\"b.md", "a`b.md", "a$b.md", "a\\b.md", "a\x00.md", "a/b/c/d/e/f/g/h/i.md", "è.txt"):
             with self.assertRaises(docs.Refused, msg=ascii(name)):
                 docs._rel(name)

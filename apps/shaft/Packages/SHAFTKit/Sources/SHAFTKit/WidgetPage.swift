@@ -25,7 +25,9 @@ public struct WidgetPageRef: Codable, Hashable, Sendable, Identifiable {
         let target = String(parts[1])
         if target.hasPrefix("doc:") {
             let path = String(target.dropFirst(4))
-            guard path.range(of: #"\A[\p{L}\p{N}][\p{L}\p{M}\p{N} _.-]*(/[\p{L}\p{N}][\p{L}\p{M}\p{N} _.-]*){0,7}\.md\z"#,
+            let within = #"[\p{L}\p{M}\p{N} _.,'’-]"#                 // as docs.plain on the server
+            let name = #"[\p{L}\p{N}](?:\#(within)|\(\#(within)*\))*"#
+            guard path.range(of: #"\A\#(name)(/\#(name)){0,7}(?<=\.md)\z"#,
                              options: .regularExpression) != nil else { return nil }
             self.target = .document(path: path)
         } else {

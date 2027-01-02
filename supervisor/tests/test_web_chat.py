@@ -1604,7 +1604,7 @@ class DocSaveRouteTest(DocsPanelTest):
         self.assertEqual(self.post(path="ideas", text="", sha="none").status, 409)     # exists already
 
     def test_a_new_document_named_in_any_alphabet(self):
-        for asked in ("Attivita\u0300", "план/計画"):                 # a header holds neither as it is
+        for asked in ("Attivita\u0300", "план/計画", "dell'incontro, (1)", "dell’incontro"):                 # a header holds neither as it is
             r = self.post(path=asked, text="", sha="none")
             name = unicodedata.normalize("NFC", asked) + ".md"
             self.assertEqual((r.status, urllib.parse.unquote(r.headers["X-Doc"])), (200, name))

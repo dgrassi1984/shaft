@@ -63,6 +63,7 @@ def _paths(value, found: set[str]) -> None:
         if len(value) < 300 and "\n" not in value:
             found.add(use_regrade._clean(value))
         found.update(use_regrade._clean(m) for m in TOKEN.findall(value))
+        found.update(outcomes.NAMED.findall(value))               # a document's name may hold spaces and apostrophes
     elif isinstance(value, dict):
         for v in value.values():
             _paths(v, found)

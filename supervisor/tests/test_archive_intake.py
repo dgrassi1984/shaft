@@ -124,13 +124,13 @@ class FillTest(Base):
         """133 of 1,000 invented ones were missing and nothing said so."""
         self.doc("fine\n")
         base = self.file("plan.md").parent
-        for rel in ("cos'è.md", "a/b/c/d/e/f/g/h/deep.md", ".hidden/x.md"):
+        for rel in ("c&a è.md", "a/b/c/d/e/f/g/h/deep.md", ".hidden/x.md"):
             (base / rel).parent.mkdir(parents=True, exist_ok=True)
             (base / rel).write_text("text\n")
-        (base / "l'altro.md").mkdir()
-        (base / "link.md").symlink_to(base / "cos'è.md")
+        (base / "un#altro.md").mkdir()
+        (base / "link.md").symlink_to(base / "c&a è.md")
         self.fill()
-        self.assertEqual({unicodedata.normalize("NFC", p): w for p, w in self.why().items()}, {"cos'è.md": "name", "a/b/c/d/e/f/g/h/deep.md": "name"})
+        self.assertEqual({unicodedata.normalize("NFC", p): w for p, w in self.why().items()}, {"c&a è.md": "name", "a/b/c/d/e/f/g/h/deep.md": "name"})
         self.assertEqual((self.state()["documents"], self.state()["archived"], self.state()["waiting"]), (3, 1, 0))
 
     def test_what_cannot_enter_is_told_with_why_and_enters_once_it_can(self):
