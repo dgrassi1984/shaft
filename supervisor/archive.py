@@ -904,7 +904,7 @@ def purge(doc: str) -> None:
         db.execute("INSERT INTO tombstone VALUES (?, ?)", (doc, _now()))
     _taken.pop(doc, None)
     from . import archive_about, doc_lead
-    archive_about._followed.clear()
+    archive_about.forget()
     try:
         doc_lead.purged(gen, doc)
     except OSError as e:
@@ -1282,7 +1282,7 @@ def verify(path: Path) -> dict:
 def _joined(db) -> bool:
     """Whether every label and link is whole, and a citation has a version with a text of the document it is to."""
     return (all(archive_folder.labelled(*row) for row in db.execute("SELECT kind, fold, name FROM label"))
-            and all(archive_folder.linked(*row) for row in db.execute("SELECT kind, rev, exact, target IN (SELECT id FROM document) FROM link"))
+            and all(archive_folder.linked(*row) for row in db.execute("SELECT kind, rev, exact, prefix, suffix, start, target IN (SELECT id FROM document) FROM link"))
             and not db.execute("SELECT 1 FROM link l WHERE (rev IS NOT NULL AND NOT EXISTS (SELECT 1 FROM revision "
                                "WHERE id=l.rev AND doc=l.target AND sha IS NOT NULL)) OR target=doc OR "
                                "target NOT IN (SELECT id FROM document UNION ALL SELECT id FROM tombstone)").fetchone())
@@ -1444,7 +1444,7 @@ def _remove_part(part: Path) -> None:
 
 def _restored(source: Path) -> None:
     from . import archive_about
-    archive_about._followed.clear()
+    archive_about.forget()
     _taken.clear()
     _comments.clear()
     _log(f"archive put back from {source.name}")

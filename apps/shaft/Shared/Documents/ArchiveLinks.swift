@@ -424,8 +424,8 @@ private struct ArchiveWebSelection: View {
         guard let selection = bridge.selection else { return }
         let rendered = RenderedText.plain(AgentMarkdown.documentBody(text))
         let anchor = CommentAnchor(exact: selection.exact, prefix: selection.prefix, suffix: selection.suffix, start: 0)
-        let range = Anchoring.locate(anchor, in: rendered)
-        cite(range.flatMap { Anchoring.anchor(in: rendered, range: $0) })
+        // The editor does not say where the selection starts: the server takes it only when the words around it tell
+        cite(Anchoring.locate(anchor, in: rendered) == nil ? nil : anchor)
     }
 }
 #endif

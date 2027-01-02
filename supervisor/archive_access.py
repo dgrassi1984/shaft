@@ -346,9 +346,9 @@ def _about(db, doc: str, seen: set[str]) -> str:
     return "\n".join(lines) or "It has no labels and no links."
 
 
-def _now(ident: str, seen: set[str]) -> str:
+def _now(name: str, held: dict[str, str], ident: str) -> str:
     try:
-        one = archive_about.cited(ident, seen)
+        one = archive_about.cited(ident, lambda db: {row[0] for row in _seen(db, name, held)})
     except archive.Missing:
         raise NotVisible(NOT_VISIBLE) from None
     now = one["now"]
@@ -374,7 +374,7 @@ def read(name: str, doc, page=1, version="", about=False, link="") -> str:
                     raise NotVisible(NOT_VISIBLE)
                 pages = _pages(_about(db, doc, seen)) if not link else []
             if link:
-                return _now(link, seen)
+                return _now(name, held, link)
         if not 1 <= page <= len(pages):
             raise NotVisible(NOT_VISIBLE)
         foot = f'\n\n[More: archive_read(id="{doc}", about=true, page={page + 1})]' if page < len(pages) else ""
@@ -525,4 +525,6 @@ def link(name: str, doc, to="", kind="", quote="", version="", remove="") -> str
         elif quote or version:
             raise ValueError("only a citation (kind cites) has quote and version")
         ident = archive_about.join(db, doc, to, kind, name, rev, given, set(seen))
-    return f"Linked: {ident}."
+        other = rev and db.execute("SELECT rev FROM link WHERE id=?", (ident,)).fetchone()[0] != rev
+    return f"Linked: {ident}." + (" These words were cited already, from another version: it stays on that one. To cite this "
+                                  "version, take that link away first." if other else "")

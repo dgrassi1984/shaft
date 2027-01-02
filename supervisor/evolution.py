@@ -398,7 +398,7 @@ def _build_child(a: str, b: str, child: str, choices: list[dict], summary: str) 
 def breed(a: str, b: str, child: str, attempts: int = 2) -> int:
     for parent in (a, b):
         instance_root(parent)
-    if not NAME_RE.match(child) or (INSTANCES / child).exists():
+    if not NAME_RE.match(child) or child == "operator" or (INSTANCES / child).exists():
         print(f"bad or existing child name {child!r}")
         return 2
     if mind.exists(child):

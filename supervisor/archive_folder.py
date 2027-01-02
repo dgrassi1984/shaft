@@ -146,10 +146,10 @@ def labelled(kind: str, fold: str, name: str) -> bool:
         return False
 
 
-def linked(kind: str, rev: str | None, exact: str, there: bool) -> bool:
+def linked(kind: str, rev: str | None, exact: str, prefix: str, suffix: str, start: int, there: bool) -> bool:
     """Whether a link says what one of its kind does: only a citation has words, and none of a document that is gone."""
     return (kind in LINKS and bool(exact.strip()) == (rev is not None) == (kind == "cites" and there)
-            and len(exact) <= MAX_WORDS)
+            and len(exact) <= MAX_WORDS and (rev is not None or not (prefix or suffix or start)))
 
 
 def _about(doc: dict, titles: dict[str, str]) -> bytes:
@@ -450,7 +450,7 @@ def _references(rows: dict) -> None:
         for row in doc["links"]:
             there = row["target"] in texts
             if row["id"] in links or row["target"] == doc["id"] or not there and row["target"] not in deleted \
-                    or not linked(row["kind"], row["rev"], row["exact"], there) \
+                    or not linked(*(row[k] for k in ("kind", "rev", "exact", "prefix", "suffix", "start")), there) \
                     or row["rev"] is not None and row["rev"] not in texts[row["target"]]:
                 _bad("link")
             links.add(row["id"])

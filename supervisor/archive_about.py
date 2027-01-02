@@ -8,8 +8,10 @@ The operator's hand wins. What they took away stays as a row that is `off`, and 
 there, no instance takes away."""
 from __future__ import annotations
 
+import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import date
 
 from . import archive, archive_folder, comment_place, doc_search, web_md
@@ -147,8 +149,11 @@ def _passage(db, sha: str, given: dict) -> dict:
         raise archive.Refused(f"a citation has 1 to {archive_folder.MAX_WORDS} characters")
     around = {k: v for k in ("prefix", "suffix") if isinstance(v := given.get(k, ""), str)}
     at = given.get("start", 0)
+    at = at if type(at) is int and at > 0 else 0
     page = comment_place.page(archive._blob(db, sha).decode(errors="replace"))
-    span = comment_place.find(page, {"exact": exact, **around, "start": at if type(at) is int and at >= 0 else 0})
+    span = comment_place.find(page, {"exact": exact, **around, "start": at})
+    if span and not at and comment_place.find(page, {"exact": exact, **around, "start": 2 * len(page.text)}) != span:
+        span = span._replace(how="near")                         # no place was given, and there is more than one
     if span is None:
         raise archive.Refused("these words are not in that version")
     if span.how != "same":
@@ -172,16 +177,17 @@ def join(db, doc: str, target: str, kind: str, by: str, rev: str = "", given: di
         if sha is None:
             raise archive.Missing("there is no such version")
         words = _passage(db, sha[0], given)
-    same = db.execute("SELECT id, by, off, rev FROM link WHERE kind=? AND exact=? AND (doc=? AND target=? OR kind='related' AND "
+    same = db.execute("SELECT id, off, rev, start FROM link WHERE kind=? AND exact=? AND (doc=? AND target=? OR kind='related' AND "
                       "doc=? AND target=?) ORDER BY off, rev IS NOT ?", (kind, words["exact"], doc, target, target, doc, rev or None)).fetchall()
     if by != OPERATOR:
-        if any(off for *_, off, _ in same):
+        if any(off for _, off, *_ in same):
             raise Kept("the operator took this link away")
-        if same:                                                 # also of an earlier version: doing it again adds nothing
-            return same[0][0]
+        # Also of another version: doing it again adds nothing. In one version the same words elsewhere are another citation
+        if one := next((s for s in same if s[2:] == (rev or None, words["start"]) or s[2] != (rev or None)), None):
+            return one[0]
         if len(links(db, doc, seen)) >= 10 * MOST:
             raise archive.Refused("this document has too many links")
-    elif one := next((s for s in same if s[3] == (rev or None)), None):
+    elif one := next((s for s in same if s[2:] == (rev or None, words["start"])), None):
         db.execute("UPDATE link SET by=?, off=0 WHERE id=?", (by, one[0]))
         return one[0]
     archive._widen(db)
@@ -241,20 +247,27 @@ def unlink(ident: str) -> None:
 
 # -- citations --------------------------------------------------------------------------------------------------------
 _followed: OrderedDict[str, tuple] = OrderedDict()               # {link: (version, its page, where the passage is in it)}
+_guard = threading.Lock()
+_age = 0                                                         # how many times all of it was forgotten
 
 
-def _today(link: str, rev: str, anchor: dict, target: str) -> dict:
-    """Where the words cited are in the document's last version: {how, exact}. From one version to the next, as a comment's
-    place. "unknown" also while there are more versions than one look goes through: the next goes on."""
+def forget() -> None:
+    """After a deletion for good or a restore: no text of before stays here, nor is put back by a look going on."""
+    global _age
+    with _guard:
+        _age += 1
+        _followed.clear()
+
+
+def _today(link: str, rows: list[tuple[str, str]], anchor: dict, age: int) -> dict:
+    """Where the words cited are in the last of these versions (id, sha), the first being the one cited: {how, exact}. From
+    one version to the next, as a comment's place. "unknown" also while there are more of them than one look goes through:
+    the next goes on."""
     until = time.monotonic() + FOLLOW_S
-    with archive._db() as db:
-        rows = db.execute("SELECT id, sha FROM revision WHERE doc=? AND sha IS NOT NULL AND n>=(SELECT n FROM revision WHERE id=?) "
-                          "ORDER BY n", (target, rev)).fetchall()
-    kept = _followed.get(link)
+    with _guard:
+        kept = _followed.get(link)
     at = next((i for i, row in enumerate(rows) if kept and row[0] == kept[0]), None)
     if at is None:
-        if not rows or rows[0][0] != rev:
-            return {"how": "unknown", "exact": None}
         at, page = 0, comment_place.page(archive.text(rows[0][1]))
         span = comment_place.find(page, anchor)
     else:
@@ -266,36 +279,40 @@ def _today(link: str, rev: str, anchor: dict, target: str) -> dict:
             new = comment_place.page(archive.text(rows[i][1]))
             span, page = comment_place.follow(span, [page, new], anchor), new
         at = i
-    _followed[link] = rows[at][0], page, span
-    _followed.move_to_end(link)
-    while len(_followed) > 20:
-        _followed.popitem(last=False)
+    with _guard:
+        if age == _age:
+            _followed[link] = rows[at][0], page, span
+            _followed.move_to_end(link)
+            while len(_followed) > 20:
+                _followed.popitem(last=False)
     if at + 1 < len(rows) or span is None:
         return {"how": "unknown", "exact": None}
     shown = comment_place.shown(page, span, anchor)
     return {"how": shown["how"], "exact": None if shown["how"] == "removed" else shown["exact"]}
 
 
-def cited(ident: str, seen: set[str] | None = None) -> dict:
-    """A citation: the version cited, whole, the words in it, and where they are today. `seen` as for links()."""
-    with archive._db() as db:
-        found = db.execute("SELECT doc, target FROM link WHERE id=? AND off=0 AND rev IS NOT NULL", (ident,)).fetchone()
-    if found is None or seen is not None and not set(found) <= seen:
-        raise archive.Missing(NO_LINK)
-    archive._catch_up(found[1])
-    with archive._db() as db:
+def cited(ident: str, sees: Callable[[object], set[str]] | None = None) -> dict:
+    """A citation: the version cited, whole, the words in it, and where they are today. `sees`: the documents its reader may
+    read, asked again each time the archive is opened."""
+    def one(db) -> tuple:
         row = db.execute("SELECT l.doc, d.title, l.target, t.title, t.trashed, l.rev, l.exact, l.prefix, l.suffix, l.start, "
                          "r.n, r.sha, r.at, r.author FROM link l JOIN document d ON d.id=l.doc JOIN document t ON t.id=l.target "
                          "JOIN revision r ON r.id=l.rev WHERE l.id=? AND l.off=0", (ident,)).fetchone()
-        if row is None:
+        if row is None or sees and not {row[0], row[2]} <= sees(db):
             raise archive.Missing(NO_LINK)
-        doc, title, target, name, trashed, rev, *words, n, sha, at, by = row
+        return row
+    with archive._db() as db:
+        target = one(db)[2]
+    archive._catch_up(target)
+    age = _age
+    with archive._db() as db:
+        doc, title, target, name, trashed, rev, *words, n, sha, at, by = one(db)
         text = archive._blob(db, sha).decode(errors="replace")
-        head = archive._head(db, target)
+        rows = db.execute("SELECT id, sha FROM revision WHERE doc=? AND sha IS NOT NULL AND n>=? ORDER BY n", (target, n)).fetchall()
     anchor = dict(zip(("exact", "prefix", "suffix", "start"), words))
     return {"link": ident, "from": {"id": doc, "title": title}, "document": {"id": target, "title": name, "trashed": trashed is not None},
-            "version": {"id": n, "at": at, "by": by}, "text": text, "anchor": anchor, "changed": head[1] != sha,
-            "now": _today(ident, rev, anchor, target)}
+            "version": {"id": n, "at": at, "by": by}, "text": text, "anchor": anchor, "changed": rows[-1][1] != sha,
+            "now": _today(ident, rows, anchor, age)}
 
 
 # -- the operator's search --------------------------------------------------------------------------------------------

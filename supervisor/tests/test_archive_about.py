@@ -223,6 +223,17 @@ class LinkTest(AboutBase):
         self.assertEqual(seen[0], "unknown")
         self.assertEqual(about.cited(link)["now"]["how"], "same")
 
+    def test_a_look_going_on_puts_nothing_back_after_a_deletion(self):
+        link = self.cite()
+        find = about.comment_place.find
+
+        def found(*a, **k):
+            about.forget()
+            return find(*a, **k)
+        with mock.patch.object(about.comment_place, "find", found):
+            about.cited(link)
+        self.assertEqual(len(about._followed), 0)
+
     def test_the_words_are_checked(self):
         self.save("same\n\nsame\n\nother\n", "other.md")
         for words in ("nowhere", "", " ", "x" * 2001, None, 3):
@@ -230,9 +241,19 @@ class LinkTest(AboutBase):
                 self.cite(words)
         with self.assertRaisesRegex(archive.Refused, "more than once"):
             self.cite("same")
+        self.save("a\n\nsame here\n\na\n\nsame here\n\nother\n", "other.md")
+        with self.assertRaisesRegex(archive.Refused, "more than once"):          # bug guarded: the first was taken
+            self.cite("same", prefix="a\n", suffix=" here")
+        sha = archive.read(self.b)["sha"]
+        page = web_md.anchor_text("a\n\nsame here\n\na\n\nsame here\n\nother\n")[0]
+        two = [about.link(self.a, self.b, "cites", sha, anchor("same", prefix="a\n", suffix=" here", start=at))
+               for at in (page.index("same"), page.rindex("same"))]
+        self.assertNotEqual(*two)                                # bug guarded: the second was the first again
+        for one in two:
+            about.unlink(one)
         for bad in ({"exact": "other", "start": "x"}, {"exact": "other", "prefix": 3}, {"exact": "other", "start": -1}, {"exact": "other"}):
             about.link(self.a, self.b, "cites", archive.read(self.b)["sha"], bad)
-        self.assertEqual(len(rows("link")), 1)
+        self.assertEqual(len(rows("link")), 3)
         sha = archive.read(self.b)["sha"]
         self.save("new\n", "other.md")
         archive.read(self.b)
@@ -319,6 +340,7 @@ class KeepTest(AboutBase):
                 ("unknown target", lambda d: d["links"][0].update(target="doc_" + "0" * 16)),
                 ("itself", lambda d: d["links"][0].update(target=self.a)),
                 ("words without a version", lambda d: [r.update(rev=None) for r in d["links"]]),
+                ("words left of a deleted one", lambda d: d["links"][-1].update(prefix="was there")),
                 ("same link twice", lambda d: d["links"].append(d["links"][0])),
                 ("no links", lambda d: d.pop("links"))):
             rows_ = json.loads(json.dumps(good))
@@ -366,6 +388,12 @@ class InstanceTest(AccessTest):
         self.assertEqual(self.call("label", id=self.hidden, add=[{"kind": "tag", "name": "x"}]), HIDDEN)
         self.assertEqual(self.call("label", id="doc_none", add=[{"kind": "tag", "name": "x"}]), HIDDEN)
 
+    def test_no_child_is_named_as_the_operator(self):
+        """Bug guarded: bred with that name, an instance's labels passed for the operator's."""
+        from supervisor import evolution
+        with mock.patch.object(evolution, "instance_root"), mock.patch.object(evolution, "_gene_diff", side_effect=AssertionError):
+            self.assertEqual(evolution.breed("moth", "wisp", "operator"), 2)
+
     def test_it_finds_by_label_and_period(self):
         self.grant("write")
         self.assertIn("tag: house", self.ok("label", id=self.id, add=[{"kind": "tag", "name": "house"}, {"kind": "date", "name": "2020-05"}]))
@@ -392,6 +420,27 @@ class InstanceTest(AccessTest):
         self.assertIn("cited in", self.ok("read", id=self.target, about=True))
         self.assertFalse(self.call("link", id=self.target, remove=link)["ok"])      # it is the other document's
         self.assertIn("gone", self.ok("link", id=self.id, remove=link))
+
+    def test_a_citation_says_nothing_once_its_document_is_out_of_reach(self):
+        """Bug guarded: what it might see was looked up once, before the document was brought up to date."""
+        self.grant("write")
+        link = about.link(self.id, self.target, "cites", archive.read(self.target)["sha"], anchor("some passage"))
+        catch_up, far = archive._catch_up, [s["id"] for s in aa.sections() if s["title"] == "Far"][0]
+
+        def moved(doc):
+            catch_up(doc)
+            with archive._db(write=True) as db:
+                db.execute("UPDATE document SET section=? WHERE id=?", (far, doc))
+        with mock.patch.object(archive, "_catch_up", moved):
+            self.assertEqual(self.call("read", id=self.id, link=link), HIDDEN)
+
+    def test_citing_again_from_a_later_version_says_which_one_it_is(self):
+        self.grant("write")
+        args = lambda: {"id": self.id, "to": self.target, "kind": "cites", "quote": "some passage", "version": self.version(self.target)}
+        first = self.ok("link", **args())
+        self.save("target\n\nsome passage here\n\nmore\n", "target.md")
+        self.assertIn("another version", again := self.ok("link", **args()))
+        self.assertIn(first, again)
 
     def test_what_it_may_not_see_changes_no_answer(self):
         self.grant("write")

@@ -2496,6 +2496,8 @@ def _archive_refusals():
         raise Refusal(404, "not_found", str(e)) from None
     except (archive.Refused, docs.Refused) as e:
         raise Refusal(409, "refused", str(e)) from None
+    except UnicodeEncodeError:                                   # half of a character, which JSON can have
+        raise Refusal(400, "bad_request", "That is no valid text.") from None
 
 
 def _archived(d: dict) -> dict:

@@ -2217,7 +2217,7 @@ What the operator takes off a document no instance puts back.
 **`POST /app/v1/archive/link`** `{"id", "to", "kind"}` → `{"id"}`: a link from document `id` to `to`. One that is there
 already is answered with its own id. With `"kind": "cites"` also `"sha"`, the version the operator had before them, and
 `"anchor"` (`{exact, prefix, suffix, start}` as a comment's, §10.2): `409 changed` when `to` has another version by now,
-`409 refused` when the words are not in it or it is not clear which ones they are.
+`409 refused` when the words are not in it or it is not clear which ones they are. Send `start` 0 when the client does not know it: the words around them must then tell.
 **`POST /app/v1/archive/link/remove`** `{"link"}` → `{"said"}`.
 
 **`GET /app/v1/archive/citation?link=<id>`** → `{link, from: {id, title}, document: {id, title, trashed}, version: {id, at,

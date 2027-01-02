@@ -2700,7 +2700,7 @@ class DocsTest(AppTest):
     def test_labels_links_and_citations_of_the_archive(self):
         from supervisor import archive, archive_about
         archive._taken.clear()
-        archive_about._followed.clear()
+        archive_about.forget()
         post = lambda path, data, status=200, code="": (
             self.error(self.api(f"/app/v1/archive/{path}", "POST", data), status, code) if code else
             self.get(f"/app/v1/archive/{path}", method="POST", data=data))
@@ -2737,6 +2737,7 @@ class DocsTest(AppTest):
         self.error(self.api("/app/v1/archive/find?q="), 400, "bad_request")
         post("link/remove", {"link": link})
         post("link/remove", {"link": link}, 404, "not_found")
+        post("link/remove", {"link": "\ud800"}, 400, "bad_request")
         self.error(self.api(f"/app/v1/archive/citation?link={link}"), 404, "not_found")
         archive._path().write_bytes(b"broken" * 999)
         post("label", {"id": a, "add": [tag]}, 503, "archive_unavailable")

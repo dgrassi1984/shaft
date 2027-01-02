@@ -35,6 +35,13 @@ struct DocumentArchiveScreen: View {
     @State private var savingSection = false
     @State private var sectionProblem: String?
 
+    /// Asked again once the listing was read anew: a text that changed may have the words no more.
+    private struct FindRequest: Equatable {
+        let term: String
+        let turn: Int
+    }
+    @State private var turn = 0
+
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var passages: [String: [ArchiveFind.Passage]] {
         guard archive?.canLabel == true, found?.term == term else { return [:] }
@@ -76,7 +83,7 @@ struct DocumentArchiveScreen: View {
             .uxSearchable(text: $query, prompt: archive?.canLabel == true
                           ? Text("Search title, path or text", tableName: "DocumentArchive")
                           : Text("Search title or path", tableName: "DocumentArchive"))
-            .task(id: archive?.canLabel == true ? term : "") {
+            .task(id: FindRequest(term: archive?.canLabel == true ? term : "", turn: turn)) {
                 await find(archive?.canLabel == true ? term : "")
             }
             .refreshable { await refresh() }
@@ -343,7 +350,7 @@ struct DocumentArchiveScreen: View {
 
     private func find(_ term: String) async {
         guard !Task.isCancelled else { return }
-        found = nil
+        if found?.term != term { found = nil }
         failedFind = nil
         guard !term.isEmpty else { return }
         do {
@@ -515,6 +522,7 @@ struct DocumentArchiveScreen: View {
             let result = try await client.archive()
             guard request == generation, !Task.isCancelled else { return }
             archive = result
+            turn += 1
             read.succeed()
         } catch {
             guard request == generation, !Task.isCancelled else { return }
