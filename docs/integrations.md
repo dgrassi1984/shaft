@@ -1282,17 +1282,34 @@ or take an action. SHAFT labels the content as written by the site.
 There are 30 browser tab calls per run, of which at most 10 open pages. Further pages from an already read tab are free
 against that limit. With extension 0.4.0, the operator can also turn on **Act in my browser**, or use
 `shaft tabs <name> act on`. This grant starts off and applies only during conversation replies.
-`browser_look(tab, page=1)` lists interactive elements and their refs. `browser_act(tab, action, ref, text, key, option, asked)`
-clicks, types, presses a key, selects an option, scrolls, goes back or shows a tab. There are 60 calls to these two tools
+`browser_look(tab, page=1)` lists interactive elements and their refs. `browser_act(tab, action, ref, text, key, option, asked, account)`
+clicks, types, presses a key, selects an option, scrolls, goes back, shows a tab or fills an account password.
+There are 60 calls shared by `browser_look`, `browser_act` and `account_new`
 per reply. Tabs the instance opened are usable by that instance. To use the operator's own tab, or show any tab, the
 instance needs the operator's own request in chat. Permission for his tab lasts for that conversation and origin,
 up to 30 minutes after last use.
 
 Ordinary actions run immediately. Sending, publishing, buying, deleting, changing accounts and unclear actions
 ask through a card that shows the site and data. Nothing is done until the operator chooses Do it. The card expires
-after an hour. Banks and payment sites are read only. Passwords, one-time codes, card fields, downloads and file
-inputs are refused. The operator can stop a reply's browser actions using the strip on the page or the extension popup.
+after an hour. Banks and payment sites are read only. The operator handles their own passwords, one-time codes and
+card fields. Downloads and file inputs are unavailable. The operator can stop a reply's browser actions using the
+strip on the page or the extension popup.
 An uncertain outcome must be checked on the site. See [safety](safety.md#open-browser-tabs).
+
+### Accounts an instance creates
+
+With extension 0.5.0 or later, `account_new(tab, name, username, length=20, symbols=True)` makes and saves a password
+for the HTTPS site open in a tab the instance may act in. Use one name per service. The instance types the user name
+with the ordinary `type` action. It fills the password with `browser_act(tab, "password", ref, account="example")`
+and uses the same account with `click` or `press` to submit the form. Creating or changing an account asks first.
+An ordinary sign-in with a registered account can run immediately on an allowed host.
+
+The password is hidden from the instance. The operator can reveal, change or delete it in the instance's app
+Settings → Keys. The web Access page lists and deletes accounts. If a site rejects a password, the instance can
+ask the operator to set a compatible value in Keys. The operator should check whether the site saved the password
+before changing it. An HTTP login recipe can refer to this password with `secret_login(account="example", …)`.
+The operator still approves where the recipe sends it. Tab images can expose passwords the extension cannot detect
+in the page's pixels.
 
 ## The operator's screen (shaft screen)
 

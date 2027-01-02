@@ -8,7 +8,7 @@ import time
 import threading
 from unittest import mock
 
-from supervisor import app_api, browser_act, core, tabs, outbox, web_chat, messages, orders, reply_links, apns
+from supervisor import accounts, app_api, browser_act, core, tabs, outbox, web_chat, messages, orders, reply_links, apns
 from supervisor.broker import ReplayBroker
 from supervisor.tests import test_browser_extension
 from supervisor.tests.test_tabs import BrowserCase, FIRST, HANDLE, LINK, URL, tab, PUBLIC_IP
@@ -62,10 +62,49 @@ class DecideTest(unittest.TestCase):
                 with self.subTest(changes=changes):
                     self.assertEqual(browser_act.decide(facts(**changes), action, {}, [])[0], expected)
 
+    def test_password_refusals_and_new_host(self):
+        account = {"hosts": ["private.example"], "state": "new"}
+        field = facts(tag="input", type="password", sensitive="password", editable=True)
+        with mock.patch.object(tabs.socket, "getaddrinfo", return_value=PUBLIC_IP):
+            self.assertEqual(browser_act.decide(field, "password", {}, [], account)[0], "free")
+            self.assertEqual(browser_act.decide(field, "password", {}, [], account | {"hosts": ["other.example"]})[0], "ask")
+            self.assertEqual(browser_act.decide(field, "password", {}, [])[0], "refuse")
+            self.assertEqual(browser_act.decide(field, "password", {}, ["private.example"], account)[0], "refuse")
+            for edits in ({"type": "text"}, {"type": "file"}, {"editable": False}, {"disabled": True}, {"download": True},
+                          {"page_sensitive_card": True}, {"sensitive": "card"}, {"sensitive": "code"},
+                          {"url": "http://private.example", "frame_url": "http://private.example"},
+                          {"url": "https://bank.example", "frame_url": "https://bank.example"},
+                          {"frame_url": "https://other.example"}):
+                with self.subTest(edits=edits):
+                    self.assertEqual(browser_act.decide(field | edits, "password", {}, [], account)[0], "refuse")
+
+    def test_only_exact_registered_sign_ins_are_free(self):
+        account = {"hosts": ["private.example"], "state": "registered"}
+        form = {"sensitive": True, "own": True, "passwords": 1, "new_password": False, "action": URL}
+        submit = facts(submits=True, form=form, label="Sign in", text="Accedi")
+        with mock.patch.object(tabs.socket, "getaddrinfo", return_value=PUBLIC_IP):
+            self.assertEqual(browser_act.decide(submit, "click", {}, [], account)[0], "free")
+            self.assertEqual(browser_act.decide(submit, "click", {}, [])[0], "refuse")
+            for edits in ({"own": False}, {"own": None}, {"files": True}, {"action": ""}, {"action": "http://private.example"},
+                          {"action": "https://bank.example"}, {"action": "https://localhost"}):
+                with self.subTest(edits=edits):
+                    self.assertEqual(browser_act.decide(submit | {"form": form | edits}, "click", {}, [], account)[0], "refuse")
+            for edits in ({"passwords": None}, {"passwords": 2}, {"passwords": True}, {"new_password": True},
+                          {"new_password": None}, {"hidden_mismatch": True}, {"action": "https://other.example"}):
+                with self.subTest(edits=edits):
+                    self.assertEqual(browser_act.decide(submit | {"form": form | edits}, "click", {}, [], account)[0], "ask")
+            for edits in ({"text": "Create account"}, {"label": "Sign in now"}, {"text": ""}, {"submits": False}):
+                with self.subTest(edits=edits):
+                    self.assertEqual(browser_act.decide(submit | edits, "click", {}, [], account)[0], "ask")
+            for state in ("used", "new"):
+                self.assertEqual(browser_act.decide(submit, "click", {}, [], account | {"state": state})[0], "ask")
+            self.assertEqual(browser_act.decide(submit, "press", {"key": "Tab"}, [], account)[0], "refuse")
+
 
 class ActCase(BrowserCase):
     def setUp(self):
         super().setUp()
+        self.enterContext(mock.patch.object(core, "instance_root", return_value=self.root))
         self.api("/link", dict(LINK, version="0.4.0"))
         patcher = mock.patch.object(tabs.socket, "getaddrinfo", return_value=PUBLIC_IP)
         patcher.start()
@@ -87,6 +126,174 @@ class ActCase(BrowserCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         return broker
+
+
+class AccountActTest(ActCase):
+    def setUp(self):
+        super().setUp()
+        self.b = self.broker()
+        tabs.remember("example", HANDLE, self.b.talk_id, URL, opened=True)
+
+    def test_new_checks_permission_and_live_https_host(self):
+        for url in ("http://private.example", "https://bank.example", "https://localhost"):
+            tabs.remember("example", HANDLE, self.b.talk_id, url, opened=True)
+            with mock.patch.object(tabs, "call", return_value={"tabs": [tab(url=url, shaft=True, handle=HANDLE)]}):
+                result = self.b.call("account_new", {"tab": HANDLE, "name": "shop", "username": "shopper"})
+            self.assertFalse(result["ok"], result)
+            self.assertIsNone(accounts.get(self.root, "shop"))
+        with mock.patch.object(tabs, "call", return_value={"tabs": [tab(shaft=True, handle=HANDLE)]}):
+            result = self.b.call("account_new", {"tab": HANDLE, "name": "shop", "username": "shopper"})
+            self.assertFalse(result["ok"])
+            tabs.remember("other", HANDLE, "other-talk", URL, opened=True)
+            result = self.b.call("account_new", {"tab": HANDLE, "name": "shop", "username": "shopper"})
+            self.assertIn("Another instance", result["error"])
+        self.assertIsNone(accounts.get(self.root, "shop"))
+
+    def test_password_is_saved_and_marked_used_before_act(self):
+        field = facts(tag="input", type="password", sensitive="password", editable=True)
+        password = None
+
+        def wire(op, args, **kw):
+            if op == "tabs":
+                return {"tabs": [tab(shaft=True, handle=HANDLE)]}
+            if op == "look":
+                return {"url": URL, "title": password, "outline": [{"text": password}]}
+            self.assertEqual(args["account"], "shop")
+            self.assertEqual(args["secret"], password)
+            if op == "facts":
+                self.assertEqual(accounts.get(self.root, "shop")["state"], "new")
+                return {"facts": field | {"label": password}, "digest": "digest"}
+            self.assertEqual(op, "act")
+            self.assertEqual(accounts.get(self.root, "shop")["state"], "used")
+            return {"done": True, "url": URL, "dialog": password}
+
+        with mock.patch.object(tabs, "call", side_effect=wire):
+            self.assertTrue(self.b.call("account_new", {"tab": HANDLE, "name": "shop", "username": "shopper"})["ok"])
+            password = accounts.get(self.root, "shop")["password"]
+            result = self.b.call("browser_act", {"tab": HANDLE, "action": "password", "ref": 1, "account": "shop"})
+            self.assertTrue(result["ok"], result)
+            self.assertIn("(hidden)", result["result"])
+            self.assertNotIn(password, result["result"])
+        self.assertNotIn(password, self.b.log_path.read_text())
+        self.assertEqual(outbox._load("example"), [])
+
+    def test_approval_rechecks_new_host_then_registers_only_after_submission(self):
+        accounts.make(self.root, "shop", "first.example", "shopper")
+        password = accounts.get(self.root, "shop")["password"]
+        field = facts(tag="input", type="password", sensitive="password", editable=True, title=password)
+        form = {"sensitive": True, "own": True, "passwords": 1, "new_password": True, "action": URL}
+        submit = facts(submits=True, form=form, label="Create account", text="Create account")
+
+        def wire(op, args, **kw):
+            if op == "tabs":
+                return {"tabs": [tab(shaft=True, handle=HANDLE)]}
+            self.assertEqual(args["secret"], password)
+            fill = args["action"] == "password"
+            if op == "facts":
+                return {"facts": field if fill else submit, "digest": args["action"]}
+            self.assertEqual(op, "act")
+            entry = accounts.get(self.root, "shop")
+            self.assertEqual(entry["state"], "used")
+            self.assertEqual(entry["hosts"], ["first.example", "private.example"])
+            return {"done": True, "url": URL, "dialog": password}
+
+        for action in ("password", "click"):
+            with mock.patch.object(tabs, "call", side_effect=wire):
+                result = self.b.call("browser_act", {"tab": HANDLE, "action": action, "ref": 1, "account": "shop"})
+                self.assertIn("approval card", result["result"])
+                draft = outbox._load("example")[-1]
+                self.assertNotIn(password, repr(draft))
+                self.assertNotIn("secret", draft["act"]["args"])
+                self.assertIn("shopper", draft["text"])
+                if action == "password":
+                    self.assertIn("first.example", draft["text"])
+                    self.assertIn("private.example", draft["text"])
+                    self.assertEqual(accounts.get(self.root, "shop")["state"], "new")
+                outcome = browser_act.execute("example", draft, [0])
+                self.assertIn("Browser action done", outcome)
+                self.assertNotIn(password, outcome)
+        self.assertEqual(accounts.get(self.root, "shop")["state"], "registered")
+        self.assertNotIn(password, repr(outbox._load("example")))
+
+    def test_approved_action_with_missing_account_or_changed_facts_stops_before_dispatch(self):
+        accounts.make(self.root, "shop", "first.example", "shopper")
+        field = facts(tag="input", type="password", sensitive="password", editable=True)
+        request = {"tab": HANDLE, "action": "password", "ref": 1, "account": "shop"}
+        with mock.patch.object(tabs, "call", side_effect=[
+                {"tabs": [tab(shaft=True, handle=HANDLE)]}, {"facts": field, "digest": "digest"}]):
+            self.assertTrue(self.b.call("browser_act", request)["ok"])
+        draft = outbox._load("example")[-1]
+        with mock.patch.object(tabs, "call", return_value={"facts": field, "digest": "changed"}) as wire:
+            self.assertIn("changed", browser_act.execute("example", draft, [0]))
+            self.assertEqual([call.args[0] for call in wire.call_args_list], ["facts"])
+        with mock.patch.object(tabs, "call", side_effect=[
+                {"tabs": [tab(shaft=True, handle=HANDLE)]}, {"facts": field, "digest": "digest"}]):
+            self.assertTrue(self.b.call("browser_act", request)["ok"])
+        draft = outbox._load("example")[-1]
+        core.delete_secret(self.root, "shop")
+        with mock.patch.object(tabs, "call") as wire:
+            self.assertIn("no usable account", browser_act.execute("example", draft, [0]))
+            wire.assert_not_called()
+
+    def test_browser_echoes_are_masked_and_visible_password_images_are_refused(self):
+        accounts.make(self.root, "shop", "private.example", "shopper")
+        password = accounts.get(self.root, "shop")["password"]
+        with mock.patch.object(tabs, "call", side_effect=[
+                {"url": URL, "title": password, "text": password, "selection": password},
+                {"url": URL, "password_visible": True},
+                tabs.Refused("Browser error " + password),
+        ]):
+            result = self.b.call("browser_read", {"tab": HANDLE})
+            self.assertTrue(result["ok"])
+            self.assertIn("(hidden)", result["result"])
+            self.assertNotIn(password, repr(self.b.browser_reads))
+            result = self.b.call("browser_image", {"tab": HANDLE})
+            self.assertIn("Hide the visible account password", result["error"])
+            result = self.b.call("browser_tabs", {})
+            self.assertIn("Browser error (hidden)", result["error"])
+        self.assertNotIn(password, self.b.log_path.read_text())
+
+    def test_old_extension_refuses_before_sending(self):
+        with mock.patch.object(tabs._SPOOL, "exchange") as exchange:
+            for op in ("facts", "act"):
+                with self.assertRaisesRegex(tabs.Refused, "Update the SHAFT browser extension"):
+                    tabs.call(op, {"tab": HANDLE, "account": "shop", "secret": "Example-password!02"})
+            exchange.assert_not_called()
+
+    def test_registered_sign_in_passes_the_form_guard_without_a_card(self):
+        accounts.make(self.root, "shop", "private.example", "shopper")
+        accounts.mark_registered(self.root, "shop")
+        form = {"sensitive": True, "own": True, "passwords": 1, "new_password": False, "action": URL}
+        submit = facts(submits=True, form=form, label="Sign in", text="Log in")
+        with mock.patch.object(tabs, "call", side_effect=[
+                {"tabs": [tab(shaft=True, handle=HANDLE)]}, {"facts": submit, "digest": "digest"},
+                {"done": True, "url": URL}, {"tabs": [tab(shaft=True, handle=HANDLE)]},
+                {"url": URL, "title": "Signed in", "outline": []}]) as wire:
+            result = self.b.call("browser_act", {"tab": HANDLE, "action": "click", "ref": 1, "account": "shop"})
+        self.assertIn("Signed in", result["result"])
+        self.assertEqual(outbox._load("example"), [])
+        act, = [call for call in wire.call_args_list if call.args[0] == "act"]
+        self.assertIs(act.args[1]["approved"], True)
+
+    def test_unknown_submission_leaves_account_used(self):
+        accounts.make(self.root, "shop", "private.example", "shopper")
+        accounts.mark_used(self.root, "shop")
+        form = {"sensitive": True, "own": True, "passwords": 1, "new_password": True, "action": URL}
+        submit = {"facts": facts(submits=True, form=form, label="Create account"), "digest": "digest"}
+        with mock.patch.object(tabs, "call", side_effect=[
+                {"tabs": [tab(shaft=True, handle=HANDLE)]}, submit, submit, tabs.ActionError("unknown")]):
+            result = self.b.call("browser_act", {"tab": HANDLE, "action": "click", "ref": 1, "account": "shop"})
+            self.assertIn("approval card", result["result"])
+            draft, = outbox._load("example")
+            self.assertIn("Outcome unknown", browser_act.execute("example", draft, [0]))
+        self.assertEqual(accounts.get(self.root, "shop")["state"], "used")
+
+    def test_account_tool_requires_a_live_reply(self):
+        args = {"tab": HANDLE, "name": "shop", "username": "shopper"}
+        self.assertIn("account_new", {spec["function"]["name"] for spec in self.b.tool_specs()})
+        web_chat.load.return_value["reply"] = None
+        self.assertFalse(self.b.call("account_new", args)["ok"])
+        self.assertIsNone(accounts.get(self.root, "shop"))
 
 
 @unittest.skipUnless(test_browser_extension.CHROMIUM, "no shared Chromium (shaft browser install)")

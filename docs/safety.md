@@ -433,7 +433,8 @@ inner frames of a blocked site, and refuses a picture that would show one.
 Browser tabs can expose banking, mail and WhatsApp Web beyond the mail label and messenger conversation grants.
 Site text can reach the model provider and can contain prompt injections. The broker attributes it to the site and
 escapes markers in the site's text. Browser tool entries in `broker.log` keep handles and sizes. The spool is
-private to the supervisor and removes request and answer files after use. See
+private to the supervisor and removes request markers after use. Browser request and response bodies pass through
+local sockets. See
 [open browser tabs](integrations.md#the-operators-open-browser-tabs-shaft-tabs), `supervisor/tabs.py`, and
 `supervisor/broker.py`, `Broker._browser_problem`.
 
@@ -444,7 +445,7 @@ facts again, and the extension refuses a changed digest. If the answer is lost a
 unknown and the action is never retried automatically.
 
 While an action runs, and for two seconds after, the browser itself refuses the never list, local addresses, file
-downloads and, without an approval, form requests, in the tab and in any tab the action opens. An approval covers the
+downloads and unauthorized form requests, in the tab and in any tab the action opens. An approval covers the
 page's hidden form values too, though the card only counts them, and is checked again after the pointer has moved.
 
 Opening an address or following a plain link is a signed-in GET and can change something on a badly made site.
@@ -455,7 +456,18 @@ background tab's keys to the tab the operator is in. A site that accepts only re
 real pointer, does not react. The signs are SHAFT's strip on the page and the badge on its button: Vivaldi shows no bar of its own.
 Labels and blocking form submissions reduce this risk. The approval card is a strong habit, not a proof.
 Cross-site frames, file uploads, downloads and canvas apps are outside this version. Dialogs are always dismissed.
-Banks and payment sites are read only, and the operator handles passwords, one-time codes and card fields himself.
+Banks and payment sites are read only. The operator handles their own passwords, one-time codes and card fields.
+
+With browser actions on, `account_new` makes a password for an instance's own account on a permitted public HTTPS site.
+`browser_act` types it into an HTTPS password field for an allowed host. The supervisor saves the account and records
+`used` before dispatch. A new host requires approval. A form with sensitive fields can be submitted only if every
+sensitive field holds that account's password. Creating or changing the account requires approval. A later sign-in
+can run immediately when both hosts are already allowed, the form has one password field, and both the visible text
+and accessible name identify a sign-in. The card keeps the account name and masks the password.
+
+SHAFT masks saved account passwords in browser text, including text a site echoes. It refuses a tab image when the
+extension reports a visible account password. Tab captures lack a reliable password detector. They can still show
+clear text on the page or a password drawn into a canvas or image.
 
 ### Contacts
 
@@ -580,8 +592,9 @@ instance's own process, plugins, `run` and the coder cannot read the file, git n
 under a lock and written whole (a new 0600 file renamed over the old one); a store that cannot be read is never
 written over, the change is refused, naming the file and the error, and the keys go unused until you repair it
 (`KEY STORE UNREADABLE` in `.supervisor/supervisor.log`). Any paired app can add, replace or delete an instance's keys.
-The app sends a new value on the CLI verb's stdin, and it never appears in argv, logs, answers or errors. It cannot
-replace a Google login. A **Google key**
+The app sends a new value on the CLI verb's stdin. List and change responses contain metadata. The operator can
+reveal an account password in app Settings → Keys or with `shaft secret <name> show <key>` on a terminal. The
+supervisor audits the reveal by key name. An ordinary key cannot replace an account. A **Google key**
 (`shaft secret <name> google`, the instance's own Google account) is refreshed by the supervisor per run.
 
 **A login** is a key for a service that takes a user name and a password (`supervisor/logins.py`). The instance writes
@@ -590,6 +603,8 @@ how to sign in with `secret_login`: the request, which field takes each value an
 says the session is over. It writes placeholders, never values. The operator types the values in the app (Settings →
 Keys) or with `shaft secret <name> login <key>`, after reading where each one goes. The supervisor signs in, keeps the
 session in the same key store, adds it to `http_request(auth=…)` and signs in again when it ends.
+When the recipe names a saved account, the operator approves it with blank fields. Changing the account in Keys
+updates linked logins and ends their saved sessions.
 
 - The operator's save approves the hosts and the request that carries the password. A later change to either waits for
   them, and the login goes on as it was meanwhile. The instance may correct the rest by itself.

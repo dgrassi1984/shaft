@@ -489,6 +489,58 @@ class InstanceKeysTest(SetupTest):
     def set_key(self, **fields):
         return self.api(self.path, "POST", {"name": "github", "value": KEY, "hosts": ["api.github.com"], **fields})
 
+    def test_account_change_and_reveal(self):
+        from supervisor import accounts
+        root = core.instance_root("wisp")
+        with mock.patch.object(accounts, "datetime") as clock:
+            clock.now.return_value = core.datetime.fromisoformat("2027-01-02T10:00:00")
+            accounts.make(root, "shop", "shop.example", "shopper@example.com")
+        old = accounts.get(root, "shop")["password"]
+        row = self.get(self.path)
+        write_or_check_fixtures(self, {"instance-account-keys": row})
+        self.assertNotIn(old, repr(row))
+        account, reveal = self.path + "/account", self.path + "/reveal"
+        for path in (account, reveal):
+            self.error(self.api(path, "POST", {"name": "shop"}, bearer=False), 401, "unpaired")
+            self.error(self.api(path, "POST", {"name": "missing"}), 404, "not_found")
+        self.error(self.api(account, "POST", {"name": "shop", "password": 42}), 400, "bad_request")
+        self.error(self.api(reveal, "POST", {"name": "shop", "password": "no"}), 400, "bad_request")
+        core.store_secret(root, "ordinary", KEY, ["shop.example"])
+        self.error(self.api(reveal, "POST", {"name": "ordinary"}), 404, "not_found")
+        self.error(self.set_key(name="shop", hosts=["shop.example"], replace=True), 409, "exists")
+        password = "Changed!Account02"
+        changed = self.api(account, "POST", {"name": "shop", "password": password})
+        self.assertEqual(changed.status, 200, changed.body)
+        self.assertEqual(self.calls[-1]["args"], ["secret", "wisp", "account", "shop", "--json"])
+        self.assertEqual(json.loads(self.calls[-1]["input"]), {"password": password})
+        self.assertNotIn(password.encode(), changed.body)
+        self.assertEqual(json.loads(changed.body)["keys"][-1]["account"], {"state": "registered"})
+        self.calls.clear()
+        with mock.patch.object(app_api, "log") as audit:
+            shown = self.api(reveal, "POST", {"name": "shop"})
+        self.assertEqual(shown.status, 200, shown.body)
+        self.assertEqual(shown.headers["Cache-Control"], "no-store")
+        self.assertEqual(json.loads(shown.body), {"name": "shop", "username": "shopper@example.com", "password": password})
+        self.assertEqual(self.calls, [])
+        self.assertIn("operator showed the password", repr(audit.call_args_list))
+        self.assertNotIn(password, repr(audit.call_args_list))
+
+    def test_web_access_lists_and_deletes_accounts_without_revealing_them(self):
+        from supervisor import accounts, web_actions
+        root = core.instance_root("wisp")
+        accounts.make(root, "shop", "shop.example", "shopper@example.com")
+        accounts.mark_used(root, "shop")
+        password = accounts.get(root, "shop")["password"]
+        core.store_secret(root, "ordinary", KEY, ["shop.example"])
+        rendered = str(web_config.access_page("wisp", web_config.access("wisp"), row="account-delete"))
+        self.assertIn("shopper@example.com", rendered)
+        self.assertIn("/action/account-delete", rendered)
+        self.assertNotIn(password, rendered)
+        self.assertNotIn("/reveal", rendered)
+        self.assertEqual(web_actions.run("account-delete", {"name": "wisp", "key": "ordinary"}, {}, ["wisp"], [])[0], 409)
+        self.assertEqual(web_actions.run("account-delete", {"name": "wisp", "key": "shop"}, {}, ["wisp"], [])[0], 200)
+        self.assertEqual(set(core.read_secrets(root)), {"ordinary"})
+
     def test_tailnet_list_add_replace_delete_and_google_login(self):
         root = self.inst / "wisp"
         core.store_google_key(root, "drive", {"kind": "google", "client": "example", "address": "assistant@example.com",

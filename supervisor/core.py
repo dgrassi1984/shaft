@@ -1874,6 +1874,8 @@ def store_secret(root: Path, key: str, value: str, hosts: list[str], header: str
              "created": datetime.now().isoformat(timespec="seconds")}
 
     def put(store: dict) -> None:
+        if (store.get(key) or {}).get("kind") == "account":
+            raise KeyExists("An account already uses that name.")
         if protect_google and is_google_key(store.get(key)):
             raise GoogleKeyRefused("This key is your Google login, made by the operator, and cannot be replaced here.")
         if protect_google and (store.get(key) or {}).get("kind") == "login":     # logins.py
@@ -1899,7 +1901,12 @@ def store_google_key(root: Path, key: str, data: dict) -> None:
              "refresh_token": data["refresh_token"], "scope": data["scope"], "hosts": hosts,
              "header": "Authorization", "scheme": "Bearer",
              "created": data.get("created") or datetime.now().isoformat(timespec="seconds")}
-    _change_secrets(root, lambda store: store.__setitem__(key, entry))
+    def put(store):
+        if (store.get(key) or {}).get("kind") == "account":
+            raise KeyExists("An account already uses that name.")
+        store[key] = entry
+
+    _change_secrets(root, put)
 
 
 def is_google_key(entry: dict | None) -> bool:
@@ -1908,7 +1915,9 @@ def is_google_key(entry: dict | None) -> bool:
 
 def describe_key(key: str, entry: dict) -> str:
     """One line about a key, never its value: what `secret_list` and `shaft secret <name> list` show."""
-    from . import logins
+    from . import accounts, logins
+    if accounts.is_account(entry):
+        return accounts.describe(key, entry)
     if logins.is_login(entry):
         return logins.describe(key, entry)
     stored = f"stored {str(entry.get('created', '?'))[:16]}"
@@ -1922,10 +1931,28 @@ def describe_key(key: str, entry: dict) -> str:
 
 
 def delete_secret(root: Path, key: str) -> bool:
+    return _delete_secret(root, key, instance=False)
+
+
+def delete_instance_secret(root: Path, key: str) -> bool:
+    return _delete_secret(root, key, instance=True)
+
+
+def _delete_secret(root: Path, key: str, *, instance: bool, account_only=False) -> bool:
+    from . import accounts, logins
     found = False
 
     def drop(store: dict) -> bool:
         nonlocal found
+        entry = store.get(key)
+        if account_only and not accounts.is_account(entry):
+            return False
+        if accounts.is_account(entry):
+            if instance and entry.get("state") != "new":
+                raise ValueError("Only the operator can delete an account after its password has been used.")
+            for login in store.values():
+                if logins.is_login(login) and logins.sound(login) and (login.get("recipe") or {}).get("account") == key:
+                    logins.account_removed(login)
         found = store.pop(key, None) is not None
         return found                                 # False: not there, nothing to write
     _change_secrets(root, drop)

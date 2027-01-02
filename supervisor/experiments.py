@@ -194,7 +194,7 @@ def family(tool: str, args: str) -> str | None:
         method = (_arg(args, "method") or "GET").upper()
         host = urlsplit(_arg(args, "url")).hostname if method not in ("GET", "HEAD") else None
         return f"http_request {method} {host}" if host else None
-    if tool in ("delegate_coding", "set_config", "secret_set", "secret_login", "secret_delete"):
+    if tool in ("delegate_coding", "set_config", "secret_set", "secret_login", "secret_delete", "account_new"):
         return tool
     return None
 

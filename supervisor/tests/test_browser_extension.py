@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import signal
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -140,6 +141,20 @@ socket.onopen = async () => {
 };
 """
 
+class TLSServer(ThreadingHTTPServer):
+    def __init__(self, address, handler, context):
+        self.context = context
+        super().__init__(address, handler)
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        try:
+            return self.context.wrap_socket(sock, server_side=True), addr
+        except ssl.SSLError:
+            sock.close()
+            raise
+
+
 class Site(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
@@ -239,6 +254,40 @@ class Site(BaseHTTPRequestHandler):
                 <script>document.addEventListener("keydown", e => heard.textContent += " " + e.key + e.keyCode)</script>""",
             "/stubborn": """<title>Stubborn</title><label>Message <input onbeforeinput="event.preventDefault()"></label>
                 <label>Code <input value="private-plain"></label>""",
+            # The password below is the fixture's account secret. Password fields stay masked; a show button and a
+            # copied note are how a page can put the same value in clear.
+            "/own": """<!doctype html><title>Own</title>
+                <form method="post" action="/own-posted">
+                  <label>User <input name="user" value="ada@example.com"></label>
+                  <label>Password <input id="login-password" name="password" type="password" autocomplete="current-password"></label>
+                  <button>Log in</button></form>
+                <form method="post" action="/enter-posted">
+                  <label>Enter password <input name="password" type="password" autocomplete="current-password"></label>
+                  <button>Enter go</button></form>
+                <form method="post" action="/operator-posted">
+                  <label>Their password <input name="password" type="password" value="pw-own-9F3a"></label>
+                  <label>Other password <input name="other" type="password" value="operator-typed-7Q"></label>
+                  <button>Send theirs</button></form>
+                <form method="post" action="/confirm-posted">
+                  <label>New password <input name="password" type="password" value="pw-own-9F3a"></label>
+                  <label>Confirm password <input name="confirm" type="password" autocomplete="new-password"></label>
+                  <button>Create account</button></form>
+                <form method="post" action="/coded-posted">
+                  <label>Saved password <input name="password" type="password" value="pw-own-9F3a"></label>
+                  <label>Code <input name="code" autocomplete="one-time-code" value="otp-code-xy"></label>
+                  <button>Send code</button></form>
+                <form method="post" action="/swap-posted" onpointerdown="swapPassword.value = '(hidden)'">
+                  <label>Swap password <input id="swapPassword" name="password" type="password" value="pw-own-9F3a"></label>
+                  <button>Swap go</button></form>
+                <form method="post" action="/shown-posted">
+                  <label>Reveal password <input id="reveal-password" name="password" type="password"></label>
+                  <button type="button" onclick="const p = document.getElementById('reveal-password'); p.type = 'text'; p.autocomplete = 'off'; p.name = 'shown'; p.setAttribute('aria-label', 'Shown'); this.textContent = 'Shown now'">Show</button>
+                  <button>Shown go</button></form>
+                <form method="post" action="/clear-posted">
+                  <label>Note <input id="note" name="note"></label>
+                  <button type="button" onclick="const v = document.getElementById('login-password').value; note.value = v; leak.textContent = v; this.textContent = 'Copied'">Copy</button></form>
+                <p id="leak"></p>
+                <button type="button" onclick="confirm(document.getElementById('login-password').value)">Reveal</button>""",
             "/clickable": """<body onmousedown="fetch('/frame-clicked')" style="height:200px">x</body>""",
             "/shop": """<title>Shoes</title><p>Red shoes, 49,90 &euro;</p><button onclick="fetch('/next-clicked')">Next</button>
                 <a href="/sizes">Sizes</a>""",
@@ -340,13 +389,14 @@ class ChromiumTest(unittest.TestCase):
         shutil.rmtree(target)
         return manifest["version"]
 
-    def start(self):
+    def start(self, extra=(), port=None):
+        mapped = self.site.server_port if port is None else port
         browser = subprocess.Popen([
             str(CHROMIUM), "--headless=new", f"--user-data-dir={self.dir / 'profile'}", "--no-first-run",
             "--use-mock-keychain", "--password-store=basic", "--disable-background-networking",
             "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable", "--remote-debugging-port=0",
             f"--disable-extensions-except={self.dir / 'extension'}", f"--load-extension={self.dir / 'extension'}",
-            f"--host-resolver-rules=MAP *.example 127.0.0.1:{self.site.server_port}", "about:blank",
+            f"--host-resolver-rules=MAP *.example 127.0.0.1:{mapped}", *extra, "about:blank",
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)   # in our process group: a gate that is stopped takes it along
 
         def stop():
@@ -364,6 +414,22 @@ class ChromiumTest(unittest.TestCase):
                         os.kill(pid, signal.SIGKILL)
         self.addCleanup(stop)
         return stop
+
+    def tls(self):
+        openssl = shutil.which("openssl")
+        if not openssl:
+            self.skipTest("openssl")
+        cert, key = self.dir / "cert.pem", self.dir / "key.pem"
+        subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-keyout", str(key), "-out", str(cert),
+                        "-days", "2", "-nodes", "-subj", "/CN=news.example"], check=True, capture_output=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        server = TLSServer(("127.0.0.1", 0), Site, context)
+        server.seen, server.posts, server.go = [], [], False
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        return server
 
     def said(self, want, timeout=20):
         end = time.monotonic() + timeout
@@ -426,7 +492,10 @@ class ChromiumTest(unittest.TestCase):
         stale = facts("click", "Submit override", look)
         form = stale["facts"]
         self.assertEqual(form["form"], {"method": "post", "action": "http://news.example/override",
-                                        "sensitive": False, "files": False})
+                                        "sensitive": False, "files": False, "own": False, "passwords": 0, "new_password": False})
+        self.assertFalse(form["own"])
+        self.assertEqual(form["passwords"], 0)
+        self.assertIs(form["new_password"], False)
         self.assertEqual(form["target"], "sink")
         self.assertEqual(form["hidden_fields"], 1)
         self.assertEqual(form["fields"], [{"label": "Message", "value": "before", "cut": False}])
@@ -434,6 +503,10 @@ class ChromiumTest(unittest.TestCase):
         self.assertEqual(form["doc"], look["doc"])
         page_facts = facts("click", "Script post", look)["facts"]
         self.assertTrue(page_facts["page_sensitive_card"])
+        self.assertIsNone(page_facts["form"])
+        self.assertFalse(page_facts["own"])
+        self.assertEqual(page_facts["passwords"], 1)
+        self.assertIs(page_facts["new_password"], False)
         values = {field["label"]: field["value"] for field in page_facts["fields"]}
         for label in ("Password", "Code", "Card"):
             self.assertEqual(values[label], "(hidden)")
@@ -741,6 +814,121 @@ class ChromiumTest(unittest.TestCase):
         time.sleep(1.5)
         self.assertIn("/go", [path for _, path in self.site.seen])
         self.assertNotIn("/secret", [path for _, path in self.site.seen])
+
+    def test_account_password_is_typed_submitted_and_never_returned(self):
+        """Fill and submit the account password, and refuse a form that is not entirely that password.
+
+        The value '(hidden)' written over the swap field is the redaction token: the concealed facts stay the same
+        except `own`, so a submit that still goes through would mean the re-check ignored it."""
+        secret = "pw-own-9F3a"
+        server = self.tls()
+        self.put()
+        self.start(("--ignore-certificate-errors",), server.server_port)
+        self.assertEqual(self.said(lambda row: row.get("hello") == 1, 60)["version"], "0.5.0")
+        n = 0
+        tab = None
+
+        def request(op, **args):
+            nonlocal n
+            n += 1
+            if op != "open":
+                args.setdefault("tab", tab)
+                args.setdefault("run", "own-run")
+                args.setdefault("who", "example")
+                args.setdefault("expires", int(time.time() * 1000) + 60_000)
+            response = self.ask(n, op, **args)
+            dumped = json.dumps(response)
+            self.assertNotIn(secret, dumped, response)
+            self.assertNotIn("operator-typed-7Q", dumped, response)
+            self.assertNotIn("otp-code-xy", dumped, response)
+            return response
+
+        def ok(op, **args):
+            response = request(op, **args)
+            self.assertTrue(response["ok"], response)
+            return response["result"]
+
+        def ref(look, name):
+            return next(row["ref"] for row in look["outline"] if row.get("name") == name)
+
+        def act(look, action, name, approved=False, account=True, **args):
+            extra = dict(args)
+            if account:
+                extra.update(secret=secret, account="mail")
+            found = ok("facts", action=action, ref=ref(look, name), **extra)
+            return request("act", action=action, ref=ref(look, name), digest=found["digest"], approved=approved, **extra)
+
+        def form_of(look, name):
+            found = ok("facts", action="click", ref=ref(look, name), secret=secret, account="mail")
+            self.assertEqual(found["facts"]["own"], found["facts"]["form"]["own"])
+            return found["facts"]["form"]
+
+        def open_own():
+            nonlocal tab
+            tab = ok("open", url="https://news.example/own")["tab"]
+            return ok("look", secret=secret, account="mail")
+
+        look = open_own()
+        theirs = form_of(look, "Send theirs")
+        self.assertFalse(theirs["own"])
+        self.assertEqual(theirs["passwords"], 2)
+        self.assertEqual(act(look, "click", "Send theirs")["error"], "not-allowed")
+        confirm = form_of(look, "Create account")
+        self.assertFalse(confirm["own"])
+        self.assertEqual(confirm["passwords"], 2)
+        self.assertIs(confirm["new_password"], True)
+        self.assertEqual(act(look, "click", "Create account")["error"], "not-allowed")
+        coded = form_of(look, "Send code")
+        self.assertFalse(coded["own"])
+        self.assertEqual(coded["passwords"], 1)
+        self.assertIs(coded["new_password"], False)
+        self.assertEqual(act(look, "click", "Send code")["error"], "not-allowed")
+        self.assertTrue(form_of(look, "Swap go")["own"])
+        swapped = act(look, "click", "Swap go", approved=True)
+        self.assertEqual(swapped.get("error"), "unknown", swapped)
+        self.assertEqual(server.posts, [])
+        self.assertEqual(act(look, "password", "User")["error"], "not-allowed")
+        filled = act(look, "password", "Password")
+        self.assertTrue(filled["ok"], filled)
+        self.assertNotIn("differs", filled["result"])
+        login = form_of(look, "Log in")
+        self.assertTrue(login["own"])
+        self.assertEqual(login["passwords"], 1)
+        self.assertIs(login["new_password"], False)
+        bare = ok("facts", action="click", ref=ref(look, "Log in"))
+        self.assertFalse(bare["facts"]["own"])
+        self.assertFalse(bare["facts"]["form"]["own"])
+        values = {field["label"]: field["value"] for field in bare["facts"]["fields"]}
+        self.assertEqual(values["Password"], "(hidden)")
+        self.assertEqual(act(look, "click", "Password")["error"], "not-allowed")
+        self.assertEqual(act(look, "type", "Password", text="nope")["error"], "not-allowed")
+        self.assertEqual(act(look, "press", "Password", key="Tab")["error"], "not-allowed")
+        self.assertEqual(act(look, "click", "Log in", account=False)["error"], "not-allowed")
+        self.assertEqual(server.posts, [])
+        revealed = act(look, "click", "Reveal")
+        self.assertTrue(revealed["ok"], revealed)
+        self.assertEqual(revealed["result"]["dialog"], "(hidden)")
+        self.assertTrue(act(look, "click", "Copy")["ok"])
+        self.assertTrue(act(look, "password", "Reveal password")["ok"])
+        self.assertTrue(act(look, "click", "Show")["ok"])
+        look = ok("look", secret=secret, account="mail")
+        self.assertEqual(next(row["value"] for row in look["outline"] if row.get("name") == "Note"), "(hidden)")
+        self.assertEqual(next(row["value"] for row in look["outline"] if row.get("name") == "Shown"), "(hidden)")
+        shown = form_of(look, "Shown go")
+        self.assertFalse(shown["own"])
+        self.assertEqual(shown["passwords"], 0)
+        posted = act(look, "click", "Log in", approved=True)
+        self.assertTrue(posted["ok"], posted)
+        self.assertEqual([path for path, _ in server.posts], ["/own-posted"])
+        self.assertIn(secret.encode(), server.posts[0][1])
+
+        server.posts.clear()
+        look = open_own()
+        self.assertTrue(act(look, "password", "Enter password")["ok"])
+        entered = act(look, "press", "Enter password", key="Enter", approved=True)
+        self.assertTrue(entered["ok"], entered)
+        self.assertEqual([path for path, _ in server.posts], ["/enter-posted"])
+        self.assertIn(secret.encode(), server.posts[0][1])
 
 
 if __name__ == "__main__":

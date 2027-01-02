@@ -24,7 +24,7 @@ from .web_pages import Html, h, join
 WHO = "web"
 VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gdocs", "gchat", "messenger",
          "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location", "printing", "remarkable", "apple-reminders", "tabs", "screen",
-         "wake-on-messages", "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
+         "wake-on-messages", "tailnet", "battery-switch", "channel", "orders-add", "orders-drop", "account-delete")
 DRIVE_MAX = 20000
 
 
@@ -260,6 +260,19 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if form.get("op") not in ("on", "off"):
             raise Refused("battery on or off?")
         return _ran(["battery", form["op"], name])
+    if verb == "account-delete":
+        from . import core
+        key = form.get("key", "")
+        if not core.SECRET_NAME_RE.fullmatch(key):
+            raise Refused("Give a valid account name.")
+        try:
+            deleted = core._delete_secret(core.instance_root(name), key, instance=False, account_only=True)
+        except (core.KeyStoreUnreadable, core.UnsafePath, OSError):
+            raise Refused("Cannot access the key store.") from None
+        if not deleted:
+            raise Refused("There is no account with that name.")
+        core.log(f"web: operator deleted {name}'s account {key}")
+        return 200, "Deleted the saved account."
     raise Refused(f"no action {verb!r}")
 
 
@@ -1192,8 +1205,12 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
                       n=n),
                     button("battery-switch", f"Switch the battery {bat_op}", f"switch the capability battery {bat_op} "
                            f"for {n}?", {"name": n, "op": bat_op}, cls="small")])
-    keys = (h('<ul class="lines">{li}</ul>', li=join(h("<li>{k}</li>", k=k) for k in a["keys"])) if a["keys"]
-            else h('<p class="dim">{n} has no keys of its own</p>', n=n))
+    account_keys = a.get("account_keys", {})
+    keys = (h('<ul class="lines">{li}</ul>', li=join(
+        h("<li>{k}{delete}</li>", k=k, delete=button(
+            "account-delete", "Delete", "Delete this saved account? The account on the site stays.",
+            {"name": n, "key": account_keys[k]}, cls="small") if k in account_keys else Html("")) for k in a["keys"]))
+        if a["keys"] else h('<p class="dim">{n} has no keys of its own</p>', n=n))
     labels = {"auto": "Auto: where you last wrote to it", "web": "The web UI", "telegram": "Telegram"}
     reach = join([h('<p>Its messages to you notify you on: <b>{s}</b>. A message now would go to <b>{w}</b> — {why}.</p>'
                     '<p class="dim">Every message is in your web UI either way. While a conversation with {n} is open on '
@@ -1221,7 +1238,7 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
                    ("shortcuts", "Your Shortcuts it may run (shaft shortcuts)", shortcut_access),
                    ("tailnet", "Your tailnet hosts it may call (shaft tailnet)", tailnet_access),
                    ("battery-switch", "Capability battery", battery),
-                   ("", "Its own keys (shaft secret): names only", join([keys, h(
+                   ("account-delete", "Its own keys (shaft secret)", join([keys, h(
                        '<p class="dim">Set or delete a key in the app (Settings of the instance › Keys) or in your terminal: '
                        '<code>shaft secret {n} set &lt;key&gt; '
                        '--hosts …</code>. A value never passes through this page.</p>', n=n)]))])
@@ -1253,7 +1270,7 @@ def _browser_tabs_access(n: str, grant: dict) -> Html:
                "" if alone else f"Let {n} read your open browser tabs while working alone?",
                {"name": n, "op": "alone", "value": "off" if alone else "on"}, cls="small"),
         button("tabs", "Turn browser actions off" if grant.get("act") else "Act in my browser",
-               "" if grant.get("act") else "Allow actions in conversation replies? Ordinary clicks and typing are free. Consequential actions ask first. Banking and payment sites are read only. Passwords, codes, cards, and file inputs are yours. Stop in the browser.",
+               "" if grant.get("act") else "Allow actions in conversation replies? Consequential actions ask first. Banking and payment sites are read only. SHAFT makes passwords for its own accounts and keeps them in Keys. Your passwords, codes, cards, and file inputs are yours. Stop in the browser.",
                {"name": n, "op": "act", "value": "off" if grant.get("act") else "on"}, cls="small") if on else h(""),
         _grant_list(items),
         h('<form class="act" data-post="/action/tabs"{a}><input type="hidden" name="name" value="{n}">'
@@ -1396,6 +1413,7 @@ def _remarkable(name: str) -> dict:
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
     from . import actions, allowances, apple_reminders, battery, cloudllm, google, jobs
+    from .accounts import is_account
     from .core import event_threads_enabled, event_threads_quiet, location_enabled, reminders_enabled, wake_on_messages
     from .core import (calendar_grants, claude_notes, gdocs_grants, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, mail_watch, read_secrets, meetings_grants, shared_folders)
@@ -1403,6 +1421,7 @@ def access(name: str) -> dict:
     cap = cloudllm.daily_cap(name)
     now, why = channel.route(name)
     accounts = google.accounts()
+    keys = sorted(read_secrets(instance_root(name)).items())
     return {"channel": channel.preference(name), "channel_now": now, "channel_why": why,
             "tools_off": sorted(disabled_tools(name)), "cloud_cap": cap, "cloud_cap_default": cloudllm.DAILY_USD,
             "cloud_cap_own": cap != cloudllm.DAILY_USD, "spent_today": cloudllm.spent_today(name),
@@ -1421,4 +1440,5 @@ def access(name: str) -> dict:
                                 for alias, data in accounts.items()},
             "battery_off": battery.off_path(name).exists(),
             "usage": usage.summary(name),
-            "keys": [describe_key(k, e) for k, e in sorted(read_secrets(instance_root(name)).items())]}
+            "keys": [describe_key(k, e) for k, e in keys],
+            "account_keys": {describe_key(k, e): k for k, e in keys if is_account(e)}}

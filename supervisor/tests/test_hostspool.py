@@ -94,6 +94,29 @@ with before_wait(spool, lambda: print("waiting", flush=True)):
             self.assertEqual(self.spool.work(HOST, wait=6), REQUEST)
         self.assertLess(time.monotonic() - started, 3)
 
+    def test_private_exchange_keeps_request_and_echo_off_disk(self):
+        secret = "Fixture-secret!02"
+        spool = hostspool.PrivateSpool("spool", "test host", "gone")
+        with (ThreadPoolExecutor(max_workers=1) as pool, spool.watch() as changed,
+              mock.patch.object(spool, "write", wraps=spool.write) as writes):
+            pending = pool.submit(spool.exchange, {HOST: {}}, "test", {"secret": secret}, time.monotonic() + 5)
+            for _ in range(10):
+                if list(self.folder.glob("request-*.json")):
+                    break
+                if pending.done():
+                    pending.result()
+                changed(0.25)
+            request = spool.work(HOST, wait=0)
+            self.assertIsNotNone(request)
+            self.assertEqual(request["args"], {"secret": secret})
+            marker, = self.folder.glob("work-*.json")
+            self.assertNotIn(secret, marker.read_text())
+            reply = {"ok": True, "result": {"echo": secret}}
+            spool.answer(HOST, request["id"], reply)
+            self.assertEqual(pending.result(timeout=2), {HOST: reply})
+            self.assertNotIn(secret, repr(writes.call_args_list))
+            self.assertFalse(list(self.folder.glob("answer-*.json")))
+
     def test_exchange_wakes_when_a_host_goes_quiet(self):
         with mock.patch.object(hostspool, "LIVE_S", 0.25), ThreadPoolExecutor(max_workers=1) as pool:
             self.spool.link(HOST, {})

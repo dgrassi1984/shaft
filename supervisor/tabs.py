@@ -29,6 +29,7 @@ OLD = ("The SHAFT browser extension running in the operator's browser is too old
 OPEN_VERSION = (0, 3, 0)   # 0.2.0 refused every page: its guard rule was over the browser's size limit
 OPEN_TIMEOUT = 45
 ACT_VERSION = (0, 4, 0)
+PASSWORD_VERSION = (0, 5, 0)
 ACT_OPS = ("look", "facts", "act")
 # Names that only make sense inside the operator's own network or the tailnet: never opened with his session.
 LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".home.arpa", ".intranet", ".corp", ".ts.net",
@@ -58,7 +59,7 @@ Conflict = hostspool.Conflict   # an answer without an outstanding request, or w
 
 class ActionError(Refused):
     def __init__(self, code):
-        self.code = code
+        self.code = code if code in _ERRORS else "failed"
         super().__init__(_ERRORS.get(code, _ERRORS["failed"]))
 
 
@@ -295,6 +296,8 @@ def call(op, args, timeout=30) -> dict:
         raise Refused("More than one browser matches this tab handle. Reconnect one browser and list the tabs again.")
     host = next(iter(matching))
     if op in ACT_OPS:
+        if ("account" in args or "secret" in args) and _version(matching[host].get("version")) < PASSWORD_VERSION:
+            raise Refused("Update the SHAFT browser extension to use an account password.")
         if _version(matching[host].get("version")) < ACT_VERSION:
             raise Refused("Update the SHAFT browser extension to act.")
         # The browser itself keeps an action away from the never list: afterwards the site would already have been visited.
