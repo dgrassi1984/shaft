@@ -207,6 +207,22 @@ class FillTest(Base):
             archive.moved(doc, "b.md", (archive.docs.digest("wisp", "b.md"), "sec-other"))
         self.assertEqual(set(self.of("wisp")), {"a.md"})
 
+    def test_a_document_put_where_others_read_while_it_is_followed_is_not(self):
+        self.instance("moth")
+        self.doc("# Notes\n", "a.md")
+        self.fill()
+        doc, sec, versions = self.of("wisp")["a.md"]["id"], aa.create_section("Together"), archive._versions
+        self.file("a.md").rename(self.file("b.md"))
+
+        def meanwhile(*args):
+            archive._versions = versions
+            aa.move(doc, sec, aa.move_preview(doc, sec)["token"])
+            return versions(*args)
+        self.addCleanup(setattr, archive, "_versions", versions)
+        archive._versions = meanwhile
+        intake._follow("wisp", archive.generation("wisp"), time.monotonic() + 30)
+        self.assertEqual((set(self.of("wisp")), self.section_of("a.md")), ({"a.md"}, sec))
+
     def test_an_archive_from_before_asks_too_when_nothing_else_is_to_enter(self):
         self.instance("moth")
         self.doc("# Notes\n", "a.md")

@@ -441,6 +441,7 @@ class PaceTest(Base):
         self.enter(mock.patch.object(sort.cloudllm, "USAGE", self.base / "usage.jsonl"))
         for _ in range(8):
             sort.cloudllm._record("wisp@archive", "codex/x", 1, 1, None, 0.0, "stop", None)
+            sort.cloudllm._record("wisp@archive", "openrouter/a", None, None, None, 0.0, None, "HTTP 401: no such key")
         sort._may("wisp")
         for _ in range(4):
             sort.cloudllm._record("wisp@archive", "openrouter/a", 1, 1, None, 0.0, "stop", None)

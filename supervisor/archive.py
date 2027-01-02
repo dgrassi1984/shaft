@@ -1108,8 +1108,6 @@ def _move(name: str, gen: str, doc: str, old: str, rel: str, sure: tuple[str, st
             raise Busy("its last versions are still being copied: try again in a moment")
         with _db() as db:
             _, sha, _, at, _ = _head(db, doc)
-            if sure and sure != (sha, db.execute("SELECT section FROM document WHERE id=?", (doc,)).fetchone()[0]):
-                raise Busy("it changed meanwhile: it is looked at again")
             row = db.execute("SELECT epoch FROM binding WHERE doc=? AND path=?", (doc, old)).fetchone()
         if row is None:
             raise Busy("it was moved meanwhile: try again")
@@ -1121,6 +1119,8 @@ def _move(name: str, gen: str, doc: str, old: str, rel: str, sure: tuple[str, st
         with _db(write=True) as db:
             if db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
                 raise Refused(f"{docs.DIR}/{rel} is already another document of the archive")
+            if sure and sure != (_head(db, doc)[1], db.execute("SELECT section FROM document WHERE id=?", (doc,)).fetchone()[0]):
+                raise Busy("it changed meanwhile: it is looked at again")
             _put(db, doc, epoch, rows)
             db.execute("DELETE FROM left_out WHERE generation=? AND kind<>'folder' AND path=?", (gen, rel))
             db.execute("UPDATE binding SET path=?, epoch=?, legacy=?, problem=? WHERE doc=? AND path=?",
