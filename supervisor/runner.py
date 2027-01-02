@@ -1105,6 +1105,7 @@ def _scrub_mind(name: str, root: Path, before: dict):
     commit_state takes with the mind's write lock held, at what changed since: another run may be writing too."""
     from . import redact
     since, marks = before.get("started") or datetime.now(), before.get("marks")
+    beside = alongside.elsewhere(name)           # before the records are listed: it may be writing its own now
     if (cycle := alongside.baseline(name)) is not None:      # what the cycle beside it wrote is committed with this
         since = min(since, cycle[0])
         marks = {p: min(n, cycle[1][p]) for p, n in (marks or {}).items() if p in cycle[1]}
@@ -1125,7 +1126,7 @@ def _scrub_mind(name: str, root: Path, before: dict):
         except Exception as e:
             log(f"{name}: secrets NOT scrubbed from its mind files — {type(e).__name__}: {e}")
             return False
-    if look() and cycle is None:                 # a cycle beside it writes on: its own settle looks again, or who finds it dead
+    if look() and not beside:                    # a cycle beside it writes on: its own settle looks again, or who finds it dead
         for path, _, _ in left:
             path.unlink(missing_ok=True)
     return look

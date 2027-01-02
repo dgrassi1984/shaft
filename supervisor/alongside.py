@@ -314,7 +314,11 @@ class Alongside:
         self.before = before
         with self.mu:
             if self.on:
-                self._tell()
+                try:
+                    self._tell()
+                except OSError as e:                     # a full disk: the cycle goes on, its start unsaid
+                    with contextlib.suppress(OSError):
+                        log(f"{self.name}: where its cycle began could not be written: {e}")
 
     def _tell(self) -> None:
         started = self.before.get("started")

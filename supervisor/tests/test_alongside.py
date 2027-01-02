@@ -544,7 +544,7 @@ class SettleBesideTest(unittest.TestCase):
         self.assertEqual(self.told(), "")
 
     def test_a_reply_never_waits_for_the_cycles_commit(self):
-        self.cycle_beside()
+        beside = self.cycle_beside()
         before = runner._snapshot(self.root)
         with mock.patch.object(runner, "_settle_now", return_value=True) as now, \
                 mock.patch("supervisor.redact.scrub_mind") as scrub:
@@ -554,8 +554,11 @@ class SettleBesideTest(unittest.TestCase):
                 self.assertLess(time.monotonic() - t0, 0.5)
             now.assert_not_called()
             later = datetime.now() + timedelta(minutes=5)         # the next commit looks for secrets in it too
-            runner._scrub_mind("kiln", self.root, {"started": later, "marks": {"memory/journal.md": 10 ** 6}})
-            self.assertEqual(scrub.call_args.args[2:4], (before["started"], before["marks"]))
+            for cycle in (True, False):                # a cycle beside it may be about to say where it began: all stays
+                if not cycle:
+                    beside.close()
+                runner._scrub_mind("kiln", self.root, {"started": later, "marks": {"memory/journal.md": 10 ** 6}})
+                self.assertEqual(scrub.call_args.args[2:4], (before["started"], before["marks"]))
             runner._scrub_mind("kiln", self.root, {"started": later, "marks": {}})
             self.assertEqual(scrub.call_args.args[2], later)      # once
         self.assertFalse(runner._left_to_cycle("wisp", []))       # no cycle there: the reply checks its own
@@ -624,6 +627,14 @@ class SettleBesideTest(unittest.TestCase):
                 turn.end()
                 self.assertNotIn("hunter2", journal.read_text())
                 self.assertEqual(alongside.unscrubbed("kiln"), [])           # once
+
+    def test_a_full_disk_as_a_cycle_says_where_it_began_does_not_end_it(self):
+        """Bug guarded (Codex review): beside a conversation already open, the cycle ended before it was launched."""
+        along = alongside.Alongside("kiln", mock.Mock())
+        along.marker = self.cycle_beside()
+        with mock.patch.object(alongside, "leave_unscrubbed", side_effect=OSError("No space left on device")):
+            along.started_from({"started": datetime.now(), "marks": {}})
+        self.assertTrue(along.on)
 
     def test_secrets_are_looked_for_from_where_the_cycle_began(self):
         """The reply's commit carries what the cycle wrote before the reply started."""
