@@ -1,0 +1,340 @@
+"""Documents enter the archive by themselves (archive_intake.py): all of them, a few at a time, and seen by nobody new."""
+from __future__ import annotations
+
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+from unittest import mock
+
+from supervisor import archive, archive_access as aa, archive_intake as intake, core, doc_history as history
+from supervisor.tests import test_archive
+
+
+class Base(test_archive.Base):
+    def setUp(self):
+        super().setUp()
+        intake._next.clear()
+        intake._last = ""
+        archive._told.clear()
+
+    def fill(self, budget=30):
+        intake._next.clear()
+        intake.fill(budget)
+
+    def state(self, name="wisp"):
+        return next(one for one in intake.state()["instances"] if one["instance"] == name)
+
+    def why(self, name="wisp"):
+        return {d["path"]: d["why"] for d in self.state(name)["out"]}
+
+    def of(self, name):
+        return {d["path"]: d for d in archive.listing()["documents"] if d["instance"] == name and not d["trashed"]}
+
+
+class FillTest(Base):
+    def test_everything_enters_with_its_versions_and_the_files_stay_as_they_are(self):
+        self.instance("moth")
+        self.save("one\n")
+        self.save("two\n")
+        self.doc("deep\n", "a/b/c.md")
+        self.doc("other\n", "theirs.md", "moth")
+        self.doc("two\n")                                          # left alone for a while
+        before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in core.INSTANCES.rglob("*.md")}
+        archive.tick({}, mock.Mock())
+        self.assertEqual((set(self.of("wisp")), set(self.of("moth"))), ({"plan.md", "a/b/c.md"}, {"theirs.md"}))
+        self.assertEqual(self.texts(self.of("wisp")["plan.md"]["id"]), ["one\n", "two\n"])
+        self.assertEqual({p: (p.read_bytes(), p.stat().st_mtime_ns) for p in core.INSTANCES.rglob("*.md")}, before)
+        self.assertEqual({k: self.state()[k] for k in ("documents", "archived", "waiting", "out")},
+                         {"documents": 2, "archived": 2, "waiting": 0, "out": []})
+
+    def test_nothing_begins_without_a_document(self):
+        archive.tick({}, mock.Mock())
+        self.assertFalse(archive._root().exists())
+
+    def test_a_document_still_being_written_waits(self):
+        self.doc("a\n", age=0)
+        self.fill()
+        self.assertFalse(archive._root().exists())
+        self.assertEqual(self.state()["waiting"], 1)
+
+    def test_a_few_at_a_time_the_last_changed_first_each_instance_in_turn_and_a_stop_costs_nothing(self):
+        self.instance("moth")
+        for i in range(3):
+            self.doc(f"{i}\n", f"{i}.md", age=1000 + i)
+            self.doc(f"m{i}\n", f"{i}.md", "moth", age=1000 + i)
+        seen = []
+        for _ in range(6):
+            archive._taken.clear()                                 # another process
+            intake.fill(0)
+            seen.append((len(self.of("moth")), len(self.of("wisp"))))
+        self.assertEqual(seen, [(1, 0), (1, 1), (2, 1), (2, 2), (3, 2), (3, 3)])
+        self.assertEqual(archive.verify(archive._path())["documents"], 6)
+
+    def test_an_instance_with_nothing_new_is_not_looked_at_every_time(self):
+        self.doc("a\n")
+        self.fill()
+        with mock.patch.object(intake, "_fill") as fill:
+            intake.fill()
+            fill.assert_not_called()
+
+    def test_what_cannot_enter_is_told_with_why_and_enters_once_it_can(self):
+        self.doc("x" * 300_000, "big.md")
+        self.doc(b"\xff\xfe", "bytes.md")
+        self.doc("fine\n")
+        self.fill()
+        self.assertEqual(set(self.of("wisp")), {"plan.md"})
+        self.assertEqual(self.why(), {"big.md": "big", "bytes.md": "failed"})
+        self.assertIn("UTF-8", next(d["text"] for d in self.state()["out"] if d["path"] == "bytes.md"))
+        self.doc("small\n", "big.md")
+        self.doc("text\n", "bytes.md")
+        self.fill()
+        self.assertEqual((set(self.of("wisp")), self.why()), ({"plan.md", "big.md", "bytes.md"}, {}))
+
+    def test_what_was_deleted_for_good_or_put_in_the_trash_does_not_come_back(self):
+        self.doc("a\n", "a.md")
+        self.doc("b\n", "b.md")
+        self.fill()
+        a, b = (self.of("wisp")[p]["id"] for p in ("a.md", "b.md"))
+        archive.trash(a)
+        archive.purge(a)
+        archive.trash(b)
+        self.file("b.md").rename(self.file("moved.md"))
+        self.fill()
+        self.assertEqual(self.of("wisp"), {})
+        self.assertEqual(self.why(), {"a.md": "deleted", "moved.md": "trash"})
+
+    def test_a_document_whose_file_moved_goes_on_with_it(self):
+        self.doc("a\n", "a.md")
+        self.fill()
+        doc = self.of("wisp")["a.md"]["id"]
+        self.file("new").mkdir()
+        self.file("a.md").rename(self.file("new/b.md"))
+        self.fill()
+        self.assertEqual({p: d["id"] for p, d in self.of("wisp").items()}, {"new/b.md": doc})
+
+    def test_an_instance_being_deleted_is_left_alone(self):
+        self.doc("a\n")
+        self.fill()
+        gen = archive.generation("wisp")
+        archive._write_generation("wisp", archive.DETACHED + gen)
+        self.doc("b\n", "b.md")
+        self.fill()
+        self.assertTrue(archive._generation_file("wisp").startswith(archive.DETACHED))
+        self.assertEqual(len(self.of("wisp")), 1)
+
+    def test_a_deleted_instance_leaves_all_its_documents_also_those_still_to_enter(self):
+        self.instance("moth")
+        self.doc("m\n", "m.md", "moth")
+        self.fill()
+        self.doc("a\n")
+        self.doc("x" * 300_000, "big.md")
+        left = archive.unsaved("wisp")
+        self.assertEqual([d["path"] for d in left], ["big.md"])
+        with self.assertRaises(archive.Unsaved):
+            archive.retire("wisp")
+        archive.retire("wisp", archive.token(archive.unsaved("wisp")))
+        self.assertEqual(set(self.of("wisp")), {"plan.md"})
+        self.assertEqual(self.of("wisp")["plan.md"]["file"], "deleted")
+
+
+class LeaveOutTest(Base):
+    def test_an_instance_a_folder_or_a_document_stays_out_and_enters_again_when_let_in(self):
+        for rel in ("plan.md", "drafts/a.md", "drafts/good/b.md", "one.md"):
+            self.doc(rel, rel)
+        intake.leave_out("wisp", "folder", "drafts", True)
+        intake.leave_out("wisp", "document", "one.md", True)
+        self.fill()
+        self.assertEqual(set(self.of("wisp")), {"plan.md"})
+        self.assertEqual(set(self.why().values()), {"left_out"})
+        intake.leave_out("wisp", "folder", "drafts/good", False)   # the nearest rule holds
+        self.fill()
+        self.assertEqual(set(self.of("wisp")), {"plan.md", "drafts/good/b.md"})
+        intake.leave_out("wisp", "folder", "drafts", False)
+        intake.leave_out("wisp", "document", "one.md", False)
+        self.fill()
+        self.assertEqual(len(self.of("wisp")), 4)
+        self.assertEqual(self.state()["left_out"], [])
+
+    def test_what_is_in_stays_or_goes_to_the_trash_as_asked(self):
+        self.doc("a\n", "x/a.md")
+        self.doc("b\n", "b.md")
+        self.fill()
+        self.assertEqual(intake.leave_out("wisp", "folder", "x", True), 0)
+        self.assertEqual(len(self.of("wisp")), 2)
+        self.assertEqual(intake.leave_out("wisp", "folder", "", True, trash=True), 2)
+        self.assertEqual(self.of("wisp"), {})
+        self.doc("c\n", "c.md")
+        self.fill()
+        self.assertEqual((self.of("wisp"), self.state()["enters"]), ({}, False))
+
+    def test_adding_one_by_hand_ends_its_own_exclusion(self):
+        self.doc("a\n")
+        intake.leave_out("wisp", "document", "plan.md", True)
+        archive.add("wisp", "plan.md")
+        self.assertEqual((set(self.of("wisp")), self.state()["left_out"]), ({"plan.md"}, []))
+
+    def test_the_earlier_switch_of_a_folder_leaves_it_out_and_lets_it_in(self):
+        self.doc("a\n", "x/a.md")
+        self.doc("b\n")
+        self.fill()
+        self.assertEqual(archive.folders("wisp"), [""])
+        archive.keep_folder("wisp", "", False)
+        self.doc("c\n", "c.md")
+        self.fill()
+        self.assertEqual((len(self.of("wisp")), archive.folders("wisp")), (2, []))
+        archive.keep_folder("wisp", "", True)
+        self.fill()
+        self.assertEqual(len(self.of("wisp")), 3)
+
+
+class WhoSeesTest(Base):
+    def sees(self, name):
+        with mock.patch.object(core, "log"):
+            try:
+                return aa.find(name)
+            except aa.NotVisible:
+                return None
+
+    def setUp(self):
+        super().setUp()
+        self.instance("moth")
+        self.doc("before\n", "before.md")
+        self.before = archive.add("wisp", "before.md")
+        [self.section] = [s["id"] for s in aa.sections()]
+
+    def old_grant(self):
+        """As an earlier SHAFT stored the whole archive."""
+        aa.change_access("moth", aa.BEFORE, "read")
+        rows = [{**g, "section": "*"} for g in core.archive_grants("moth")]
+        core.set_archive_grants("moth", rows)
+
+    def test_entering_by_itself_shows_a_document_to_nobody_not_even_who_had_its_section_or_the_whole_archive(self):
+        self.old_grant()
+        aa.change_access("moth", self.section, "write")
+        self.doc("secret\n", "new.md")
+        self.fill()
+        self.assertEqual(set(self.of("wisp")), {"before.md", "new.md"})
+        new = self.of("wisp")["new.md"]
+        self.assertTrue(new["private"])
+        self.assertNotEqual(new["section"], self.section)
+        found = self.sees("moth")
+        self.assertIn(self.before, found)
+        self.assertNotIn(new["id"], found)
+        with self.assertRaises(aa.NotVisible):
+            aa.read("moth", new["id"])
+        self.assertEqual(aa.readers(aa.everyone(), new["section"], True), [])
+        self.assertEqual(aa.sees_new("wisp"), [])
+        now = aa.access("moth")
+        self.assertEqual((now["all"], now["everything"]), ("read", False))
+        later = aa.create_section("Later")                         # of what the operator makes, it still has all
+        self.assertEqual([r["instance"] for r in aa.readers(aa.everyone(), later, False)], ["moth"])
+
+    def test_an_earlier_shaft_takes_the_unconfirmed_grant_for_none(self):
+        self.old_grant()
+        self.doc("secret\n", "new.md")
+        self.fill()
+        self.assertEqual([g["section"] for g in core.archive_grants("moth")], [aa.BEFORE])
+        self.assertNotIn("*", {g["section"] for g in core.archive_grants("moth")})
+
+    def test_once_confirmed_it_has_everything_of_instances_made_later_too(self):
+        self.old_grant()
+        aa.change_access("moth", aa.ALL, "read")
+        self.doc("secret\n", "new.md")
+        self.instance("newt")
+        self.doc("newt's\n", "n.md", "newt")
+        self.fill()
+        found = self.sees("moth")
+        for name, rel in (("wisp", "new.md"), ("newt", "n.md"), ("wisp", "before.md")):
+            self.assertIn(self.of(name)[rel]["id"], found)
+        now = aa.access("moth")
+        self.assertEqual((now["everything"], now["covers"]), (True, [{"instance": "moth", "documents": 0}, {"instance": "newt", "documents": 1},
+                                                                     {"instance": "wisp", "documents": 2}]))
+        aa.change_access("moth", aa.BEFORE, None)                  # off takes either away
+        self.assertEqual(core.archive_grants("moth"), [])
+
+    def test_confirming_before_anything_entered_is_kept(self):
+        aa.change_access("moth", aa.ALL, "read")
+        self.doc("x\n", "new.md")
+        self.fill()
+        self.assertTrue(aa.access("moth")["everything"])
+
+    def test_moving_one_out_says_who_gains_it(self):
+        aa.change_access("moth", aa.BEFORE, "read")
+        self.doc("x\n", "new.md")
+        self.fill()
+        doc = self.of("wisp")["new.md"]["id"]
+        there = aa.create_section("House")
+        self.assertEqual(aa.move_preview(doc, there)["gains"], [{"instance": "moth", "level": "read"}])
+
+    def test_one_section_given_by_name_says_that_new_ones_enter_it(self):
+        self.doc("x\n", "new.md")
+        self.fill()
+        private = self.of("wisp")["new.md"]["section"]
+        aa.change_access("moth", private, "read")
+        self.assertEqual(aa.sees_new("wisp"), [{"instance": "moth", "level": "read", "via": "section"}])
+        self.assertEqual({s["id"]: s["keeps"] for s in aa.access("moth")["sections"]}[private], [""])
+
+
+class KeptTest(Base):
+    def test_an_archive_of_an_earlier_version_goes_on(self):
+        self.doc("a\n")
+        doc = archive.add("wisp", "plan.md")
+        with closing(sqlite3.connect(archive._path())) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+        self.doc("b\n", "b.md")
+        self.fill()
+        self.assertEqual(self.of("wisp")["plan.md"]["id"], doc)
+        self.assertEqual(archive.verify(archive._path())["documents"], 2)
+
+    def test_the_exported_folder_brings_back_what_is_private_and_what_is_left_out(self):
+        self.doc("a\n")
+        self.doc("b\n", "x/b.md")
+        intake.leave_out("wisp", "folder", "x", True)
+        self.fill()
+        doc = self.of("wisp")["plan.md"]
+        out = Path(self.base) / "out"
+        archive.export(out)
+        # A new Mac has begun to fill its own archive: that alone never stands in the way
+        archive.restore(out)
+        again = self.of("wisp")["plan.md"]
+        self.assertEqual((again["id"], again["private"]), (doc["id"], True))
+        self.assertEqual(self.state()["left_out"], [{"kind": "folder", "path": "x"}])
+        archive.trash(doc["id"])
+        with self.assertRaisesRegex(archive.Refused, "already has 1"):
+            archive.restore(out)
+
+    def test_an_emptied_section_stays_the_same_one(self):
+        self.doc("a\n")
+        self.fill()
+        doc = self.of("wisp")["plan.md"]
+        archive.trash(doc["id"])
+        archive.purge(doc["id"])
+        self.doc("b\n", "b.md")
+        self.fill()
+        self.assertEqual(self.of("wisp")["b.md"]["section"], doc["section"])
+
+    def test_history_keeps_what_the_archive_has_not_got_yet_only_as_before(self):
+        self.doc("a\n")
+        self.assertTrue(archive.may_drop("wisp", "plan.md"))
+        self.assertEqual(history.rows("wisp", "plan.md"), [])
+
+
+class CostTest(Base):
+    def test_a_turn_with_everything_in_is_short(self):
+        """It runs in the scheduler's own loop, every 30 s."""
+        for i in range(300):
+            self.doc(f"{i}\n", f"{i % 20}/{i}.md")
+        with mock.patch.object(archive.os, "fsync"):
+            self.fill(600)
+        self.assertEqual(self.state()["archived"], 300)
+        archive.tick({}, mock.Mock())
+        began = time.process_time()
+        intake._next.clear()
+        archive.tick({}, mock.Mock())
+        self.assertLess(time.process_time() - began, 1.0)
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

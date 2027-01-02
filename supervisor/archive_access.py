@@ -15,10 +15,12 @@ import secrets
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import date, datetime, timezone
 
-from . import archive, archive_about, core, doc_search, docs, web_md
+from . import archive, archive_about, archive_intake, core, doc_search, docs, web_md
 
 LEVELS = ("read", "propose", "write")
-ALL = "*"
+ALL = "*"                          # all of it, with what enters by itself, of every instance there is or will be
+BEFORE = "+"                       # all of it but what enters by itself: a grant of the whole archive the operator has not confirmed since.
+                                   # Not "*": an earlier SHAFT takes that for everything, and this for nothing
 PAGE_CHARS = 6_000                 # of a whole answer: past it the template saves it and reads it back without its marking
 BODY_CHARS = 4_800
 NOT_VISIBLE = "No such document among those you may read."
@@ -69,34 +71,54 @@ def rights(name: str) -> dict[str, str]:
     return {g["section"]: g["level"] for g in core.archive_grants(name) if (g["store"], g["generation"]) == (store, gen)}
 
 
-def _level(held: dict[str, str], section: str) -> str | None:
-    return max((held[s] for s in (ALL, section) if s in held), key=LEVELS.index, default=None)
+def _level(held: dict[str, str], section: str, private: bool) -> str | None:
+    """`private`: the section is one that documents enter by themselves."""
+    return max((held[s] for s in (ALL, section, *(() if private else (BEFORE,))) if s in held), key=LEVELS.index, default=None)
+
+
+def _private(db, section: str) -> bool:
+    return db.execute("SELECT 1 FROM intake WHERE section=?", (section,)).fetchone() is not None
+
+
+def keep_to_before() -> None:
+    """Documents are about to enter by themselves (archive_intake.start): who was given the whole archive was given it
+    without them."""
+    for name in core.instance_names():
+        with core._grant_lock(name, "archive"):
+            was = core.archive_grants(name)
+            if any(g["section"] == ALL for g in was):
+                rows = [{**g, "section": BEFORE} if g["section"] == ALL else g for g in was]
+                core.set_archive_grants(name, rows, was=was, named=next(g for g in rows if g["section"] == BEFORE))
 
 
 def change_access(name: str, section: str, level: str | None) -> None:
-    """The operator gives an instance a section, or the whole archive ("*"), at this level; None takes it back. It waits for a
-    call that is running, and holds from the next one."""
+    """The operator gives an instance a section, or the whole archive, at this level; None takes it back. ALL only once they
+    were shown that it has every instance's documents, later ones too; else BEFORE. It waits for a call that is running, and
+    holds from the next one."""
     core.instance_root(name)
+    if section == ALL and level:
+        archive_intake.start()                                   # or its beginning would take this for an earlier one
     if level is not None and level not in LEVELS:
         raise archive.Refused(f"access is one of: {', '.join(LEVELS)}")
     gen = archive._need_generation(name) if level else archive.generation(name)
     with core._grant_lock(name, "archive"), archive._held(fcntl.LOCK_SH) if level else nullcontext():
         # Held: never given for one archive while a backup takes its place
-        if level and section != ALL:
+        whole = section in (ALL, BEFORE)
+        if level and not whole:
             _section(section)
         held = rights(name)
         was = core.archive_grants(name)
         # Those of another archive or an earlier instance of this name go with the first change
-        rows = [g for g in was if g["section"] in held and g["section"] != section]
+        rows = [g for g in was if g["section"] in held and g["section"] not in ((ALL, BEFORE) if whole else (section,))]
         new = {"section": section, "level": level, "generation": gen, "store": _store(make=True)} if level else None
         core.set_archive_grants(name, [*rows, *([new] if new else [])], was=was, named=new)
 
 
-def readers(held: dict[str, dict[str, str]], section: str) -> list[dict]:
+def readers(held: dict[str, dict[str, str]], section: str, private: bool) -> list[dict]:
     """[{instance, level, via: "section" | "all"}] of a section, `held` being everyone's rights."""
     found = []
     for name, mine in held.items():
-        if level := _level(mine, section):
+        if level := _level(mine, section, private):
             found.append({"instance": name, "level": level, "via": "section" if mine.get(section) == level else "all"})
     return found
 
@@ -105,36 +127,55 @@ def everyone() -> dict[str, dict[str, str]]:
     return {name: mine for name in core.instance_names() if (mine := rights(name))}
 
 
-def may_read(held: dict[str, dict[str, str]], name: str, owner: str, section: str) -> bool:
+def may_read(held: dict[str, dict[str, str]], name: str, owner: str, section: str, private: bool) -> bool:
     """Whether the writer of a text still sees its document: its own it always does. `held`: everyone()."""
-    return name in ("", owner) or _level(held.get(name, {}), section) is not None
+    return name in ("", owner) or _level(held.get(name, {}), section, private) is not None
 
 
 def access(name: str) -> dict:
-    """For the operator: {"all": level or None, "sections": [{id, title, level or None, keeps}]}. `keeps`: the folders whose
-    new documents enter it by themselves, and are seen at once by whoever sees it."""
+    """For the operator: {"all": level or None, "everything": whether that has what enters by itself, "covers": what it
+    does or would have by now, [{instance, documents}], "sections": [{id, title, level or None, keeps, private}]}. `keeps`:
+    the folders whose new documents enter it by themselves, and are seen at once by whoever sees it."""
     held, keeps = rights(name), {}
     with archive._db() as db:
         for ident, path in db.execute("SELECT s.id, f.path FROM section s JOIN folder f ON f.generation=s.generation ORDER BY f.path"):
             keeps.setdefault(ident, []).append(path)
-    return {"all": held.get(ALL), "sections": [
-        {"id": s["id"], "title": s["title"], "level": held.get(s["id"]), "keeps": keeps.get(s["id"], [])} for s in sections()]}
+        private = dict(db.execute("SELECT section, generation FROM intake"))
+        for ident, gen in private.items():
+            keeps[ident] = archive._kept_folders(db, gen)
+        covers = dict(db.execute("SELECT b.instance, COUNT(*) FROM document d JOIN binding b ON b.doc=d.id WHERE d.trashed IS NULL GROUP BY 1"))
+    for one in core.instance_names():
+        covers.setdefault(one, 0)
+    return {"all": _level(held, "", False), "everything": ALL in held,
+            "covers": [{"instance": n, "documents": k} for n, k in sorted(covers.items())], "sections": [
+                {"id": s["id"], "title": s["title"], "level": held.get(s["id"]), "keeps": keeps.get(s["id"], []),
+                 "private": s["id"] in private} for s in sections()]}
 
 
 def sees_new(name: str) -> list[dict]:
     """Which other instances see what enters by itself from this one's folders, as readers()."""
     gen = archive.generation(name)
+    held, seen = everyone(), {}
     with archive._db() as db:
-        own = db.execute("SELECT id FROM section WHERE generation=?", (gen,)).fetchone() if gen else None
-    return [r for r in readers(everyone(), own[0] if own else "") if r["instance"] != name]
+        rules = archive.Rules(db, gen)
+        ways = {rules.of(f) for f in ("", *rules.folders)} - {""} or {"auto" if rules.auto else "kept"}
+        for private in {way == "auto" for way in ways}:
+            own = db.execute("SELECT section FROM intake WHERE generation=?" if private else
+                             "SELECT id FROM section WHERE generation=?", (gen,)).fetchone()
+            for r in readers(held, own[0] if own else "", private or own is None and rules.auto):
+                if r["instance"] not in seen or LEVELS.index(r["level"]) > LEVELS.index(seen[r["instance"]]["level"]):
+                    seen[r["instance"]] = r
+    return [r for r in seen.values() if r["instance"] != name]
 
 
 # -- sections ---------------------------------------------------------------------------------------------------------
 def sections() -> list[dict]:
-    """[{id, title, own: whether the operator made it, documents}], with the trash counted."""
+    """[{id, title, own: whether the operator made it, private: documents enter it by themselves, documents}], with the trash
+    counted."""
     with archive._db() as db:
-        return [{"id": i, "title": t, "own": not n, "documents": k} for i, t, n, k in db.execute(
-            "SELECT s.id, s.title, s.instance, (SELECT COUNT(*) FROM document WHERE section=s.id) FROM section s ORDER BY s.title, s.id")]
+        return [{"id": i, "title": t, "own": not n, "private": bool(p), "documents": k} for i, t, n, p, k in db.execute(
+            "SELECT s.id, s.title, s.instance, s.id IN (SELECT section FROM intake), "
+            "(SELECT COUNT(*) FROM document WHERE section=s.id) FROM section s ORDER BY s.title, s.id")]
 
 
 def _section(ident: str) -> dict:
@@ -175,6 +216,7 @@ def delete_section(ident: str) -> None:
     with archive._db(write=True) as db:
         if n := db.execute("SELECT COUNT(*) FROM document WHERE section=?", (ident,)).fetchone()[0]:
             raise archive.Refused(f"it still has {n} document{'s' if n > 1 else ''}, the trash included: move them first")
+        db.execute("DELETE FROM intake WHERE section=?", (ident,))
         if not db.execute("DELETE FROM section WHERE id=?", (ident,)).rowcount:
             raise archive.Missing("there is no such section")
 
@@ -192,7 +234,7 @@ def _preview(db, doc: str, section: str) -> dict:
     if there is None:
         raise archive.Missing("there is no such section")
     held, head = everyone(), archive._head(db, doc)
-    before, after = ({r["instance"]: r["level"] for r in readers(held, s)} for s in (here, section))
+    before, after = ({r["instance"]: r["level"] for r in readers(held, s, _private(db, s))} for s in (here, section))
     shown = {"title": title, "section": section, "to": there[0],
              "gains": [{"instance": n, "level": v} for n, v in after.items() if n not in before],
              "loses": [{"instance": n, "level": v} for n, v in before.items() if n not in after],
@@ -243,7 +285,8 @@ def _seen(db, name: str, held: dict[str, str]) -> list[tuple]:
         raise NotVisible(NOT_VISIBLE)
     if ALL in held:
         return db.execute(_SEEN).fetchall()
-    return db.execute(f"{_SEEN} AND d.section IN (SELECT value FROM json_each(?))", (json.dumps(list(held)),)).fetchall()
+    return db.execute(f"{_SEEN} AND (d.section IN (SELECT value FROM json_each(?)) OR ? AND d.section NOT IN "
+                      "(SELECT section FROM intake))", (json.dumps(list(held)), BEFORE in held)).fetchall()
 
 
 def _one(db, name: str, held: dict[str, str], doc) -> tuple:
@@ -396,7 +439,7 @@ def read(name: str, doc, page=1, version="", about=False, link="") -> str:
             if version and version != mark:
                 return "[The document changed since that version: read it again from page 1, without version]"
             pages = _pages(archive._blob(db, sha).decode(errors="replace"))
-            level = _level(held, section)
+            level = _level(held, section, _private(db, section))
             mine = _labelled(archive_about.of(db, doc), 200)
             joined = len(archive_about.links(db, doc, {row[0] for row in _seen(db, name, held)}))
     if not 1 <= page <= len(pages):
@@ -424,8 +467,8 @@ def _edited(text: str, edits) -> str:
     return text
 
 
-def _may_change(held: dict[str, str], section: str) -> str:
-    if (level := _level(held, section)) not in ("propose", "write"):
+def _may_change(db, held: dict[str, str], section: str) -> str:
+    if (level := _level(held, section, _private(db, section))) not in ("propose", "write"):
         raise NotVisible("You may read this document, not change it.")
     return level
 
@@ -437,7 +480,7 @@ def save(name: str, doc, version, edits) -> str:
     with _reading(name) as held:
         with archive._db() as db:
             _, title, section, _, owner, gen, rel = _one(db, name, held, doc)
-            _may_change(held, section)
+            _may_change(db, held, section)
             epoch, = db.execute("SELECT epoch FROM binding WHERE doc=?", (doc,)).fetchone()
             mine = archive.generation(name)
             base = next(((n, sha, legacy if e == epoch else None) for n, sha, legacy, e in db.execute(
@@ -451,7 +494,7 @@ def save(name: str, doc, version, edits) -> str:
         def level() -> str:
             """Again, where nothing can move the document any more."""
             with archive._db() as db:
-                return _may_change(held, _one(db, name, held, doc)[2])
+                return _may_change(db, held, _one(db, name, held, doc)[2])
         try:
             done = doc_lead.contribute(owner, gen, rel, doc, data, base[1], base[2], name, level)
         except doc_lead.NotTaken:
@@ -473,7 +516,7 @@ def _describing(name: str, doc):
         try:
             with archive._db(write=True) as db:
                 section = _one(db, name, held, doc)[2]
-                if _level(held, section) != "write":
+                if _level(held, section, _private(db, section)) != "write":
                     raise NotVisible("You may read this document, not change its labels and links.")
                 yield db, {row[0]: row for row in _seen(db, name, held)}
         except (archive.Unavailable, NotVisible):

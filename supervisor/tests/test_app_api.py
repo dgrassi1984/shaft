@@ -2757,14 +2757,14 @@ class DocsTest(AppTest):
         self.error(self.api("/app/v1/archive/section", "POST", {"title": "house"}), 409, "refused")
         self.assertEqual(post("archive/section", {"id": there, "title": "Home"}), {"id": there})
         for bad in ({}, {"what": there}, {"what": there, "level": "own"}, {"what": there, "all": True, "level": "read"},
-                    {"what": "--off", "level": "read"}, {"what": there, "level": "read", "action": "revoke"}):
+                    {"what": "--off", "level": "read"}, {"what": there, "level": "read", "action": "revoke"}, {"what": there, "level": "read", "everything": True}):
             self.error(give(**bad), 400, "bad_request")
         for args in self.ran_archive(give, there):
             self.assertEqual(args, ["archive", "access", "wisp", there, "read"])
         archive_access.change_access("wisp", there, "read")
         archive_access.change_access("wisp", "*", "propose")
         seen = self.get("/app/v1/archive")
-        self.assertEqual(seen["readers"], [{"instance": "wisp", "level": "propose"}])
+        self.assertEqual(seen["readers"], [{"instance": "wisp", "level": "propose", "everything": True}])
         self.assertEqual({s["title"]: s["readers"] for s in seen["sections"]},
                          {t: [{"instance": "wisp", "level": "propose", "via": "all"}] for t in ("Home", "wisp")})
         access = self.get("/app/v1/access/wisp")["archive"]
@@ -2786,7 +2786,7 @@ class DocsTest(AppTest):
         [waits] = self.get("/app/v1/archive")["documents"][0]["waiting"]
         self.assertEqual((waits["by"], self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")["by"]), ("wisp", "wisp"))
         # A writer that lost the right is said on the card; of its own document it never does
-        sees = lambda owner: archive_access.may_read(archive_access.everyone(), "wisp", owner, there)
+        sees = lambda owner: archive_access.may_read(archive_access.everyone(), "wisp", owner, there, False)
         self.assertEqual((waits["by_can_read"], sees("moth")), (True, True))
         archive_access.change_access("wisp", there, None)
         self.assertEqual((sees("moth"), sees("wisp")), (False, True))

@@ -1,6 +1,8 @@
 """The document archive: documents the operator keeps, with every version and comment, whatever happens to the instance
 that wrote them. For the operator alone: no instance can read, list or count anything here.
 
+Every document of every instance enters by itself (archive_intake.py), but for what the operator leaves out.
+
 For now the instance's file decides and the archive follows it. doc_history already records every version of a document;
 the archive takes each one from there before history drops it. A document therefore outlives its file, its instance and
 the 100 versions history keeps.
@@ -18,6 +20,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -33,7 +36,7 @@ from pathlib import Path
 
 from . import archive_folder, core, docs
 
-SCHEMA = 2                         # 1 until the first label or link, so that an older SHAFT can write it until then
+SCHEMA = 3                         # 1 until the first label or link, 2 until documents enter by themselves
 KEEP_FREE = 10 * 10 ** 9            # what an export leaves on SHAFT's own disk
 DAILY, WEEKLY = 7, 4               # backups kept: the last of each of 7 days, and of each of 4 weeks
 BACKUP_HOUR = 3
@@ -74,6 +77,15 @@ _ABOUT = (
     "CREATE INDEX link_doc ON link(doc)",
     "CREATE INDEX link_target ON link(target)",
 )
+# What enters by itself (archive_intake.py). Since 3: with these tables there, every instance's documents do
+_INTAKE = (
+    # the section an instance's documents enter by themselves, and whose: no grant given before covers it
+    "CREATE TABLE intake (section TEXT PRIMARY KEY REFERENCES section(id), generation TEXT NOT NULL UNIQUE)",
+    # kind: folder ("" is all of them) or document
+    """CREATE TABLE left_out (generation TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, at TEXT NOT NULL,
+       PRIMARY KEY (generation, kind, path))""",
+)
+_LATER = {2: _ABOUT, 3: _INTAKE}
 
 
 class Refused(Exception):
@@ -201,33 +213,39 @@ def _open(path: Path) -> sqlite3.Connection:
 
 
 def _make(db, version: int) -> None:
-    for table in _TABLES + (_ABOUT if version > 1 else ()):
+    for table in (*_TABLES, *(t for v, tables in _LATER.items() if v <= version for t in tables)):
         db.execute(table)
     db.execute(f"PRAGMA user_version={version}")
 
 
 def _fit(db) -> None:
-    """One of version 1 reads as one without labels and links. Inside the transaction: until then another process may
-    still bring it to version 2."""
-    if db.execute("SELECT 1 FROM main.sqlite_master WHERE name='label'").fetchone() is None:
-        for table in _ABOUT[:2]:
-            db.execute(table.replace("CREATE TABLE", "CREATE TEMP TABLE", 1).replace(" REFERENCES document(id)", ""))
+    """One of an earlier version reads as one with nothing in the later tables. Inside the transaction: until then another
+    process may still bring it to a later one."""
+    there = {n for n, in db.execute("SELECT name FROM main.sqlite_master UNION SELECT name FROM temp.sqlite_master")}
+    for tables in _LATER.values():
+        if tables[0].split()[2] not in there:
+            for table in tables:
+                if table.startswith("CREATE TABLE"):
+                    db.execute(re.sub(r" REFERENCES \w+\(id\)", "", table.replace("CREATE TABLE", "CREATE TEMP TABLE", 1)))
 
 
-def _widen(db) -> None:
-    """Before the first label or link."""
-    if db.execute("PRAGMA user_version").fetchone()[0] == 1:
-        for table in ("label", "link"):
-            db.execute(f"DROP TABLE temp.{table}")
-        for table in _ABOUT:
-            db.execute(table)
-        db.execute("PRAGMA user_version=2")
+def _widen(db, to: int) -> None:
+    """Before the first row of a later version's tables."""
+    version, = db.execute("PRAGMA user_version").fetchone()
+    for v, tables in _LATER.items():
+        if version < v <= to:
+            for table in tables:
+                if table.startswith("CREATE TABLE"):
+                    db.execute(f"DROP TABLE temp.{table.split()[2]}")
+                db.execute(table)
+            db.execute(f"PRAGMA user_version={v}")
 
 
 @contextmanager
 def _nothing(version: int = SCHEMA):
     with closing(sqlite3.connect(":memory:")) as db:
         _make(db, version)
+        _fit(db)
         yield db
 
 
@@ -236,7 +254,7 @@ def _db(write: bool = False):
     """One transaction on the archive. Reading one that was never started finds it empty and makes nothing."""
     path = _path()
     if not write and not _started():
-        with _nothing() as db:
+        with _nothing(1) as db:
             yield db
         return
     try:
@@ -254,7 +272,7 @@ def _db(write: bool = False):
                     version, = db.execute("PRAGMA user_version").fetchone()
                     fresh = version == 0 and not _mark().exists() and not db.execute("SELECT 1 FROM sqlite_master").fetchone()
                     if fresh and not write:                      # its first write was stopped: it is still to begin
-                        with _nothing() as none:
+                        with _nothing(1) as none:
                             yield none
                         db.execute("ROLLBACK")
                         return
@@ -565,23 +583,63 @@ def _moves(db, name: str, gen: str, listing: list[dict]) -> dict[str, str]:
     return out
 
 
-def _enrol(name: str, gen: str, calm: float = CALM_S, failed: dict[str, str] | None = None) -> int:
-    """Take in the new files of the folders the operator keeps. `failed`: the instance is about to go, so nothing waits
-    for the operator to say where it came from, and it tells why a file could not enter."""
+class Rules:
+    """What of an instance enters by itself. The rule of the nearest folder holds; without one, everything does once
+    documents enter by themselves at all (`auto`)."""
+
+    def __init__(self, db, gen: str, auto: bool | None = None):
+        self.auto = db.execute("PRAGMA user_version").fetchone()[0] >= 3 if auto is None else auto
+        self.folders = {p: True for p, in db.execute("SELECT path FROM folder WHERE generation=?", (gen,))}
+        out = db.execute("SELECT kind, path FROM left_out WHERE generation=?", (gen,)).fetchall()
+        self.folders |= {p: False for kind, p in out if kind == "folder"}
+        self.out = {p for kind, p in out if kind == "document"}
+        self.gone = {p for p, in db.execute("SELECT path_sha FROM excluded WHERE generation=?", (gen,))}
+
+    def of(self, folder: str) -> str:
+        """"kept": a folder the operator keeps; "auto": by itself; "" when its new documents do not enter."""
+        while folder not in self.folders and folder:
+            folder = folder.rpartition("/")[0]
+        return {True: "kept", False: "", None: "auto" if self.auto else ""}[self.folders.get(folder)]
+
+    def why(self, rel: str) -> str:
+        """As of(), for a document: also "" when it was left out or deleted for good."""
+        return "" if rel in self.out or _path_sha(rel) in self.gone else self.of(rel.rpartition("/")[0])
+
+    @property
+    def any(self) -> bool:
+        return bool(self.of("")) or any(self.folders.values())
+
+
+def _new(name: str, gen: str, calm: float, leaving: bool, auto: bool | None = False) -> list[dict]:
+    """The files that are to enter now, the last changed first. `auto`: also those no kept folder brings (None: once any do).
+    `leaving`: the instance is about to go, so nothing waits for where it came from to be settled."""
     with _db() as db:
-        folders = [f for f, in db.execute("SELECT path FROM folder WHERE generation=?", (gen,))]
-        if not folders:
-            return 0
+        rules = Rules(db, gen, auto)
+        if not rules.any:
+            return []
         listing = docs.listing(name)
         bound = {p for p, in db.execute("SELECT path FROM binding WHERE generation=?", (gen,))}
-        out = {p for p, in db.execute("SELECT path_sha FROM excluded WHERE generation=?", (gen,))}
-        moved = set(_moves(db, name, gen, listing).values()) if failed is None else set()
+        held = set() if leaving else {*_moves(db, name, gen, listing).values(), *_from_trash(db, gen, listing)}
+    return [d for d in listing if d["path"] not in bound and d["path"] not in held and rules.why(d["path"])
+            and time.time() - d["mtime"] >= calm and (leaving or _refused.get((gen, d["path"])) != d["sha"])]
+
+
+def _from_trash(db, gen: str, listing: list[dict]) -> set[str]:
+    """New files with the last text of a document in the trash whose own file is gone: that one was moved, and what the
+    operator put in the trash does not come back by itself."""
+    there = {d["path"] for d in listing}
+    shas = {sha for path, sha in db.execute(
+        "SELECT b.path, (SELECT sha FROM revision WHERE doc=b.doc AND sha IS NOT NULL ORDER BY n DESC LIMIT 1) "
+        "FROM binding b JOIN document d ON d.id=b.doc WHERE b.generation=? AND d.trashed IS NOT NULL", (gen,)) if path not in there}
+    return {d["path"] for d in listing if d["sha"] in shas}
+
+
+def _enter(name: str, gen: str, new: list[dict], failed: dict[str, str] | None = None, until: float | None = None) -> int:
+    """Take these in. `failed`: of an instance about to go, it tells why a file could not enter. `until`: no further one is
+    begun after this moment."""
     count = 0
-    for d in listing:
+    for d in new:
         rel = d["path"]
-        if rel in bound or not any(_in(f, rel) for f in folders) or _path_sha(rel) in out or rel in moved \
-                or time.time() - d["mtime"] < calm or failed is None and _refused.get((gen, rel)) == d["sha"]:
-            continue
         try:
             count += bool(add(name, rel, _folder_of=gen))
         except Unavailable:
@@ -592,11 +650,18 @@ def _enrol(name: str, gen: str, calm: float = CALM_S, failed: dict[str, str] | N
                 continue
             if isinstance(e, Unfit):
                 _refused[gen, rel] = d["sha"]
-            elif _told.get((gen, rel)) == str(e):
+            if _told.get((gen, rel)) == str(e):
                 continue
             _told[gen, rel] = str(e)
             _log(f"archive: {name}/{docs.DIR}/{rel} did not enter the archive: {e}")
+        if until is not None and time.monotonic() >= until:
+            break
     return count
+
+
+def _enrol(name: str, gen: str, calm: float = CALM_S) -> int:
+    """Take in the new files of the folders the operator keeps, at once."""
+    return _enter(name, gen, _new(name, gen, calm, False))
 
 
 def sync(name: str) -> None:
@@ -641,7 +706,7 @@ def unsaved(name: str) -> list[dict]:
     that the delete could not put there or bring up to date. Nothing for an instance of which the archive keeps nothing.
     It only reads."""
     gen = _generation_file(name).removeprefix(DETACHED)
-    if not _started() or not gen or not (core.INSTANCES / name).is_dir():
+    if not _started() or not (core.INSTANCES / name).is_dir():
         return []
     why: dict[str, str] = {}
     listing = docs._listing(name, unreadable=lambda rel, e: why.setdefault(rel, f"could not be read: {e}"))
@@ -649,8 +714,8 @@ def unsaved(name: str) -> list[dict]:
         bound = {rel: (doc, trashed, epoch, legacy, _head(db, doc)[1]) for doc, rel, trashed, epoch, legacy in db.execute(
             "SELECT b.doc, b.path, d.trashed, b.epoch, b.legacy FROM binding b JOIN document d ON d.id=b.doc "
             "WHERE b.generation=?", (gen,)).fetchall()}
-        kept = [f for f, in db.execute("SELECT path FROM folder WHERE generation=?", (gen,))]
-        out = {p for p, in db.execute("SELECT path_sha FROM excluded WHERE generation=?", (gen,))}
+        rules = Rules(db, gen)
+        kept = rules.any
         was = {doc: rel for rel, (doc, *_) in bound.items()}
         origin = {place: was[doc] for doc, place in _moves(db, name, gen, listing).items()}
     waits = _waiting(gen, {doc: rel for rel, (doc, *_) in bound.items()})
@@ -664,7 +729,7 @@ def unsaved(name: str) -> list[dict]:
         if trashed:
             if shas.get(rel, sha) != sha:
                 why[rel] = "is in the archive's trash, without its latest changes"
-        elif doc is None and (_path_sha(rel) in out or not any(_in(f, rel) for f in kept)):
+        elif doc is None and not rules.why(rel):
             why[rel] = (f"is not in the archive: it was probably moved from {origin[rel]}, which is" if rel in origin
                         else "is not in the archive")
         else:
@@ -718,7 +783,10 @@ def retire(name: str, agreed: str = "") -> None:
     given_up = settle(name, agreed)
     _attach(name)
     if not generation(name):
-        return
+        with _db() as db:
+            if not _started() or not Rules(db, "").auto or not (core.INSTANCES / name).is_dir():
+                return
+        _need_generation(name)                                   # deleted before anything of it had entered
     with doc_lead._state(name) as (gen, _):                      # no text of another instance comes in until it is detached
         _retire(name, gen, given_up, waited)
 
@@ -728,7 +796,7 @@ def _retire(name: str, gen: str, given_up: set[str], waited: dict[str, list[str]
     if (core.INSTANCES / name).is_dir():
         doc_lead.end_all(name)
         failed: dict[str, str] = {}
-        _enrol(name, gen, 0, failed)
+        _enter(name, gen, _new(name, gen, 0, True, None), failed)
         with _db() as db:
             rows = db.execute("SELECT b.doc, b.path FROM binding b JOIN document d ON d.id=b.doc "
                               "WHERE b.generation=? AND d.trashed IS NULL", (gen,)).fetchall()
@@ -777,8 +845,8 @@ def _valid(rel: str, data: bytes) -> None:
 
 def add(name: str, path: str, _folder_of: str = "") -> str:
     """Put a document in the archive with all the versions and comments there are. Its id, also when it was in already.
-    `_folder_of`: by itself, from a kept folder of that generation; "" when that is no longer wanted."""
-    from . import doc_history
+    `_folder_of`: by itself, as of that generation; "" when that is no longer wanted."""
+    from . import archive_intake, doc_history
     rel = docs._rel(path)
     gen = _folder_of or _need_generation(name)
     if (data := _fitting(name, rel)) is None:
@@ -794,22 +862,24 @@ def add(name: str, path: str, _folder_of: str = "") -> str:
         with _db(write=True) as db:
             if generation(name) != gen:
                 raise Refused(f"{name} was deleted meanwhile")
-            if _folder_of and (
-                    db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone()
-                    or db.execute("SELECT 1 FROM excluded WHERE generation=? AND path_sha=?", (gen, _path_sha(rel))).fetchone()
-                    or not any(_in(f, rel) for f, in db.execute("SELECT path FROM folder WHERE generation=?", (gen,)))):
-                return ""                                            # taken in, deleted for good or let go meanwhile
+            rules = Rules(db, gen)
+            if _folder_of and (not rules.why(rel)
+                               or db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone()):
+                return ""                                            # taken in, deleted for good or left out meanwhile
             if row := db.execute("SELECT doc FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
                 db.execute("UPDATE document SET trashed=NULL WHERE id=?", row)
                 return row[0]
             section = db.execute("SELECT id FROM section WHERE generation=?", (gen,)).fetchone()
-            if section is None:
+            if rules.auto and (section is None or _folder_of and rules.why(rel) == "auto"):
+                section = (archive_intake.section(db, name, gen),)
+            elif section is None:
                 section = (_id("sec"),)
                 db.execute("INSERT INTO section VALUES (?, ?, ?, ?)", (*section, _own_title(db, name), name, gen))
             doc = _id("doc")
             db.execute("INSERT INTO document VALUES (?, ?, ?, ?, NULL)", (doc, *section, title, _now()))
             db.execute("INSERT INTO binding VALUES (?, ?, ?, ?, ?, ?, ?)", (doc, name, gen, rel, epoch, rows[-1][0]["id"], problem))
             db.execute("DELETE FROM excluded WHERE generation=? AND path_sha=?", (gen, _path_sha(rel)))
+            db.execute("DELETE FROM left_out WHERE generation=? AND kind='document' AND path=?", (gen, rel))
             _put(db, doc, epoch, rows)
             _put_comments(db, doc, rel, threads)
     from . import doc_lead
@@ -826,19 +896,36 @@ def _own_title(db, name: str) -> str:
 
 def keep_folder(name: str, path: str, on: bool) -> int:
     """Keep a folder ("" is all of notes/docs/): every document in it, and each new one by itself. How many entered now.
-    Turning it off leaves what is in."""
+    Turning it off leaves what is in. Once everything enters by itself, off is leaving the folder out, and on ends that."""
+    from . import archive_intake
     folder, gen = docs.folder(path), _need_generation(name)
     with _db(write=True) as db:
-        if on:
+        if auto := Rules(db, gen).auto:
+            pass
+        elif on:
             db.execute("INSERT OR IGNORE INTO folder VALUES (?, ?)", (gen, folder))
         else:
             db.execute("DELETE FROM folder WHERE generation=? AND path=?", (gen, folder))
-    return _enrol(name, gen, calm=0) if on else 0
+    if auto:
+        archive_intake.leave_out(name, "folder", folder, not on)
+    return _enrol(name, gen, 0) if on else 0
+
+
+def _kept_folders(db, gen: str) -> list[str]:
+    rules = Rules(db, gen)
+    return sorted(p for p in {"", *rules.folders} if rules.of(p) and (rules.auto or rules.folders.get(p)))
 
 
 def folders(name: str) -> list[str]:
+    """Those whose new documents enter by themselves, "" for all of them."""
     with _db() as db:
-        return [p for p, in db.execute("SELECT path FROM folder WHERE generation=? ORDER BY path", (generation(name),))]
+        return _kept_folders(db, generation(name))
+
+
+def enters(name: str, folder: str) -> bool:
+    """Whether new documents of this folder enter by themselves."""
+    with _db() as db:
+        return bool(Rules(db, generation(name)).of(docs.folder(folder)))
 
 
 def _there(db, doc: str) -> tuple:
@@ -941,7 +1028,8 @@ def _erase(db, doc: str, gen: str, rel: str) -> None:
     db.execute("DELETE FROM document WHERE id=?", (doc,))
     _unquote(db)
     db.execute("DELETE FROM blob WHERE sha NOT IN (SELECT sha FROM revision WHERE sha IS NOT NULL)")
-    db.execute("DELETE FROM section WHERE id=? AND instance<>'' AND NOT EXISTS (SELECT 1 FROM document WHERE section=?)", (section, section))
+    db.execute("DELETE FROM section WHERE id=? AND instance<>'' AND NOT EXISTS (SELECT 1 FROM document WHERE section=?) "
+               "AND id NOT IN (SELECT section FROM intake)", (section, section))
     db.execute("INSERT OR IGNORE INTO excluded VALUES (?, ?)", (gen, _path_sha(rel)))
 
 
@@ -1013,30 +1101,32 @@ def _blob(db, sha: str) -> bytes:
     return data
 
 
-def _document(row: tuple, head: tuple, listings: dict[str, list[dict] | None], moves: dict[str, str]) -> dict:
-    doc, section, title, added, trashed, name, gen, rel, problem, versions, comments = row
+def _document(row: tuple, head: tuple, listings: dict[str, set[str]], moves: dict[str, str]) -> dict:
+    doc, section, title, added, trashed, name, gen, rel, problem, versions, comments, private = row
     n, sha, author, at, size = head
     listing = listings.get(gen)
-    file = "deleted" if listing is None else "there" if any(d["path"] == rel for d in listing) else "gone"
-    return {"id": doc, "section": section, "title": title, "instance": name, "path": rel, "file": file,
+    file = "deleted" if listing is None else "there" if rel in listing else "gone"
+    return {"id": doc, "section": section, "private": bool(private), "title": title, "instance": name, "path": rel, "file": file,
             "moved_to": moves.get(doc), "problem": problem or None, "trashed": trashed, "added": added, "sha": sha, "bytes": size,
             "at": at, "by": author, "versions": versions, "open_comments": comments}
 
 
 _ROWS = """SELECT d.id, d.section, d.title, d.added, d.trashed, b.instance, b.generation, b.path, b.problem,
     (SELECT COUNT(*) FROM revision WHERE doc=d.id AND sha IS NOT NULL),
-    (SELECT COUNT(*) FROM comment WHERE doc=d.id AND json_extract(body, '$.state')='open')
+    (SELECT COUNT(*) FROM comment WHERE doc=d.id AND json_extract(body, '$.state')='open'),
+    d.section IN (SELECT section FROM intake)
     FROM document d JOIN binding b ON b.doc=d.id"""
 
 
 def _shown(db, where: str = "", args: tuple = ()) -> list[dict]:
     rows = db.execute(f"{_ROWS} {where}", args).fetchall()
-    listings: dict[str, list[dict] | None] = {}
+    listings: dict[str, set[str]] = {}
     moves: dict[str, str] = {}
     for name, gen in {(r[5], r[6]) for r in rows}:
         if generation(name) == gen and (core.INSTANCES / name).is_dir():
-            listings[gen] = docs.listing(name)
-            moves |= _moves(db, name, gen, listings[gen])
+            listing = docs.listing(name)
+            listings[gen] = {d["path"] for d in listing}
+            moves |= _moves(db, name, gen, listing)
     return [_document(r, _head(db, r[0]), listings, moves) for r in rows]
 
 
@@ -1048,13 +1138,14 @@ def listing() -> dict:
         for doc in found:
             doc["labels"] = labels.get(doc["id"], [])
         # instance: whose own it is, while that is there. own: the operator made it
-        sections = [{"id": i, "title": t, "instance": n if n and generation(n) == g else None, "own": not n}
-                    for i, t, n, g in db.execute("SELECT id, title, instance, generation FROM section ORDER BY title, id")]
+        # private: documents enter it by themselves, and no grant given before that covers it
+        sections = [{"id": i, "title": t, "instance": n if n and generation(n) == (of or g) else None, "own": not n, "private": bool(of)}
+                    for i, t, n, g, of in db.execute("SELECT s.id, s.title, s.instance, s.generation, i.generation FROM section s "
+                                                     "LEFT JOIN intake i ON i.section=s.id ORDER BY s.title, s.id")]
         kept: dict[str, list[str]] = {}
         for name in core.instance_names():
-            if (gen := generation(name)) and (rows := db.execute(
-                    "SELECT path FROM folder WHERE generation=? ORDER BY path", (gen,)).fetchall()):
-                kept[name] = [p for p, in rows]
+            if paths := _kept_folders(db, generation(name)):
+                kept[name] = paths
     return {"documents": found, "sections": sections, "folders": kept, "backup": backup_state()}
 
 
@@ -1551,9 +1642,11 @@ def _export_rows(db) -> dict:
                           "ORDER BY r.doc, r.n"):
         rev = dict(row)
         documents[rev["doc"]]["revisions"].append(dict(rev, file=archive_folder._history(rev)))
-    version = 1
-    if db.execute("SELECT 1 FROM label UNION ALL SELECT 1 FROM link").fetchone():
-        version = 2
+    version, entering = 1, {}
+    if intake := rows("intake", "section"):
+        version, entering = 3, dict(intake=intake, left_out=rows("left_out", "generation, kind, path"))
+    if version > 1 or db.execute("SELECT 1 FROM label UNION ALL SELECT 1 FROM link").fetchone():
+        version = max(version, 2)
         for doc in documents.values():
             doc.update(labels=[], links=[])
         for table, order in (("label", "doc, kind, fold"), ("link", "doc, at, id")):
@@ -1562,7 +1655,7 @@ def _export_rows(db) -> dict:
     return dict(format=archive_folder.FORMAT, version=version, exported=_now(),
                 sections=rows("section", "id"), documents=list(documents.values()),
                 folders=rows("folder", "generation, path"),
-                excluded_paths=rows("excluded", "generation, path_sha"), deleted=rows("tombstone", "id"))
+                excluded_paths=rows("excluded", "generation, path_sha"), deleted=rows("tombstone", "id"), **entering)
 
 
 def _publish_export(part: Path, folder: Path) -> None:
@@ -1713,6 +1806,8 @@ def _insert_rows(db, rows: dict, text=None) -> None:
         db.executemany(f"INSERT INTO {table} ({cols}) VALUES ({params})", entries)
 
     insert("section", rows["sections"])
+    for table in ("intake", "left_out"):
+        insert(table, rows.get(table, []))
     insert("folder", rows["folders"])
     insert("excluded", rows["excluded_paths"])
     insert("tombstone", rows["deleted"])
@@ -1766,7 +1861,13 @@ def _restore_target() -> int:
             raise Refused("the archive's journal cannot be checked safely.")
         if not stat.S_ISREG(path.lstat().st_mode):
             raise Refused("the archive file cannot be checked safely.")
-        return verify(path)["documents"]
+        from . import archive_intake
+        documents = verify(path)["documents"]
+        if documents:
+            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+                _fit(db)
+                documents -= archive_intake.refillable(db)
+        return documents
     except FileNotFoundError:
         return 0
     except (Refused, OSError) as e:
@@ -1787,7 +1888,8 @@ def _restore_preview(folder: Path) -> tuple[dict, int]:
 
 
 def restore_folder(source: Path) -> dict:
-    """Put an exported folder in the place of an archive without documents, which keeps the folders it follows."""
+    """Put an exported folder in the place of an archive without documents, which keeps the folders it follows and what
+    is left out. One with only documents that entered by themselves, and will again, counts as one without."""
     from . import doc_lead
     rows, text = _read_folder(source)
     try:
@@ -1796,10 +1898,12 @@ def restore_folder(source: Path) -> dict:
                 raise Refused(f"the archive here already has {count} document(s).")
             _clear_parts()
             counts, ids, excluded = _without_erased(rows)
-            followed = []
+            followed, left = [], []
             if _path().exists():
                 with closing(_open(_path())) as db:
+                    _fit(db)
                     followed = db.execute("SELECT generation, path FROM folder").fetchall()
+                    left = db.execute("SELECT * FROM left_out").fetchall()
                 # It was read, so what is left of a journal is none of its own: the new file takes its place at once
                 _path().with_name(_path().name + "-journal").unlink(missing_ok=True)
             gone = set()                                         # an instance's section goes with its last document: _erase
@@ -1809,7 +1913,8 @@ def restore_folder(source: Path) -> dict:
                     excluded.add((doc["binding"]["generation"], _path_sha(doc["binding"]["path"])))
             rows["documents"] = [d for d in rows["documents"] if d["id"] not in ids]
             gone -= {d["section"] for d in rows["documents"]}
-            rows["sections"] = [s for s in rows["sections"] if s["id"] not in gone or not s["instance"]]
+            private = {i["section"] for i in rows.get("intake", [])}
+            rows["sections"] = [s for s in rows["sections"] if s["id"] not in gone or not s["instance"] or s["id"] in private]
             part = _root() / f".part-{secrets.token_hex(6)}"
             try:
                 _new_part(part)
@@ -1819,6 +1924,9 @@ def restore_folder(source: Path) -> dict:
                     _fit(db)
                     _insert_rows(db, rows, text)
                     db.executemany("INSERT OR IGNORE INTO folder VALUES (?, ?)", followed)
+                    if left:
+                        _widen(db, 3)
+                        db.executemany("INSERT OR IGNORE INTO left_out VALUES (?, ?, ?, ?)", left)
                     _keep_erased(db, ids, excluded)
                     db.execute("COMMIT")
                 _note_erased([d["id"] for d in rows["deleted"]] +
@@ -1863,13 +1971,16 @@ def tick(children: dict, start, now: datetime | None = None) -> None:
     """Every turn of the scheduler: what changed, and the night's backup as a child of its own. Never raises."""
     now = now or datetime.now()
     try:
+        from . import archive_intake
         if not _started():
+            archive_intake.fill()
             return
         if time.monotonic() >= _retry["sync"]:
             _retry["sync"] = time.monotonic() + 600              # until all of it went well
             for name in core.instance_names():
                 sync(name)
             _retry["sync"] = 0.0
+            archive_intake.fill()
         if not _filled():
             return
         if backup_due(now) and "archive backup" not in children and time.monotonic() >= _retry["backup"]:
@@ -1891,9 +2002,13 @@ def tick(children: dict, start, now: datetime | None = None) -> None:
                 _warn("closed", "The document archive cannot be used", str(e))
 
 
+WHY_OUT = {"left_out": "you left it out", "deleted": "you deleted it for good", "trash": "its document is in the trash",
+           "big": "over 256 KB"}
+
+
 # -- shaft archive ----------------------------------------------------------------------------------------------------
 def command(action: str | None, args: list[str], off: bool = False, yes: bool = False, dry_run: bool = False, seen: str = "") -> int:
-    usage = {"add": (2, 2), "folder": (1, 2), "show": (1, 1), "versions": (1, 2), "trash": (1, 1), "untrash": (1, 1),
+    usage = {"add": (2, 2), "folder": (1, 2), "out": (1, 2), "intake": (0, 0), "show": (1, 1), "versions": (1, 2), "trash": (1, 1), "untrash": (1, 1),
              "lead": (2, 2), "release": (0, 2), "proposals": (1, 2), "accept": (2, 2), "discard": (2, 2),
              "access": (1, 3), "sections": (0, 0), "section": (1, 2), "move": (2, 2), "delete": (1, 1), "moved": (2, 2), "export": (1, 1), "check": (0, 1), "restore": (1, 1)}
     low, high = usage.get(action, (0, 0))
@@ -1929,6 +2044,20 @@ def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool, 
         from .archive_access import sees_new
         if not off and (seen := sees_new(args[0])):
             print("seen at once by: " + ", ".join(f"{r['instance']} ({r['level']})" for r in seen))
+    elif action == "out":
+        from . import archive_intake
+        name, path = args[0], args[1] if len(args) > 1 else ""
+        kind = "document" if path.endswith(".md") else "folder"
+        gone = archive_intake.leave_out(name, kind, path, not off, yes)
+        print("it enters by itself again" if off else "it stays out from now on; " + (
+            f"{gone} document(s) went to the trash" if yes else "what is in the archive stays there (--yes: to the trash)"))
+    elif action == "intake":
+        from . import archive_intake
+        for one in archive_intake.state()["instances"]:
+            print(f"{one['instance']}: {one['archived']} of {one['documents']} in the archive, {one['waiting']} still to enter"
+                  + ("" if one["enters"] else "; left out"))
+            for d in one["out"]:
+                print(f"  {d['path']}: {WHY_OUT.get(d['why'], d['text'])}")
     elif action == "show":
         sys.stdout.write(read(args[0])["text"])
     elif action == "versions" and len(args) == 2:
@@ -1992,7 +2121,7 @@ def _access_command(action: str, args: list[str], off: bool, yes: bool, token: s
         held = aa.everyone()
         for s in aa.sections():
             print(f"{s['id']}  {s['title']}  {s['documents']} document(s)  " + (", ".join(
-                f"{r['instance']}: {r['level']}" for r in aa.readers(held, s["id"])) or "no other instance sees it"))
+                f"{r['instance']}: {r['level']}" for r in aa.readers(held, s["id"], s["private"])) or "no other instance sees it"))
     elif action == "section" and off:
         aa.delete_section(args[0])
         print("deleted")
@@ -2018,9 +2147,14 @@ def _access_command(action: str, args: list[str], off: bool, yes: bool, token: s
         if len(rest) == 1:
             raise Refused("say what it may do: read, propose, write or off")
         if rest:
-            aa.change_access(name, aa.ALL if rest[0] in ("all", aa.ALL) else rest[0], None if rest[1] == "off" else rest[1])
+            aa.change_access(name, {"everything": aa.ALL, "all": aa.BEFORE, aa.ALL: aa.BEFORE}.get(rest[0], rest[0]), None if rest[1] == "off" else rest[1])
         now = aa.access(name)
         print(f"the whole archive, with the sections made later: {now['all'] or 'no'}")
+        if now["all"]:
+            whose = ", ".join(f"{c['instance']} ({c['documents']})" for c in now["covers"])
+            print(f"  with what enters by itself, of {whose} and every instance made later" if now["everything"] else
+                  f"  not what enters by itself. To give that too, of {whose} and every instance made later: "
+                  f"shaft archive access {name} everything {now['all']}")
         for s in now["sections"]:
             print(f"{s['id']}  {s['title']}: {s['level'] or 'no'}" + (
                 "; new documents enter it by themselves from " + ", ".join(f"{docs.DIR}/{p}".rstrip("/") for p in s["keeps"]) if s["keeps"] else ""))

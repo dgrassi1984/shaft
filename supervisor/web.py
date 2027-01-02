@@ -2022,7 +2022,7 @@ def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listin
             if doc:
                 control = v.archive_add_control(name, doc, archive.ids(name).get(doc))
             else:
-                control = v.archive_folder_control(name, folder, folder in archive.folders(name))
+                control = v.archive_folder_control(name, folder, archive.enters(name, folder))
         except (Exception, SystemExit) as e:          # nor the archive
             log(f"web: the archive: {type(e).__name__}: {e}")
         else:

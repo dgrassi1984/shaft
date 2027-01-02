@@ -63,7 +63,7 @@ def put(db, doc: str, label: tuple[str, str, str], by: str) -> None:
     if (row is None or row[0]) and db.execute("SELECT COUNT(*) FROM label WHERE doc=? AND kind=? AND off=0",
                                               (doc, kind)).fetchone()[0] >= MOST:
         raise archive.Refused(f"a document has at most {MOST} labels of one kind")
-    archive._widen(db)
+    archive._widen(db, 2)
     if by == OPERATOR and (spelt := db.execute("SELECT name FROM label WHERE kind=? AND fold=? AND by=? AND off=0 LIMIT 1",
                                                (kind, fold, OPERATOR)).fetchone()):
         name, = spelt
@@ -192,7 +192,7 @@ def join(db, doc: str, target: str, kind: str, by: str, rev: str = "", given: di
     elif one := next((s for s in same if s[2:4] == (rev or None, words["start"])), None):
         db.execute("UPDATE link SET by=?, off=0 WHERE id=?", (by, one[0]))
         return one[0]
-    archive._widen(db)
+    archive._widen(db, 2)
     ident = archive._id("lnk")
     db.execute("INSERT INTO link VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                (ident, doc, target, kind, rev or None, *words.values(), by, archive._now()))

@@ -88,7 +88,7 @@ class GrantTest(AccessTest):
         self.assertIn("you may change it", self.ok("read", id=self.id))
         self.grant(None)
         self.assertIn("you may only read it", self.ok("read", id=self.id))
-        self.assertEqual(aa.readers(aa.everyone(), later), [{"instance": "moth", "level": "read", "via": "all"}])
+        self.assertEqual(aa.readers(aa.everyone(), later, False), [{"instance": "moth", "level": "read", "via": "all"}])
         self.assertEqual(aa.access("moth")["all"], "read")
 
     def test_an_instance_made_again_with_the_same_name_has_none_of_its_grants(self):
