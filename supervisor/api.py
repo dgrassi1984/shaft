@@ -85,7 +85,7 @@ VOICE_SESSION_IDLE_S, _ = knob(
     "spoken turns (its model session and memory stay warm); 0: none, every spoken turn starts its own process",
     group="Runs and conversations", services=("api",))
 TYPED_SESSION_IDLE_S, _ = knob(
-    "SHAFT_TYPED_SESSION_IDLE_S", "90", whole, "seconds to keep a process between streamed typed web replies "
+    "SHAFT_TYPED_SESSION_IDLE_S", "300", whole, "seconds to keep a process between streamed typed web replies "
     "(one per instance, three in all); 0: every typed reply starts its own process",
     group="Runs and conversations", services=("api",))
 PREPARE_TYPED, _ = knob(

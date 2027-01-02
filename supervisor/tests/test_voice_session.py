@@ -1411,6 +1411,22 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         api.Handler.voice.sweep()
         self.assertFalse(s.alive())
 
+    def test_a_typed_process_waits_five_minutes_and_asks_nothing_meanwhile(self):
+        """Bug guarded: at 90 s most next messages of a conversation found the process gone and started cold."""
+        messages = [{"role": "user", "content": "hi"}]
+        self.turn(messages, voice=False)
+        s = self.session()
+        asked = (self.root / ".tmp/requests.jsonl").read_text()
+        s.last -= 290
+        api.Handler.voice.sweep()
+        self.assertTrue(s.alive())
+        self.assertEqual((self.root / ".tmp/requests.jsonl").read_text(), asked)
+        self.assertEqual(self.content(self.turn([{"role": "user", "content": "again"}], voice=False)),
+                         f"pid {s.proc.pid} turn 2: again")
+        s.last -= 301
+        api.Handler.voice.sweep()
+        self.assertFalse(s.alive())
+
     def test_stop_while_a_typed_reply_is_launched_never_asks_it(self):
         """Bug guarded: Stop pressed before the agent's process existed had nothing to signal, and the agent then
         read the message and did the work."""
