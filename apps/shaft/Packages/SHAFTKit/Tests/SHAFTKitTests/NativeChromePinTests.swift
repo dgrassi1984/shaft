@@ -463,7 +463,11 @@ struct NativeChromePinTests {
         let field = try shared("Shared/Composer/FieldDictation.swift")
         #expect(field.contains("if chat == nil, awaited > 0 { return }"))
         let comment = try shared("Shared/Documents/CommentViews.swift")
-        #expect(comment.contains("guard submitted, !empty, finished || entry.gone else {"))
+        #expect(comment.contains("guard !empty, heard || entry.gone else {"))
+        // Covered and shown again, it is not gone: Send closes it.
+        #expect(comment.components(separatedBy: ".onAppear { entry.gone = false }\n        .onDisappear { entry.gone = true }").count == 3)
+        // With nothing heard, the first Send says so.
+        #expect(comment.contains("let heard = !dictating || finished && dictation.wroteWords"))
     }
 
     /// Bug 2026-12-18: the model's name, 🎙 and Send stood beside the field and narrowed it, so a long message wrapped

@@ -538,7 +538,11 @@ struct CommentComposer: View {
         var text = ""
         /// Sent once: a second tap or ⌘↩ before the sheet is gone would post it twice (each with its own post id).
         var submitted = false
+        /// Send found that dictation had heard nothing: the first one says so, the next sends what is written.
+        var heardNothing = false
+        /// Not on screen: it comes back from under something that covered it, or it was closed.
         @ObservationIgnored var gone = false
+        @ObservationIgnored var started = false
     }
 
     private var text: String { entry.text }
@@ -592,6 +596,7 @@ struct CommentComposer: View {
         .uxScreen("comment.compose")
         .background(Color.canvas)
         .onAppear(perform: start)
+        .onAppear { entry.gone = false }
         .onDisappear { entry.gone = true }
         .staysThroughQuit()
         #else
@@ -614,6 +619,7 @@ struct CommentComposer: View {
             .onAppear(perform: start)
         }
         .presentationDetents([.medium, .large])
+        .onAppear { entry.gone = false }
         .onDisappear { entry.gone = true }
         #endif
     }
@@ -641,6 +647,14 @@ struct CommentComposer: View {
                 .contentShape(Rectangle())
                 .onTapGesture(perform: focus)
                 .disabled(submitted)
+                .onChange(of: text) { entry.heardNothing = false }
+                .onChange(of: dictation.phase) { _, phase in if phase == .starting { entry.heardNothing = false } }
+            if entry.heardNothing {
+                Text(empty ? "I heard nothing. Dictate again, or write your comment."
+                     : "I heard nothing, so the comment was not sent. Dictate again, or send it as it is.",
+                     tableName: "PageMessage")
+                    .font(.footnote).foregroundStyle(Color.danger)
+            }
             if draft.editing == nil {
                 #if os(macOS)
                 // One row, as a Mac form lays a labelled control out: the Mac's segments keep their own width.
@@ -731,7 +745,8 @@ struct CommentComposer: View {
     }
 
     private func start() {
-        if let editing = draft.editing { entry.text = editing.text }
+        if !entry.started, let editing = draft.editing { entry.text = editing.text }
+        entry.started = true
         focus()
     }
 
@@ -769,10 +784,15 @@ struct CommentComposer: View {
     private func submit() {
         guard !submitted else { return }
         entry.submitted = true
+        entry.heardNothing = false
+        let dictating = dictation.phase != .idle
         Task {
             let finished = await dictation.finishForSend(timeout: .seconds(4))
+            guard submitted else { return }                     // cancelled
+            let heard = !dictating || finished && dictation.wroteWords
             // With the sheet gone nobody can press Send again: what is written goes.
-            guard submitted, !empty, finished || entry.gone else {
+            guard !empty, heard || entry.gone else {
+                entry.heardNothing = !heard
                 entry.submitted = false
                 return
             }
