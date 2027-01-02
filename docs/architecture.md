@@ -458,7 +458,14 @@ its file on the same Mac. On a Mac without that instance generation, the documen
 out an instance, a folder or a document (`left_out`), and the rule of the nearest folder holds. The scheduler does it a
 few at a time (`BUDGET_S` of each turn, the last changed first), and only reads the instances' files. Each document is one
 transaction, so a stop costs nothing. A file waits until it has been still for two minutes. What is deleted for good, in the trash, too
-big or not valid text stays out, and `state` says which and why. A document whose file the instance moves goes on with it, where the same text
+big or not valid text stays out, and `state` says which and why. With less than 10 GB free on the disk nothing enters until
+there is more (`low_space`); what is in still takes in its changes.
+
+What is out stays out under another name (`known`). The texts of the documents that are out are kept in their history
+(`doc_history`, beside the files, not the archive). A new file with the last text of one whose file is gone is that one. An
+older text of it, a copy, a text that has half of its words in common, or a file moved from a folder left out is not
+certain: it waits for the operator (`doubt`). What is found is written down in `left_out`, so it holds when the text changes
+again and when a backup is put back. A document whose file the instance moves goes on with it, where the same text
 makes that certain. Nothing leads because it entered: the file still decides.
 
 Entering never widens who sees a document. Each instance has a private section for what enters by itself (`intake`), which no
@@ -476,9 +483,12 @@ on, through the same provider and account: a document's text never goes to a pro
 model cannot be asked the documents wait, with the reason in `state`. It reads the first 4,000 characters, without what looks
 like a key. It is told only the topics of documents whose instances use the same provider.
 
-It is a child of the scheduler, a minute or so at a time. It stops at a number of calls and dollars a day for each instance
-(`SHAFT_ARCHIVE_SORT_USD`) and at the instance's own daily limit, and never takes a local or self-hosted model while an
-instance thinks on it. Its use is recorded as `<name>@archive`. A document that changed is sorted again after a week.
+It is a child of the scheduler, a minute or so at a time. A first filling of many documents is spread out, so that it does
+not use up what the instances think with: one call of up to eight documents every ten minutes for each provider
+(`PAUSE_S`), whichever instance it is for, which makes at most 144 a day. On a machine of the operator's it is two documents
+every two and a half minutes. It waits while a plan's allowance is more than half used and ahead of the time gone by, stops
+at a number of dollars a day for each instance (`SHAFT_ARCHIVE_SORT_USD`) and at the instance's own daily limit, and never
+takes a local or self-hosted model while an instance thinks on it. Its use is recorded as `<name>@archive`. A document that changed is sorted again after a week.
 
 The operator's hand wins. A kind of label they touched on a document is never written there again by itself, a topic they
 renamed or took away is not made again, and what they said of a working note stays. Its own labels are `@auto`. An instance

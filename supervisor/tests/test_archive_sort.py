@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -23,7 +24,7 @@ class Base(test_archive_intake.Base):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def answer(self, name, text):
+    def answer(self, name, route, text):
         question = json.JSONDecoder().raw_decode(text)[0]
         self.asked.append((name, question))
         return json.dumps({"documents": [{"n": d["n"], **self.one(d["file"])} for d in question["documents"] if self.one(d["file"])]})
@@ -155,9 +156,9 @@ class OperatorTest(Base):
         self.assertEqual(self.of("wisp")["a.md"]["shown_title"], "A title")
 
     def test_a_correction_made_while_the_model_thinks_stays(self):
-        def slow(name, text):
+        def slow(name, route, text):
             about.change_labels(self.a, [("topic", "House")], [])
-            return self.answer(name, text)
+            return self.answer(name, route, text)
         with mock.patch.object(sort, "_ask", slow):
             self.again()
         self.assertEqual(self.topic("a.md"), "House")
@@ -175,7 +176,7 @@ class FailureTest(Base):
         for i in range(5):
             self.doc(f"{i}\n", f"{i}.md", age=1000 + i)
         good = self.answer
-        with mock.patch.object(sort, "_ask", lambda n, t: "no" if '"2.md"' in t else good(n, t)):
+        with mock.patch.object(sort, "_ask", lambda n, r, t: "no" if '"2.md"' in t else good(n, r, t)):
             self.fill()
             sort.run()
         self.assertEqual({p for p, d in self.of("wisp").items() if d["about"]}, {"0.md", "1.md", "3.md", "4.md"})
@@ -200,10 +201,10 @@ class FailureTest(Base):
         self.fill()
         good = self.answer
 
-        def one_down(name, text):
+        def one_down(name, route, text):
             if name == "wisp":
                 raise sort.Wait("its model did not answer: it is asked again in half an hour")
-            return good(name, text)
+            return good(name, route, text)
         with mock.patch.object(sort, "_ask", one_down):
             sort.run()
         self.assertEqual([n for n, _ in self.asked], ["moth"])
@@ -219,7 +220,7 @@ class FailureTest(Base):
         self.doc("a\n", "a.md")
         self.fill()
         today = datetime.now().isoformat()
-        with mock.patch.object(sort.ledger, "spend", lambda path, who: [(today, None)] * sort.CALLS), \
+        with mock.patch.object(sort.ledger, "spend", lambda path, who: [(today, 0.6)] * 2), \
                 mock.patch.object(sort.cloudllm, "USAGE", archive._path()):
             self.assertIn("used up", sort.state()["held"][0]["why"])
         with mock.patch.object(core, "paused", lambda n: True):
@@ -245,27 +246,116 @@ class FailureTest(Base):
 
 
 class AskTest(test_archive_intake.Base):
+    def setUp(self):
+        super().setUp()
+        archive._root().mkdir(parents=True, exist_ok=True)
+
+    def ask(self, name="wisp"):
+        return sort._ask(name, sort._route(name), "x")
+
     def route(self, url="broker", model="openrouter/a"):
         return mock.patch.object(core, "instance_config", lambda n: {"LLM_BASE_URL": url, "LLM_MODEL": model})
 
     def test_the_same_provider_as_the_instance_and_under_a_name_of_its_own(self):
         reply = {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}
         with self.route(), mock.patch.object(sort.cloudllm, "complete", return_value=reply) as call, mock.patch.object(core, "secrets_env", dict):
-            self.assertEqual(sort._ask("wisp", "x"), "{}")
+            self.assertEqual(self.ask(), "{}")
         self.assertEqual((call.call_args[0][0], call.call_args[0][1]["model"]), ("wisp@archive", "openrouter/a"))
         with self.route(model="codex/x"), mock.patch.object(sort.planchannel, "channel_for") as channel, \
                 mock.patch.object(sort.planchannel, "efforts", return_value=(("low", "high"), None)):
             channel.return_value.complete.side_effect = sort.planchannel.ChannelFailure("the words of a document")
             with self.assertRaises(sort.Wait) as e:
-                sort._ask("wisp", "x")
+                self.ask()
         self.assertNotIn("words", str(e.exception))
         channel.return_value.close.assert_called_once()
 
     def test_an_address_that_is_not_this_macs_gets_nothing(self):
         for url in ("http://example.com:8080/v1", "https://127.0.0.1:8080/v1", "http://127.0.0.1:1/v1", "http://127.0.0.1@example.com:8080/v1"):
             with self.subTest(url), self.route(url, "m"), mock.patch.object(sort.urllib.request, "urlopen") as opened:
-                self.assertRaises(sort.Wait, sort._ask, "wisp", "x")
+                self.assertRaises(sort.Wait, self.ask)
                 opened.assert_not_called()
+
+
+    def test_a_reply_of_another_shape_says_nothing(self):
+        for reply in ({}, [], {"choices": []}, {"choices": [{"message": None}]}, {"choices": [{"message": {"content": [{"text": "x"}]}}]},
+                      {"choices": [{"message": {"content": "{}"}, "finish_reason": "length"}]}):
+            with self.subTest(reply), self.route(), mock.patch.object(core, "secrets_env", dict), \
+                    mock.patch.object(sort.cloudllm, "complete", return_value=reply):
+                self.assertEqual(self.ask(), "")
+        self.assertEqual(sort._answers("[" * 100_000), {})
+
+    def test_the_words_of_a_document_in_a_refusal_are_not_kept(self):
+        with mock.patch.object(sort.cloudllm, "USAGE", self.base / "usage.jsonl"):
+            sort.cloudllm._record(sort._usage("wisp"), "openrouter/a", None, None, 0.0, 0.0, None, "HTTP 400: the words of a document")
+        kept = (self.base / "usage.jsonl").read_text()
+        self.assertIn("HTTP 400", kept)
+        self.assertNotIn("words", kept)
+
+
+class PaceTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.instance("moth")
+        for name in ("wisp", "moth"):
+            for i in range(20):
+                self.doc(f"{name} {i}\n", f"{i}.md", name)
+        self.fill()
+        self.now = time.time()
+        self.enter(mock.patch.object(sort.time, "time", lambda: self.now))
+
+        def counted(name, route, text):
+            sort._begin(name, route)
+            return self.answer(name, route, text)
+        self.enter(mock.patch.object(sort, "_ask", counted))
+
+    def test_one_provider_is_asked_now_and_then_each_instance_in_turn(self):
+        """A first filling of many documents leaves the plan to the instances' own work."""
+        for _ in range(3):
+            sort.run()
+            sort.run()                                               # too early
+            self.now += sort.PAUSE_S
+        self.assertEqual([n for n, _ in self.asked], ["moth", "wisp", "moth"])
+        self.assertEqual(sort.state()["held"], [])
+
+    def test_providers_do_not_wait_for_each_other_and_a_call_that_ends_badly_counts(self):
+        self.models["moth"] = "claude-x"
+        sort.run()
+        self.assertEqual(sorted(n for n, _ in self.asked), ["moth", "wisp"])
+        self.now += sort.PAUSE_S
+        with mock.patch.object(sort, "_answers", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            sort.run()
+        self.assertEqual(len(sort._ready()), 1)
+
+    def test_a_plan_used_faster_than_time_goes_is_left_to_the_instances(self):
+        self.models.update(wisp="codex/x", moth="codex/x")
+        window = {"expired": False, "used_percent": 60, "elapsed_percent": 40}
+        with mock.patch.object(sort.usage, "plan_allowance", lambda plan: {"windows": [window]}):
+            self.assertEqual(sort._ready(), [])
+            self.assertIn("allowance", sort.state()["held"][0]["why"])
+            for better in ({"elapsed_percent": 80}, {"used_percent": 30}, {"expired": True}):
+                with mock.patch.dict(window, better):
+                    self.assertEqual(len(sort._ready()), 2)
+
+    def test_a_model_changed_meanwhile_gets_no_question_made_for_another(self):
+        seen = []
+
+        def switched(name, route, text):
+            self.models[name] = "claude-x"
+            seen.append(route[0])
+            return "no"
+        with mock.patch.object(sort, "_ask", switched):
+            sort._sort("wisp")
+        self.assertEqual(set(seen), {"openrouter"})
+
+    def test_an_answer_about_an_older_text_is_dropped(self):
+        def put_back(name, route, text):
+            with archive._db(write=True) as db:
+                db.execute("UPDATE revision SET sha=(SELECT sha FROM blob ORDER BY sha LIMIT 1) WHERE doc=?", (self.of("wisp")["0.md"]["id"],))
+            return self.answer(name, route, text)
+        self.doc("zero\n", "0.md", age=900)
+        with mock.patch.object(sort, "_ask", put_back), mock.patch.object(sort, "BATCH", 30):
+            sort._sort("wisp")
+        self.assertEqual({p for p, d in self.of("wisp").items() if not d["sorted"]}, {"0.md"})
 
 
 class KeptTest(Base):

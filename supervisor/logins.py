@@ -241,7 +241,7 @@ def by_code(rec: dict) -> bool:
     return bool(rec["login"]) and _by_code(rec["login"])
 
 
-def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=None, mqtt=None) -> dict:
+def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=None, mqtt=None, account=None) -> dict:
     """A checked recipe, {hosts, login, tokens, send, lifetime, expired}, or a ValueError saying what to correct. One
     with `mqtt` is for a cloud service's devices (supervisor/cloud.py): no web request of the instance uses it."""
     hosts = [hosts] if isinstance(hosts, str) else hosts
@@ -318,6 +318,10 @@ def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=Non
         expired = _rule("expired", expired, '{"path": "error.code", "values": [5]}')
     out = {"hosts": hosts, "login": signin, "tokens": tokens, "send": send, "lifetime": lifetime or None,
            "expired": expired or None}
+    if account is not None:
+        if not isinstance(account, str) or not core.SECRET_NAME_RE.fullmatch(account):
+            raise ValueError("Use the name of an account saved in Keys.")
+        out["account"] = account
     if len(json.dumps(out)) > RECIPE_MAX:
         raise ValueError(f"the recipe is over {RECIPE_MAX} characters")
     if mqtt:
@@ -330,6 +334,8 @@ def digest(rec: dict) -> str:
     long it lasts and how it is sent back to those hosts can be corrected without asking them again. With `mqtt` they
     approve every word: it says what a device can be told."""
     held = rec if rec.get("mqtt") else [rec["hosts"], rec["login"] or rec["send"]]
+    if rec.get("account") and not rec.get("mqtt"):
+        held.append(rec["account"])
     return hashlib.sha256(json.dumps(held, sort_keys=True).encode()).hexdigest()[:32]
 
 
@@ -340,6 +346,8 @@ def _carriers(rec: dict) -> list[dict]:
 
 def needs(rec: dict) -> list[str]:
     """What the operator is asked for: username, password or both."""
+    if rec.get("account"):
+        return []
     names = {n for r in _carriers(rec) for n, _ in _places(_parts(r) if rec["login"] else r)}
     return [n for n in ("username", "password") if n in names or "basic" in names]
 
@@ -384,7 +392,10 @@ def propose(root: Path, key: str, rec: dict) -> str:
     said = "same"
 
     def put(store: dict):
+        from . import accounts
         nonlocal said
+        if rec.get("account") and accounts._get(store, rec["account"]) is None:
+            raise ValueError("This instance has no usable account with that name.")
         entry = store.get(key)
         if entry is not None and not is_login(entry):
             raise ValueError(f"{key!r} is already another key of yours: choose another name, or delete it first")
@@ -422,6 +433,16 @@ def fill(root: Path, key: str, username: str, password: str, approved: str) -> N
         rec = entry.get("proposed") or entry["recipe"]
         if digest(rec) != approved:
             raise Changed("What this login asks for has just changed. Look at it again.")
+        saved = None
+        if account := rec.get("account"):
+            from . import accounts
+            if username or password:
+                raise ValueError("Leave the user name and password blank to approve this account login.")
+            saved = accounts._get(store, account)
+            if saved is None:
+                raise ValueError("This instance has no usable account with that name.")
+            if saved["state"] == "new":          # about to be sent: from here only the operator deletes it
+                saved["state"] = "used"
         if not rec.get("mqtt") or rec != entry.get("recipe"):   # chosen for another recipe: never back by itself
             entry.pop("devices", None)
             entry.pop("grant", None)
@@ -429,19 +450,39 @@ def fill(root: Path, key: str, username: str, password: str, approved: str) -> N
         entry["recipe"], entry["hosts"] = rec, rec["hosts"]
         entry["filled"] = os.urandom(8).hex()    # a sign-in still under way with the old values is not kept (_record)
         entry.pop("proposed", None)
-        for name, value in (("username", username), ("password", password)):
-            if value:
-                entry[name] = value
-            if name not in needs(rec):
-                entry.pop(name, None)
-            elif not entry.get(name):
-                raise ValueError(f"The {'user name' if name == 'username' else 'password'} is missing.")
+        if saved is not None:
+            entry.update(username=saved["username"], password=saved["password"])
+        else:
+            for name, value in (("username", username), ("password", password)):
+                if value:
+                    entry[name] = value
+                if name not in needs(rec):
+                    entry.pop(name, None)
+                elif not entry.get(name):
+                    raise ValueError(f"The {'user name' if name == 'username' else 'password'} is missing.")
         _drop_session(entry)
         if before != [entry.get(k) for k in ("recipe", "username", "password")]:   # else the code they were sent is good
             _drop_pending(entry)
         for k in ("refused", "tried", "problem", "answer", "retry_at", "steps_failed", "steps_tried", "server_refused"):
             entry.pop(k, None)
     core._change_secrets(root, put)
+
+
+def account_changed(entry, saved):
+    entry.update(username=saved["username"], password=saved["password"], filled=os.urandom(8).hex())
+    _drop_session(entry)
+    _drop_pending(entry)
+    for k in ("refused", "tried", "problem", "answer", "retry_at", "steps_failed", "steps_tried", "server_refused"):
+        entry.pop(k, None)
+
+
+def account_removed(entry):
+    _drop_session(entry)
+    _drop_pending(entry)
+    entry.setdefault("proposed", entry.pop("recipe"))
+    for k in ("username", "password", "filled", "grant", "devices"):
+        entry.pop(k, None)
+    entry["hosts"] = []
 
 
 def _typed(what: str, value) -> str:
@@ -505,6 +546,7 @@ def shown(entry: dict) -> dict:
     return {"state": state(entry), "needs": needs(rec), "uses": uses(rec), "digest": digest(rec),
             "hosts": rec["hosts"], "url": rec["login"]["url"] if rec["login"] else None,
             "problem": entry.get("problem"),
+            **({"account": rec["account"]} if rec.get("account") else {}),
             **({"code": {"sends": bool(rec["login"].get("code")), "sent": bool(entry.get("pending"))}} if by_code(rec) else {}),
             **({"cloud": cloud} if (cloud := _cloud().shown(entry)) else {})}
 
@@ -522,6 +564,8 @@ def describe(key: str, entry: dict) -> str:
     rec = entry.get("recipe") or entry["proposed"]
     line = f"{key}: login · hosts {', '.join(rec['hosts'])} · "
     if now == "waiting":
+        if account := rec.get("account"):
+            return line + f"uses account {account} · waiting for the operator's approval (your settings › Keys in the app)"
         return line + "waiting for the operator to fill it in (your settings › Keys in the app)"
     if now == "changed":
         return line + "in use as it was; your changed recipe waits for the operator (your settings › Keys in the app)"

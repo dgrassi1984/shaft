@@ -349,7 +349,8 @@ with a folder (its path or label) removes that one, `off` alone all of them. `sh
 key, or reads its value from stdin. The value is a non-empty line of printable ASCII. `--hosts` takes comma-separated
 hostnames or URLs, reduced to their hostnames. Its default header is `Authorization: Bearer <value>`; an empty
 `--scheme` sends the raw value. The header must be an HTTP header token and the scheme printable ASCII. `set`
-replaces an existing key unless `--refuse-existing` is given. `--protect-google` refuses to replace a Google login.
+replaces an existing ordinary key unless `--refuse-existing` is given. `--protect-google` refuses to replace a Google login.
+An account made by `account_new` keeps its own key name.
 `list` describes keys without their values, and `delete` removes them. `secret login` fills in a user name and password the instance
 asked for with `secret_login`: it prints where each would go, prompts for them (the password is not echoed; blank keeps
 the stored one) and signs in once to check. When the service wants a one-time code, it asks for it and then prompts for
@@ -359,6 +360,13 @@ service for the devices again and prints the servers, each action with the messa
 Google key. The operator can also manage keys in the instance's app Settings → Keys. The app runs `set`, `list` and
 `delete` with `--json`: one object with `ok` and `keys` on success, or `ok: false`, `code` and `error` on refusal.
 The codes are `exists`, `not_found`, `refused` and `bad_request`.
+
+`shaft secret <name> list --json` includes browser accounts as `kind: "account"`, with the user name in `address`,
+the allowed `hosts` and `account.state`. `shaft secret <name> account <key> --json` reads a JSON object with optional
+`username` and `password` from stdin and returns fresh key metadata. Omitted or empty values keep what is stored.
+`shaft secret <name> show <key>` prints an account password only to a terminal. To approve a login that names a
+saved account, answer `y` when it names the account; there is nothing to type. `shaft secret <name> delete <key>` removes the saved account
+from SHAFT.
 
 See [operator Drive access](integrations.md#the-operators-drive-shaft-gdrive) for reach, limits, and deletion
 failures.
