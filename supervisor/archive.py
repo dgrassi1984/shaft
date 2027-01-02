@@ -1073,8 +1073,9 @@ def _unquote(db) -> None:
                "WHERE rev IS NOT NULL AND target NOT IN (SELECT id FROM document)")
 
 
-def moved(doc: str, path: str) -> None:
-    """The document's file is this one now: the operator says the instance moved it."""
+def moved(doc: str, path: str, _sure: tuple[str, str] | None = None) -> None:
+    """The document's file is this one now: the operator says the instance moved it. `_sure`: nobody does, and it is only so
+    for this last text in this section."""
     from . import doc_history
     rel = docs._rel(path)
     with _db() as db:
@@ -1089,11 +1090,11 @@ def moved(doc: str, path: str) -> None:
         raise Missing(f"{docs.DIR}/{rel} is not there (any more)")
     doc_history.observe(name, {rel: now})
     with doc_history.lock(name, old):                            # nothing is dropped between the last version and the switch
-        _move(name, gen, doc, old, rel)
+        _move(name, gen, doc, old, rel, _sure)
     _take(name, gen, doc, rel)
 
 
-def _move(name: str, gen: str, doc: str, old: str, rel: str) -> None:
+def _move(name: str, gen: str, doc: str, old: str, rel: str, sure: tuple[str, str] | None = None) -> None:
     """Of the new place's history only what came with the document: another one may have had that path before."""
     from . import doc_history
     with _intake():
@@ -1101,6 +1102,8 @@ def _move(name: str, gen: str, doc: str, old: str, rel: str) -> None:
             raise Busy("its last versions are still being copied: try again in a moment")
         with _db() as db:
             _, sha, _, at, _ = _head(db, doc)
+            if sure and sure != (sha, db.execute("SELECT section FROM document WHERE id=?", (doc,)).fetchone()[0]):
+                raise Busy("it changed meanwhile: it is looked at again")
             row = db.execute("SELECT epoch FROM binding WHERE doc=? AND path=?", (doc, old)).fetchone()
         if row is None:
             raise Busy("it was moved meanwhile: try again")
@@ -1207,7 +1210,8 @@ def count(name: str) -> int:
 
 def lost() -> list[dict]:
     """The documents only the archive still has, the trash aside: {id, instance, path, title, sha, at, file}, `file` as
-    listing() tells it. Not one whose last text is in another file now: it was moved there."""
+    listing() tells it. Not one whose last text is in another file now: it was moved there, unless the operator is being
+    asked whether it was."""
     with _db() as db:
         rows = db.execute("SELECT d.id, b.instance, b.generation, b.path FROM document d JOIN binding b "
                           "ON b.doc=d.id WHERE d.trashed IS NULL").fetchall()
@@ -1239,7 +1243,8 @@ def lost() -> list[dict]:
             if file == "gone":
                 if name not in listings:
                     listing = docs.listing(name)
-                    listings[name] = {d["path"]: d["sha"] for d in listing}, _moves(db, name, gen, listing)
+                    asked = {p for p, held in Rules(db, gen).held.items() if held == ("doubt", "moved")}       # maybe another one
+                    listings[name] = {d["path"]: d["sha"] for d in listing if d["path"] not in asked}, _moves(db, name, gen, listing)
                 shas, moves = listings[name]
                 if shas.get(moves.get(doc)) == sha:
                     continue
