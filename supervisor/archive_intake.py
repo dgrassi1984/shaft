@@ -10,10 +10,14 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
 
-from . import archive, core, docs
+from . import archive, core, doc_history, docs
 
 BUDGET_S = 0.5                     # of each turn of the scheduler (30 s): a started document is finished
+EMPTY = docs.sha(b"")
 REST_S = 60                        # an instance with nothing to take in is looked at again after this long
 
 _next: dict[str, float] = {}       # instance -> when to look at it again
@@ -66,6 +70,9 @@ def _fill(name: str, until: float) -> None:
         return
     if gen:
         _follow(name, gen, until)
+        _see(name, gen)
+    if archive.low_space():
+        return
     if not (new := archive._new(name, gen, archive.CALM_S, False, True)):
         return
     start()
@@ -99,7 +106,135 @@ def _follow(name: str, gen: str, until: float) -> None:
                 break
 
 
+def _see(name: str, gen: str) -> None:
+    """The texts of the documents that are out go into their history, by which they are known under another name (known)."""
+    with archive._db() as db:
+        rules = archive.Rules(db, gen, True)
+        trashed = {p for p, in db.execute("SELECT b.path FROM binding b JOIN document d ON d.id=b.doc "
+                                          "WHERE b.generation=? AND d.trashed IS NOT NULL", (gen,))}
+    doc_history.observe(name, {d["path"]: d["sha"] for d in docs.listing(name) if d["path"] in trashed or not rules.enters(d["path"])})
+
+
 # -- what stays out ---------------------------------------------------------------------------------------------------
+@dataclass
+class Gone:
+    """A document that is out, whose file is no longer there: maybe it has another name now."""
+    why: str                                                     # left_out, folder (in one left out), deleted, trash or doubt
+    of: str                                                      # as in the table left_out
+    last: tuple[str, str]                                        # its last text, (sha, at)
+    shas: set[str]
+    read: Callable[[], bytes]
+    _words: set | None = None
+
+    def like(self, words: set) -> bool:
+        """Whether one of the two has half of the other."""
+        if self._words is None:
+            try:
+                self._words = _words(self.read())
+            except (OSError, ValueError, archive.Refused):       # of its text nothing can be told
+                self._words = set()
+        return bool(words and self._words) and 2 * len(words & self._words) >= min(len(words), len(self._words))
+
+
+def _words(data: bytes) -> set[tuple]:
+    """Three words in a row, each time."""
+    words = data.decode(errors="replace").split()
+    return {tuple(words[i:i + 3]) for i in range(max(1, len(words) - 2))} if words else set()
+
+
+def outside(name: str, gen: str) -> tuple[list[Gone], dict[str, str]]:
+    """The documents of an instance that are out: those whose file is gone, and {text: why} of the others."""
+    there = {d["path"]: d["sha"] for d in docs.listing(name)}
+    gone, here = [], {}
+    with archive._db() as db:
+        rules = archive.Rules(db, gen, True)
+        bound = {}
+        for doc, rel, trashed in db.execute("SELECT b.doc, b.path, d.trashed FROM binding b JOIN document d ON d.id=b.doc "
+                                            "WHERE b.generation=?", (gen,)).fetchall():
+            bound[rel] = trashed
+            if trashed and (rows := db.execute("SELECT sha, at FROM revision WHERE doc=? AND sha IS NOT NULL ORDER BY n", (doc,)).fetchall()):
+                if rel in there:
+                    here[rows[-1][0]] = "trash"
+                else:
+                    since = [r for r in _texts(doc_history._folder(name, rel)) if r["at"] >= rows[-1][1]]      # it went on changing
+                    last, read = (((since[-1]["sha"], since[-1]["at"]), partial(doc_history.blob, name, rel, since[-1]["sha"]))
+                                  if since else (rows[-1], partial(_archived, rows[-1][0])))
+                    gone.append(Gone("trash", doc, last, {s for s, _ in rows} | {r["sha"] for r in since}, read))
+
+    def why(rel: str) -> tuple[str, str]:
+        if rel in bound:
+            return ("trash" if bound[rel] else "", "")
+        if archive._path_sha(rel) in rules.gone:
+            return "deleted", ""
+        if rel in rules.out:
+            return "left_out", ""
+        if rel in rules.held:
+            return rules.held[rel]
+        return ("" if rules.of(rel.rpartition("/")[0]) or rel in rules.let else "folder", "")
+
+    for rel, sha in there.items():
+        if sha not in ("too-big", EMPTY) and (found := why(rel))[0]:
+            here.setdefault(sha, _how(*found))
+    root, seen = doc_history._root(name), {doc_history._folder(name, rel).name for rel in there}
+    for folder in root.iterdir() if root.is_dir() else ():
+        if folder.name in seen or not folder.is_dir():
+            continue
+        rows = _texts(folder)
+        if rows and (rel := rows[-1]["path"]) not in bound and (found := why(rel))[0]:
+            gone.append(Gone(*found, (rows[-1]["sha"], rows[-1]["at"]), {r["sha"] for r in rows},
+                             partial(doc_history.blob, name, rel, rows[-1]["sha"])))
+    return gone, here
+
+
+def _texts(folder) -> list[dict]:
+    try:
+        return [r for r in doc_history._index(folder) if r["sha"] not in ("none", EMPTY)]
+    except (OSError, ValueError) as e:                           # one damaged history never stops the others
+        archive._log(f"archive: the history in {folder.name} cannot be read: {type(e).__name__}")
+        return []
+
+
+def _archived(sha: str) -> bytes:
+    with archive._db() as db:
+        return archive._blob(db, sha)
+
+
+def _how(why: str, of: str) -> str:
+    return of if why == "doubt" else "left_out" if why == "folder" else why
+
+
+def known(name: str, gen: str, d: dict, outside: tuple[list[Gone], dict[str, str]]) -> bool:
+    """Whether this new file is, or may be, a document that is out: then it stays out too, and it is written down, so that
+    it does also once its text or the other's history has changed. Certain is the last text of one whose file is gone.
+    Where it is not, the operator decides: an older text, a copy, or half of the words."""
+    rel, sha = d["path"], d["sha"]
+    with archive._db() as db:
+        if sha in ("too-big", EMPTY) or rel in archive.Rules(db, gen, True).let:
+            return False
+    gone, here = outside
+    rows = doc_history.rows(name, rel)
+    mine = {sha, *(r["sha"] for r in rows)}
+    sure = next((g for g in gone if g.last[0] == sha or any(r["sha"] == g.last[0] and r["at"] >= g.last[1] for r in rows)), None)
+    if sure:
+        kind, of = {"left_out": ("document", ""), "folder": ("doubt", "left_out")}.get(sure.why, (sure.why, sure.of))
+    else:
+        maybe = next((_how(g.why, g.of) for g in gone if mine & g.shas), here.get(sha))
+        if not maybe and gone and (data := docs.raw(name, rel)):
+            words = _words(data)
+            maybe = next((_how(g.why, g.of) for g in gone if g.like(words)), None)
+        if not maybe:
+            return False
+        kind, of = "doubt", maybe
+    with archive._db(write=True) as db:
+        if kind == "deleted":
+            db.execute("INSERT OR IGNORE INTO excluded VALUES (?, ?)", (gen, archive._path_sha(rel)))
+        else:
+            db.execute("INSERT OR IGNORE INTO left_out VALUES (?, ?, ?, ?, ?)", (gen, kind, rel, archive._now(), of))
+    if kind == "deleted":
+        archive._note_erased([f"{gen} {archive._path_sha(rel)}"])
+    return True
+
+
 def leave_out(name: str, kind: str, path: str, on: bool, trash: bool = False) -> int:
     """The operator leaves out a folder ("" is the whole instance) or one document: nothing of it enters by itself from now
     on. What is in stays, or with `trash` goes there. Off: it enters again. How many went to the trash."""
@@ -110,13 +245,17 @@ def leave_out(name: str, kind: str, path: str, on: bool, trash: bool = False) ->
     start()
     with archive._db(write=True) as db:
         if on:
-            db.execute("INSERT OR IGNORE INTO left_out VALUES (?, ?, ?, ?)", (gen, kind, path, archive._now()))
+            if kind == "document":
+                db.execute("DELETE FROM left_out WHERE generation=? AND kind<>'folder' AND path=?", (gen, path))
+            db.execute("INSERT OR IGNORE INTO left_out VALUES (?, ?, ?, ?, '')", (gen, kind, path, archive._now()))
             if kind == "folder":                                 # folders kept in it were kept before: all of it stays out
                 db.executemany("DELETE FROM folder WHERE generation=? AND path=?", [
                     (gen, p) for p, in db.execute("SELECT path FROM folder WHERE generation=?", (gen,)).fetchall()
                     if p == path or archive._in(path, p)])
         else:
-            db.execute("DELETE FROM left_out WHERE generation=? AND kind=? AND path=?", (gen, kind, path))
+            db.execute("DELETE FROM left_out WHERE generation=? AND (kind='folder')=? AND path=?", (gen, kind == "folder", path))
+            if kind == "document":
+                db.execute("INSERT INTO left_out VALUES (?, 'in', ?, ?, '')", (gen, path, archive._now()))
             if kind == "folder" and not archive.Rules(db, gen).of(path):       # one around it is left out: this one is not
                 db.execute("INSERT OR IGNORE INTO folder VALUES (?, ?)", (gen, path))
     _next.pop(name, None)
@@ -182,9 +321,11 @@ def _note(name: str, gen: str) -> None:
 
 
 def state() -> dict:
-    """{"on": whether documents enter by themselves yet, "instances": [{instance, documents, archived, waiting, enters, out}]}.
-    `enters`: new documents do, where no folder says otherwise. `out`: [{path, title, why, text}] of those that stay out,
-    why: left_out, deleted, trash, big, or failed, which `text` tells."""
+    """{"on": whether documents enter by themselves yet, "low_space": none does until there is more room,
+    "instances": [{instance, documents, archived, waiting, enters, out}]}.
+    `enters`: new documents do, where no folder says otherwise. `out`: [{path, title, why, text, of}] of those that stay out,
+    why: left_out, deleted, trash, big, failed, which `text` tells, or doubt: it may be one that is left_out, deleted or in
+    the trash (`of`) under a new name, and the operator decides."""
     found, notes = [], _read_notes()
     with archive._db() as db:
         on = archive.Rules(db, "").auto
@@ -193,10 +334,9 @@ def state() -> dict:
             rules = archive.Rules(db, gen, True)
             bound = dict(db.execute("SELECT b.path, d.trashed FROM binding b JOIN document d ON d.id=b.doc WHERE b.generation=?", (gen,)))
             listing, told = docs.listing(name), notes.get(gen, {})
-            trash = archive._from_trash(db, gen, listing)
             one = {"instance": name, "documents": len(listing), "archived": 0, "waiting": 0, "enters": rules.of(""), "out": []}
             for d in listing:
-                rel, why, text = d["path"], "", None
+                rel, why, text, of = d["path"], "", None, None
                 if rel in bound and not bound[rel]:
                     one["archived"] += 1
                     continue
@@ -204,19 +344,20 @@ def state() -> dict:
                     why = "trash"
                 elif archive._path_sha(rel) in rules.gone:
                     why = "deleted"
+                elif rel in rules.held:
+                    why, of = rules.held[rel]
+                    of = of if why == "doubt" else None
                 elif not rules.enters(rel):
                     why = "left_out"
-                elif rel in trash:
-                    why = "trash"
                 elif d["sha"] == "too-big":
                     why = "big"
                 elif told.get(rel, [None])[0] == d["sha"]:
                     why, text = "failed", told[rel][1]
                 if why:
-                    one["out"].append({"path": rel, "title": d["title"], "why": why, "text": text})
+                    one["out"].append({"path": rel, "title": d["title"], "why": why, "text": text, "of": of})
                 else:
                     one["waiting"] += 1
             one["left_out"] = [{"kind": k, "path": p} for k, p in db.execute(
-                "SELECT kind, path FROM left_out WHERE generation=? ORDER BY kind DESC, path", (gen,))]
+                "SELECT kind, path FROM left_out WHERE generation=? AND kind IN ('folder', 'document') ORDER BY kind DESC, path", (gen,))]
             found.append(one)
-    return {"on": on, "instances": found}
+    return {"on": on, "low_space": archive.low_space(), "instances": found}

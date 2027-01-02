@@ -220,10 +220,11 @@ class DocumentArchiveTest(ChatRoutesCase):
         self.assertIn('name="folder" value="plans"', self.get(panel))
         self.post("/archive/folder", instance="wisp", folder="plans", keep="1")
         self.assertIn(leave, self.get(panel))
-        self.assertEqual(archive.folders("wisp"), ["plans"])
+        self.assertEqual(archive.folders("wisp"), ["", "plans"])
         self.assertIn("plans/first.md", archive.ids("wisp"))
         self.post("/archive/folder", instance="wisp", folder="plans", keep="0")
-        self.assertEqual(archive.folders("wisp"), [])
+        self.assertEqual(archive.folders("wisp"), [""])
+        self.assertFalse(archive.enters("wisp", "plans"))
         self.assertIn("plans/first.md", archive.ids("wisp"))
 
     def test_trash_restore_and_delete_for_good(self):

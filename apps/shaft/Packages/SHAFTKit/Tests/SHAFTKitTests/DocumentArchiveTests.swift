@@ -680,10 +680,11 @@ struct DocumentArchiveTests {
 
     @Test func intakeDecodesReasonsAndMutationCount() throws {
         let intake = try decode(ArchiveIntake.self, """
-            {"on":true,"trashed":1,"instances":[{"instance":"example","documents":3,"archived":0,"waiting":1,
+            {"on":true,"low_space":true,"trashed":1,"instances":[{"instance":"example","documents":4,"archived":0,"waiting":1,
               "enters":false,"left_out":[{"kind":"folder","path":""}],"out":[
                {"path":"one.md","title":"One","why":"future_reason","text":null},
-               {"path":"two.md","title":"Two","why":"failed","text":"Could not read the file."}]}]}
+               {"path":"two.md","title":"Two","why":"failed","text":"Could not read the file."},
+               {"path":"three.md","title":"Three","why":"doubt","text":null,"of":"trash"}]}]}
             """)
         let instance = try #require(intake.instances.first)
         #expect(intake.on)
@@ -691,8 +692,10 @@ struct DocumentArchiveTests {
         #expect(!instance.enters)
         #expect(instance.waiting == 1)
         #expect(instance.leftOut.first?.kind == .folder)
-        #expect(instance.out.map(\.why) == [.unknown, .failed])
-        #expect(instance.out.last?.text == "Could not read the file.")
+        #expect(instance.out.map(\.why) == [.unknown, .failed, .doubt])
+        #expect(instance.out[1].text == "Could not read the file.")
+        #expect(instance.out.last?.of == .trash)
+        #expect(intake.lowSpace == true)
     }
 
     @Test func demoUpdatesIntakeAndWholeArchiveGrant() async throws {

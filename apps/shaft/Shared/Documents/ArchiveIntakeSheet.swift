@@ -54,6 +54,14 @@ struct ArchiveIntakeSheet: View {
             List {
                 Text("Every document enters by itself. The files stay where they are.", tableName: "DocumentArchive")
                     .foregroundStyle(Color.textSecondary)
+                if intake?.lowSpace == true {
+                    Label {
+                        Text("Less than 10 GB is free on the server’s disk. New documents wait until there is more room.",
+                             tableName: "DocumentArchive")
+                    } icon: {
+                        Image(systemName: "externaldrive.badge.exclamationmark")
+                    }
+                }
                 LoadWarnings(read.failure, retry: load)
                 if let intake {
                     ForEach(intake.instances) { instance in
@@ -148,7 +156,7 @@ struct ArchiveIntakeSheet: View {
                                 .foregroundStyle(Color.textSecondary)
                         }
                         Spacer()
-                        if excluded.contains(entry.path) {
+                        if entry.why == .doubt || excluded.contains(entry.path) {
                             letIn(row.instance, kind: .document, path: entry.path)
                         }
                     }
@@ -185,6 +193,12 @@ struct ArchiveIntakeSheet: View {
         case .trash: Text("In the archive trash", tableName: "DocumentArchive")
         case .big: Text("Too big", tableName: "DocumentArchive")
         case .failed: entry.text.map { Text($0) } ?? Text("Couldn’t add it", tableName: "DocumentArchive")
+        case .doubt:
+            switch entry.of {
+            case .deleted: Text("It may be a document you deleted, under a new name. Let it in?", tableName: "DocumentArchive")
+            case .trash: Text("It may be a document in the trash, under a new name. Let it in?", tableName: "DocumentArchive")
+            default: Text("It may be a document you left out, under a new name. Let it in?", tableName: "DocumentArchive")
+            }
         case .unknown: Text("Stays out", tableName: "DocumentArchive")
         }
     }

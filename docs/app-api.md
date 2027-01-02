@@ -2173,11 +2173,14 @@ routes of §10.7 Versions, with every version there ever was since it entered.
 **`POST /app/v1/archive/add`** `{"instance", "path"}` → `{"id"}`. With all its versions and comments; one already in
 keeps its id, and comes out of the trash. `409 refused` for a file over 256 KB or not UTF-8.
 
-**`GET /app/v1/archive/intake`** → `{"on": bool, "instances": [{instance, documents, archived, waiting, enters, out, left_out}]}`:
+**`GET /app/v1/archive/intake`** → `{"on": bool, "low_space": bool, "instances": [{instance, documents, archived, waiting, enters, out, left_out}]}`:
 how far the documents that enter by themselves are. `documents` is how many files the instance has, `archived` and
 `waiting` how many of them are in and still to enter. `enters`: its new documents do, where no folder says otherwise.
-`out`: `[{path, title, why, text}]`, those that stay out. `why` is `left_out`, `deleted` (for good), `trash`, `big` or
-`failed`, and `text` then says what went wrong. `left_out`: `[{kind, path}]`, what the operator left out. `on` is false until
+`low_space`: less than 10 GB is free on the server's disk, and nothing enters by itself until there is more.
+`out`: `[{path, title, why, text, of}]`, those that stay out. `why` is `left_out`, `deleted` (for good), `trash`, `big`,
+`failed`, and `text` then says what went wrong, or `doubt`: under a new name it may be a document that is out, and `of` says
+how that one is (`left_out`, `deleted` or `trash`). The operator decides: letting that `document` in with `"out": false`
+ends the doubt, and leaving it out keeps it out. `left_out`: `[{kind, path}]`, what the operator left out. `on` is false until
 the first one enters.
 **`POST /app/v1/archive/intake`** `{"instance", "kind": "folder" or "document", "path", "out": bool, "trash": bool}` → the same with
 `trashed`: int. Leave a folder (`""` is the whole instance) or a document out, or let it in again. What is in stays there, or

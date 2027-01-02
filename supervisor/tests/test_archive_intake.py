@@ -11,6 +11,8 @@ from unittest import mock
 from supervisor import archive, archive_access as aa, archive_intake as intake, core, doc_history as history
 from supervisor.tests import test_archive
 
+LOW_SPACE = archive.low_space                                       # the tests' base has always enough
+
 
 class Base(test_archive.Base):
     def setUp(self):
@@ -251,6 +253,162 @@ class LeaveOutTest(Base):
         self.assertEqual(len(self.of("wisp")), 3)
 
 
+class NewNameTest(Base):
+    """What is out stays out when its file has another name or has changed too."""
+    TEXT = "The boiler was checked in March and the filter is to be changed every spring by the same firm.\n"
+
+    def rename(self, old, new):
+        self.file(new).parent.mkdir(parents=True, exist_ok=True)
+        self.file(old).rename(self.file(new))
+
+    def seen(self, rel="a.md"):
+        history.observe("wisp", {rel: archive.docs.digest("wisp", rel)})
+
+    def doubts(self):
+        return {d["path"]: d["of"] for d in self.state()["out"] if d["why"] == "doubt"}
+
+    def out(self, how):
+        """a.md is out, in that way, and something else is in."""
+        self.doc(self.TEXT, "a.md")
+        self.doc("else\n", "else.md")
+        if how == "left_out":
+            self.seen()
+            intake.leave_out("wisp", "document", "a.md", True)
+        self.fill()
+        if how != "left_out":
+            archive.trash(self.of("wisp")["a.md"]["id"])
+        if how == "deleted":
+            archive.purge(next(d["id"] for d in archive.listing()["documents"] if d["trashed"]))
+
+    def test_a_new_name_lets_nothing_in_and_neither_does_a_change_after_it(self):
+        for how in ("left_out", "deleted", "trash"):
+            with self.subTest(how):
+                self.tearDown()
+                self.setUp()
+                self.out(how)
+                self.rename("a.md", "x/b.md")
+                self.fill()
+                self.assertEqual((set(self.of("wisp")), self.why()), ({"else.md"}, {"x/b.md": how}))
+                self.doc("All of it is new by now.\n", "x/b.md")
+                self.fill()
+                self.rename("x/b.md", "c.md")                        # and once more
+                self.fill()
+                self.assertEqual((set(self.of("wisp")), self.why()), ({"else.md"}, {"c.md": how}))
+
+    def test_one_rewritten_where_it_was_and_then_renamed_is_known(self):
+        for how in ("left_out", "deleted", "trash"):
+            with self.subTest(how):
+                self.tearDown()
+                self.setUp()
+                self.out(how)
+                self.doc("Not a word of before.\n", "a.md")
+                self.fill()
+                self.rename("a.md", "b.md")
+                self.fill()
+                self.assertEqual((set(self.of("wisp")), self.why()), ({"else.md"}, {"b.md": how}))
+
+    def test_one_changed_and_then_renamed_waits_for_the_operator(self):
+        for how in ("left_out", "deleted", "trash"):
+            with self.subTest(how):
+                self.tearDown()
+                self.setUp()
+                self.out(how)
+                self.doc(self.TEXT + "The next visit is in April.\n", "a.md")
+                self.rename("a.md", "b.md")
+                self.doc("Nothing like it, a list of plants for the terrace.\n", "new.md")
+                self.fill()
+                self.assertEqual((set(self.of("wisp")), self.doubts()), ({"else.md", "new.md"}, {"b.md": how}))
+                self.fill()
+                self.assertEqual(self.doubts(), {"b.md": how})
+                intake.leave_out("wisp", "document", "b.md", False)  # the operator lets it in, and it is not asked again
+                self.fill()
+                self.assertEqual((set(self.of("wisp")), self.doubts()), ({"else.md", "new.md", "b.md"}, {}))
+
+    def test_a_copy_and_one_moved_out_of_a_folder_left_out_wait_too(self):
+        self.out("left_out")
+        self.doc(self.TEXT, "copy.md")
+        self.doc("kept apart\n", "drafts/d.md")
+        self.seen("drafts/d.md")
+        intake.leave_out("wisp", "folder", "drafts", True)
+        self.rename("drafts/d.md", "d.md")
+        self.fill()
+        self.assertEqual((set(self.of("wisp")), self.doubts()), ({"else.md"}, {"copy.md": "left_out", "d.md": "left_out"}))
+        shutil.rmtree(history._root("wisp"))                         # letting one in settles nothing of another
+        intake.leave_out("wisp", "document", "d.md", False)
+        self.fill()
+        self.assertEqual((set(self.of("wisp")), self.doubts()), ({"else.md", "d.md"}, {"copy.md": "left_out"}))
+
+    def test_an_empty_file_is_like_no_other(self):
+        self.doc("", "a.md")
+        self.seen()
+        intake.leave_out("wisp", "document", "a.md", True)
+        self.file("a.md").unlink()
+        self.doc("", "b.md")
+        self.fill()
+        self.assertEqual(set(self.of("wisp")), {"b.md"})
+
+    def test_one_back_from_the_trash_goes_on_with_its_file(self):
+        self.out("trash")
+        doc = next(d["id"] for d in archive.listing()["documents"] if d["trashed"])
+        self.rename("a.md", "b.md")
+        self.fill()
+        self.assertEqual(self.why(), {"b.md": "trash"})
+        archive.trash(doc, False)
+        self.fill()
+        self.assertEqual(self.of("wisp")["b.md"]["id"], doc)
+
+    def test_one_deleted_for_good_after_its_file_moved_stays_out_also_once_the_archive_is_lost(self):
+        self.out("trash")
+        copy = archive.backup()
+        self.rename("a.md", "b.md")
+        self.fill()
+        archive.purge(next(d["id"] for d in archive.listing()["documents"] if d["trashed"]))
+        self.assertEqual(self.why(), {"b.md": "deleted"})
+        archive._path().unlink()
+        archive.restore(copy)
+        self.fill()
+        self.assertEqual((set(self.of("wisp")), self.why()), ({"else.md"}, {"b.md": "deleted"}))
+
+    def test_what_was_found_stays_known_in_a_backup_and_in_the_exported_folder(self):
+        self.out("left_out")
+        copy = archive.backup()
+        self.doc(self.TEXT + "The next visit is in April.\n", "a.md")
+        self.rename("a.md", "b.md")
+        self.fill()
+        out = Path(self.base) / "out"
+        archive.export(out)
+        shutil.rmtree(history._folder("wisp", "a.md"))
+        for source in (copy, out):
+            with self.subTest(source.name):
+                if source == out:
+                    archive.trash(self.of("wisp")["else.md"]["id"])
+                    archive.purge(next(d["id"] for d in archive.listing()["documents"] if d["trashed"]))
+                archive.restore(source)
+                self.fill()
+                self.assertEqual(self.doubts(), {"b.md": "left_out"})
+
+
+class RoomTest(Base):
+    def test_nothing_enters_by_itself_with_too_little_room_and_it_goes_on_once_there_is(self):
+        self.doc("a\n", "a.md")
+        self.fill()
+        self.doc("b\n", "b.md")
+        self.doc("a changed\n", "a.md")
+        with mock.patch.object(archive, "low_space", return_value=True):
+            archive.sync("wisp")
+            self.fill()
+            state = intake.state()
+        self.assertEqual((set(self.of("wisp")), state["low_space"], state["instances"][0]["waiting"]), ({"a.md"}, True, 1))
+        self.assertEqual(archive.read(self.of("wisp")["a.md"]["id"])["text"], "a changed\n")
+        self.fill()
+        self.assertEqual((set(self.of("wisp")), intake.state()["low_space"]), ({"a.md", "b.md"}, False))
+
+    def test_it_looks_at_the_disk(self):
+        for free, low in ((9 * 10 ** 9, True), (11 * 10 ** 9, False)):
+            with mock.patch.object(archive.shutil, "disk_usage", return_value=mock.Mock(free=free)):
+                self.assertEqual(LOW_SPACE(), low)
+
+
 class WhoSeesTest(Base):
     def sees(self, name):
         with mock.patch.object(core, "log"):
@@ -359,6 +517,24 @@ class WhoSeesTest(Base):
         self.assertEqual(aa.sees_new("wisp"), [])
         self.assertEqual({s["id"]: s["keeps"] for s in aa.access("moth")["sections"]}[self.section], [])
 
+    def test_the_first_turn_after_an_update_shows_nothing_new(self):
+        """The bug: sync took a new file of a folder kept before into the old section, ahead of the first document that
+        entered by itself."""
+        for restored in (False, True):
+            with self.subTest(restored=restored):
+                archive.keep_folder("wisp", "reports", True)
+                if restored:
+                    copy = archive.backup()
+                    archive.restore(copy)
+                self.old_grant()
+                self.doc("secret\n", "reports/new.md")
+                archive.tick({}, mock.Mock())
+                new = self.of("wisp")["reports/new.md"]
+                self.assertTrue(new["private"])
+                self.assertNotIn(new["id"], self.sees("moth") or [])
+                self.tearDown()
+                self.setUp()
+
     def test_one_section_given_by_name_says_that_new_ones_enter_it(self):
         self.doc("x\n", "new.md")
         self.fill()
@@ -420,6 +596,20 @@ class KeptTest(Base):
         self.doc("b\n", "x/b.md")
         self.fill()
         self.assertEqual(set(self.of("wisp")), {"plan.md"})
+
+    def test_a_backup_put_back_keeps_a_folder_out_with_all_that_was_kept_in_it(self):
+        self.doc("a\n")
+        archive.keep_folder("wisp", "reports", True)
+        self.fill()
+        copy = archive.backup()
+        intake.leave_out("wisp", "folder", "", True)
+        intake.leave_out("wisp", "folder", "open", False)            # let in since: that holds too
+        archive.restore(copy)
+        for rel in ("reports/b.md", "open/c.md"):
+            self.doc(rel, rel)
+        archive.sync("wisp")
+        self.fill()
+        self.assertEqual(set(self.of("wisp")), {"plan.md", "open/c.md"})
 
     def test_an_emptied_section_stays_the_same_one(self):
         self.doc("a\n")

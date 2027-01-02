@@ -2686,7 +2686,7 @@ class DocsTest(AppTest):
         [v] = self.get(f"/app/v1/archive/versions?id={doc}")["versions"]
         self.assertEqual(self.get(f"/app/v1/archive/version?id={doc}&n={v['id']}")["text"], text)
         kept = post("folder", {"instance": "wisp", "folder": "q4", "keep": True})
-        self.assertEqual(kept, {"added": 1, "folders": ["q4"]})
+        self.assertEqual(kept, {"added": 1, "folders": ["", "q4"]})
         refused("change", {"id": doc, "action": "delete"}, 409, "refused")
         post("change", {"id": doc, "action": "trash"})
         post("change", {"id": doc, "action": "delete"})
@@ -2711,7 +2711,7 @@ class DocsTest(AppTest):
         self.assertEqual((before["on"], mine(before)["documents"], mine(before)["archived"], mine(before)["enters"]), (False, 2, 0, True))
         state = out()
         self.assertEqual((state["on"], state["trashed"]), (True, 0))
-        self.assertEqual(mine(state)["out"], [{"path": "plan.md", "title": "plan.md", "why": "left_out", "text": None}])
+        self.assertEqual(mine(state)["out"], [{"path": "plan.md", "title": "plan.md", "why": "left_out", "text": None, "of": None}])
         self.assertEqual(mine(state)["left_out"], [{"kind": "document", "path": "plan.md"}])
         page = self.get("/app/v1/docs/wisp")["archive"]
         self.assertEqual((page["by_itself"], page["left_out"]), (True, [{"kind": "document", "path": "plan.md"}]))
