@@ -40,6 +40,14 @@ public struct MailEdit: Codable, Sendable, Equatable {
         subject = draft.subject
         text = draft.text
     }
+
+    /// This edit, read when Send was pressed, with the message as `current` has it once dictation's last words are in.
+    /// The addresses and the subject are never dictated: a change there after Send is the system's.
+    public func finished(by current: MailEdit) -> MailEdit {
+        var edit = self
+        edit.text = current.text
+        return edit
+    }
 }
 
 public struct ChoiceAnswerRequest: Codable, Sendable, Equatable {

@@ -793,7 +793,7 @@ struct CommentComposer: View {
             let finished = await dictation.finishForSend(timeout: .seconds(4))
             guard submitted else { return }                     // cancelled
             let heard = !dictating || finished && dictation.wroteWords
-            // With the sheet gone nobody can press Send again: what is written goes.
+            // Swiped away, the comment still goes: Send was pressed, and nobody can press it again. Only Cancel stops it.
             guard !empty, heard || entry.gone else {
                 entry.heardNothing = !heard
                 entry.submitted = false

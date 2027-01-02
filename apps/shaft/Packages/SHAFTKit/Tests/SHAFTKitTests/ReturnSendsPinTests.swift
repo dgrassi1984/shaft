@@ -47,6 +47,11 @@ struct ReturnSendsPinTests {
         let comment = try source("Documents/CommentViews.swift")
         #expect(comment.contains("dictation.hold($entry.text) }\n        entry.submitted = true"))
         #expect(try source("Artifacts/ArtifactsPanel.swift").contains("draft.finishing = false\n        draft.dictation.putBackHeld()"))
+        // A mail goes with the addresses and the subject read at Send.
+        let mail = try source("Feed/MailDraftCard.swift")
+        #expect(mail.contains("let atSend = edit\n        dictation.hold(binding(\\.text))\n        finishing = true"))
+        #expect(mail.contains("let current = atSend.finished(by: edit)"))
+        #expect(mail.contains("guard !finishing || key == \\.text else { return }"))
         // Cancel while a rating waits for its last words sends nothing.
         #expect(try source("Chat/ChatSheets.swift").contains("finishForSend(timeout: .seconds(4)), !cancelled else"))
         #expect(field.contains("held.wrote(value)"))

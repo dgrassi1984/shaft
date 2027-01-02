@@ -218,7 +218,7 @@ struct RatingSheet: View {
         return "Sent, it goes with your next message in this chat (or to its inbox); kept, it stays with you."
     }
 
-    /// A rating that waits for its last words is not sent after Cancel.
+    /// A rating that waits for its last words is not sent after Cancel. Swiped away, it still is: Send was pressed.
     private func cancel() {
         cancelled = true
         dictation.stopNow()

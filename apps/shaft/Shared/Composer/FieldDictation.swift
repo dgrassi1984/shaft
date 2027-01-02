@@ -525,6 +525,8 @@ final class FieldDictation {
     func gone() {
         buttons -= 1
         guard buttons <= 0 else { return }
+        // Swiped away while Send waits for the last words, a comment or a rating still goes: Send was already pressed.
+        // Cancel is what stops it, with stopNow.
         if chat == nil, awaited > 0 { return }
         #if os(macOS)
         if chat != nil { return }
