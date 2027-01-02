@@ -77,11 +77,14 @@ public struct WidgetLoader: Sendable {
         var page: WidgetPage?
         var fetchedAt: Date
         var tickFailedAt: Date?
+        var tickFailedText: String?
 
-        /// A refused tick is told by the loads right after it.
+        /// A failed tick is told by the loads right after it, unless the item is no longer open: a slow one was kept.
         func content(at now: Date, failure: WidgetPageFailure? = nil) -> WidgetPageContent {
             guard var page else { return .gone }
-            page.tickFailed = tickFailedAt.map { abs(now.timeIntervalSince($0)) < 60 } ?? false
+            if let tickFailedAt, let tickFailedText {
+                page.tickFailed = abs(now.timeIntervalSince(tickFailedAt)) < 60 && page.items.contains(tickFailedText)
+            }
             return .page(page, fetchedAt: fetchedAt, failure: failure)
         }
     }
@@ -216,7 +219,8 @@ public struct WidgetLoader: Sendable {
                         if let previous, previous.fetchedAt > requestedAt {
                             content = previous.content(at: requestedAt)
                         } else {
-                            let page = KeptPage(page: received, fetchedAt: requestedAt, tickFailedAt: previous?.tickFailedAt)
+                            let page = KeptPage(page: received, fetchedAt: requestedAt, tickFailedAt: previous?.tickFailedAt,
+                                                tickFailedText: previous?.tickFailedText)
                             var pages = kept.pages ?? [:]
                             pages[ref.id] = page
                             kept.pages = pages
@@ -245,7 +249,10 @@ public struct WidgetLoader: Sendable {
             page = try await client.tickWidgetItem(ref, text: text, rev: rev)
         } catch {
             let failedAt = Date.now
-            update(credential, now: failedAt) { $0.pages?[ref.id]?.tickFailedAt = failedAt }
+            update(credential, now: failedAt) {
+                $0.pages?[ref.id]?.tickFailedAt = failedAt
+                $0.pages?[ref.id]?.tickFailedText = text
+            }
             throw error
         }
         // Dated when it was asked for: a page asked for later is newer, even if this answer comes after it.

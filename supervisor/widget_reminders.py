@@ -79,7 +79,7 @@ def overlay(name, summary, *, ticked=None, deadline=None):
     rows = summary.get("items", [])
     if not any("reminder" in item for item in rows):
         return summary
-    counts = Counter(item["text"] for item in rows)
+    counts = Counter(ar.normalize(item["text"]) for item in rows)
     matches = {}
     try:
         grants = core.apple_reminders_grants(name)
@@ -92,7 +92,7 @@ def overlay(name, summary, *, ticked=None, deadline=None):
             row = _match(item, matches)
             if item["text"] == ticked or (row and row["completed"]):
                 item = {**item, "done": True}
-            elif row and not item.get("done") and counts[item["text"]] == 1:
+            elif row and not item.get("done") and not row.get("repeats") and counts[ar.normalize(item["text"])] == 1:
                 eligible.append(item["text"])
             shown.append(item)
     except _reader_errors:
@@ -107,7 +107,7 @@ def tick(name, slug, text, rev):
         raise page_draw.Changed("The page changed.")
     summary, mtime, problem, _ = artifacts.widget(name, slug, found)
     rows = summary.get("items", [])
-    named = [item for item in rows if item["text"] == text]
+    named = [item for item in rows if ar.normalize(item["text"]) == ar.normalize(text)]
     if problem or _revision(rows) != rev or len(named) != 1 or "reminder" not in named[0]:
         raise page_draw.Changed("The widget summary changed.")
     deadline = time.monotonic() + READ_S
@@ -117,7 +117,8 @@ def tick(name, slug, text, rev):
         row = _match(named[0], _snapshot(allowed, named, deadline)) if grants else None
     except _reader_errors:
         raise page_draw.NotDrawn("Apple Reminders did not answer") from None
-    if row is None:
+    # A repeating reminder keeps its id for the next time: a tap sent twice would complete that too
+    if row is None or row.get("repeats"):
         raise page_draw.Changed("The reminder changed or is no longer available.")
     if not row["completed"]:
         with core.apple_reminders_lock(name):
@@ -130,4 +131,4 @@ def tick(name, slug, text, rev):
                     raise ValueError
             except _reader_errors:
                 raise page_draw.NotTicked("Apple Reminders did not confirm the tick. Read the list before trying again.") from None
-    return found["title"], overlay(name, summary, ticked=text, deadline=deadline), mtime
+    return found["title"], overlay(name, summary, ticked=named[0]["text"], deadline=deadline), mtime

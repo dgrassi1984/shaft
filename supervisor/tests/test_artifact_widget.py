@@ -172,6 +172,24 @@ class WidgetTest(test_app_api.AppTest):
         self.assertEqual((done["items"], done["done_items"], done["tickable"]), ([], ["Milk"], []))
         self.assertEqual(len(self.edit_calls()), 1)
 
+    def test_a_repeating_reminder_is_not_ticked_from_the_widget(self):
+        self.grant_reminders("*")
+        self.reminder_summary(("Milk", "abcdefgh"), ("Bread", "ijklmnop-2"))
+        rev = self.get(self.widget_url)["rev"]
+        self.reminders[0]["repeats"] = True
+        got = self.get(self.widget_url)
+        self.assertEqual((got["items"], got["tickable"]), (["Milk", "Bread"], ["Bread"]))
+        self.error(self.api(self.tick_url, "POST", {"slug": "wish", "text": "Milk", "rev": rev}), 409, "changed")
+        self.assertEqual(self.edit_calls(), [])
+
+    def test_titles_that_differ_only_in_case_are_not_ticked(self):
+        self.grant_reminders("*")
+        self.reminder_summary(("Milk", "abcdefgh"), ("milk", "abcdefgh"), ("Bread", "ijklmnop-2"))
+        got = self.get(self.widget_url)
+        self.assertEqual(got["tickable"], ["Bread"])
+        self.error(self.api(self.tick_url, "POST", {"slug": "wish", "text": "Milk", "rev": got["rev"]}), 409, "changed")
+        self.assertEqual(self.edit_calls(), [])
+
     def test_reminder_reader_permission_failure_and_write_failure(self):
         self.grant_reminders("l1")
         self.reminder_summary(("Milk", "abcdefgh"))

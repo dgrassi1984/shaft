@@ -2455,7 +2455,8 @@ It reads the instance's current Apple Reminders grants and matches the id and ti
 match succeeds. For an open match, the signed reader checks the list grant, writability and title before
 completing the reminder by its full id. Use an up-to-date SHAFT app on the server Mac for this title check.
 The server sends the change once and requests a widget refresh on success. The response shows the item as
-done even if the reader still returns it as open or has advanced a repeating reminder to its next occurrence.
+done even if the reader still returns it as open. A repeating reminder is never in `tickable`: it keeps its id for the
+next time, so a tap sent twice would complete that too. Titles that differ only in case count as the same text.
 Other items can still be ticked with the same revision while the publication stays the same.
 
 A changed publication, duplicate text or missing match gives `409 changed`. A reader failure during the

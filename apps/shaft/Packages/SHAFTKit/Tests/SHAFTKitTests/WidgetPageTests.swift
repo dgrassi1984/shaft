@@ -166,6 +166,10 @@ struct WidgetPageTests {
         }
         #expect(await says(at: .now) == true)
         #expect(await says(at: .now.addingTimeInterval(120)) == false)
+        f.server.setAnswer { _ in
+            .json(200, #"{"kind":"artifact","title":"Done","text":"","items":["Bread"],"done_items":["Milk"],"open":1,"done":1,"updated":null,"problem":""}"#)
+        }
+        #expect(await says(at: .now) == false)          // it was kept after all
     }
 
     @Test func unreachableTickKeepsThePage() async throws {

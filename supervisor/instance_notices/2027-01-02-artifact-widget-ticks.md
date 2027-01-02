@@ -10,4 +10,5 @@ the operator opens the page to use it.
 
 For Apple Reminders, give each item of `SHAFT.widget` a `reminder` id and use the exact reminder title as its
 `text`. The id can be a unique prefix of at least eight characters. When the operator ticks the item, SHAFT
-completes it in Apple Reminders, in the lists you were granted. Each item needs a distinct title.
+completes it in Apple Reminders, in the lists you were granted. Each item needs a distinct title. A repeating
+reminder cannot be ticked there.
