@@ -171,7 +171,7 @@ private struct ArtifactPageBody: View {
         case "empty":
             ("doc", String(localized: "This page has no text to show here.", table: "ArtifactWidget"))
         case "no_browser":
-            ("globe", String(localized: "To read this page, the Mac needs SHAFT's browser. Run shaft browser install on the Mac.", table: "ArtifactWidget"))
+            ("globe", String(localized: "To read this page, the Mac needs SHAFT's browser: shaft browser install", table: "ArtifactWidget"))
         case "no_summary":
             ("doc.richtext", String(localized: "This kind of page has no summary. Tap to open it.", table: "ArtifactWidget"))
         default:
@@ -1031,11 +1031,13 @@ private struct AllDoneBadge: View {
                         .font(compact ? .subheadline.weight(.semibold) : .headline.weight(.semibold))
                         .foregroundStyle(palette.primary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                     if let done, done > 0 {
                         Text("\(done) done", tableName: "ArtifactWidget")
                             .font((compact ? Font.caption : .subheadline).monospacedDigit())
                             .foregroundStyle(palette.secondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
                 }
             }

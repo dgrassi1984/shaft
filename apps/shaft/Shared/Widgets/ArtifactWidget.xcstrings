@@ -299,12 +299,12 @@
         }
       }
     },
-    "To read this page, the Mac needs SHAFT's browser. Run shaft browser install on the Mac.": {
+    "To read this page, the Mac needs SHAFT's browser: shaft browser install": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Per leggere questa pagina, sul Mac serve il browser di SHAFT. Esegui shaft browser install sul Mac."
+            "value": "Per leggere questa pagina, sul Mac serve il browser di SHAFT: shaft browser install"
           }
         }
       }
