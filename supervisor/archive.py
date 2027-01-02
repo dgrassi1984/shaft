@@ -620,6 +620,13 @@ class Rules:
         return self.of("") or any(self.folders.values())
 
 
+def decided(db, gen: str, rel: str) -> str:
+    """"in" or "out" where the operator said so of this file or its folder, "" where they did not. Asked in the transaction
+    that writes what a scan found: what they said while it looked wins."""
+    rules = Rules(db, gen, True)
+    return "in" if rel in rules.let else "" if rules.enters(rel) else "out"
+
+
 def _new(name: str, gen: str, calm: float, leaving: bool, auto: bool | None = False) -> list[dict]:
     """The files that are to enter now, the last changed first. `auto`: also those no kept folder brings (None: once any do).
     `leaving`: the instance is about to go, so nothing waits for where it came from to be settled."""
@@ -1119,7 +1126,8 @@ def _move(name: str, gen: str, doc: str, old: str, rel: str, sure: tuple[str, st
         with _db(write=True) as db:
             if db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
                 raise Refused(f"{docs.DIR}/{rel} is already another document of the archive")
-            if sure and sure != (_head(db, doc)[1], db.execute("SELECT section FROM document WHERE id=?", (doc,)).fetchone()[0]):
+            there = sure and db.execute("SELECT section FROM document WHERE id=? AND trashed IS NULL", (doc,)).fetchone()
+            if sure and (not there or sure != (_head(db, doc)[1], there[0]) or decided(db, gen, rel)):
                 raise Busy("it changed meanwhile: it is looked at again")
             _put(db, doc, epoch, rows)
             db.execute("DELETE FROM left_out WHERE generation=? AND kind<>'folder' AND path=?", (gen, rel))

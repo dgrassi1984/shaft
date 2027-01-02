@@ -105,7 +105,8 @@ def _follow(name: str, gen: str, until: float) -> None:
         if rel in calm and rules.enters(rel) and not known(name, gen, calm[rel], out):       # one that is out may say the same
             if doc not in sure:
                 with archive._db(write=True) as db:
-                    db.execute("INSERT OR IGNORE INTO left_out VALUES (?, 'doubt', ?, ?, 'moved')", (gen, rel, archive._now()))
+                    if not archive.decided(db, gen, rel):
+                        db.execute("INSERT OR IGNORE INTO left_out VALUES (?, 'doubt', ?, ?, 'moved')", (gen, rel, archive._now()))
                 continue
             try:
                 archive.moved(doc, rel, last[doc])
@@ -254,6 +255,8 @@ def known(name: str, gen: str, d: dict, outside: tuple[list[Gone], dict[str, str
             return False
         kind, of = "doubt", maybe
     with archive._db(write=True) as db:
+        if said := archive.decided(db, gen, rel):                # by the operator, while this was being looked at
+            return said == "out"
         if kind == "deleted":
             db.execute("INSERT OR IGNORE INTO excluded VALUES (?, ?)", (gen, archive._path_sha(rel)))
         else:
