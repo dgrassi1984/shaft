@@ -453,7 +453,11 @@ class PositionTest(AppTest):
     def test_a_draft_made_since_the_first_piece_is_of_the_same_message(self):
         """Bug guarded (pre-gate review): "write hi to Ann", then "in Italian", let the draft go that nobody had seen."""
         self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "in Italian", "please do")), TS)
-        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "send it", resumed=60)), "")
+        # "ok" over an answer of which nothing was heard is no piece of the message, and confirms nothing of it either.
+        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "ok")), TS)
+        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "in Italian", "thanks")), TS)
+        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "send it", heard="I wrote it.")), "")
+        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "send it", surface={"on": "iphone"})), "")
 
     def test_a_message_that_goes_on_after_a_pause_in_the_car_is_read_whole(self):
         chat = self.paused("Book the table", "for four", "on Friday")

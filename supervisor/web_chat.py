@@ -1999,11 +1999,18 @@ def _went_on(chat: dict) -> tuple[set[int], dict[int, str]]:
 
 
 def message_began(chat: dict) -> str:
-    """When the operator began the message being answered, if it was said in pieces ("" when not): what was made since
-    then, they had not seen when they spoke."""
-    last = next((t for t in reversed(chat.get("turns") or [])
-                 if t["role"] == "user" and not (t.get("retried") or t.get("hidden"))), {})
-    return (last.get("went_on") or {}).get("began", "")
+    """Since when what was made is unknown to the operator, though they have spoken again ("" when they know of it): the
+    message being answered was said in pieces, or in the car over answers of which they had heard nothing ("ok" then
+    confirms none of them)."""
+    seen = [t for t in chat.get("turns") or [] if not (t.get("retried") or t.get("hidden"))]
+    last = k = max((i for i, t in enumerate(seen) if t["role"] == "user"), default=-1)
+    if k < 0:
+        return ""
+    while (k >= 2 and _said_in_car(seen[k]) and seen[k - 1]["role"] != "user" and seen[k - 2]["role"] == "user"
+           and (position := _valid_spoken(seen[k - 1])) and not position["text"].strip()):
+        k -= 2
+    first = seen[k]
+    return (first.get("went_on") or {}).get("began") or ("" if k == last else first.get("sent_at") or first["ts"])
 
 
 def _whole(before: str, turn: dict) -> str:
