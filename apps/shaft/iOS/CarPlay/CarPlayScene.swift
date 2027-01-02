@@ -69,6 +69,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         connectedAt = nil
         UXLog.shared.record(.notice, "car_disconnected", ms: ms, surface: .carplay)
         UXApp.carDisconnected(templateApplicationScene)
+        if let model = shown?.model, !model.closed, let session = model.session, let startedAt = model.startedAt {
+            ReadAloudRequests.shared.carHandoff = CarHandoff(instance: model.instance, cid: session.conversationID,
+                                                             time: .now, startedAt: startedAt, state: session.state)
+        }
         shown?.stop()
         if let model = shown?.model { Task { await model.close(surface: .carplay) } }
         interface = nil

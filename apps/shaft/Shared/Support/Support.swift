@@ -5,7 +5,7 @@ import UIKit
 import AppKit
 #endif
 
-// Small things every shared view uses: how times read, the clipboard, announcements, and the platform seams that are
+// Small things every shared view uses: how times read, announcements, and the platform seams that are
 // one line each. The bigger seams (the composer's text view, selectable text) have their own files.
 
 enum Stamp {
@@ -36,17 +36,6 @@ enum Stamp {
         let seconds = max(0, Int(now.timeIntervalSince(start)))
         let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60)
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
-    }
-}
-
-enum Clipboard {
-    static func copy(_ text: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = text
-        #else
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #endif
     }
 }
 

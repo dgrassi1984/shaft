@@ -290,7 +290,7 @@ class AccessTest(unittest.TestCase):
                 self.assertEqual(path.read_text(), '{"off": ' + value + "}")
         for valid in ('{}', '{"off": null}', '{"off": []}'):
             path.write_text(valid)
-            self.assertEqual(core.tool_access("wisp"), (set(), {}))
+            self.assertEqual(core.tool_access("wisp"), (set(), {}, set()))
 
     def test_a_grant_that_was_not_understood_is_not_replaced(self):
         """Bug guarded (review): a section of the wrong shape read as no grants, and a new grant took its place."""

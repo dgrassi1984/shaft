@@ -45,6 +45,8 @@
   own accounts. Only the extension receives the value when it checks or fills the field. The supervisor marks it used
   before dispatch. Account creation, changes and use on a new host require approval. The tab shows who is using it,
   with a Stop that holds for that run.
+- An instance writes in a folder of the operator's only where the operator allowed it for that folder (`shaft share --write`), never elsewhere:
+  read-only is the default, only the operator changes it, and the sandbox enforces it (`sandbox._shared`).
 - Changes an instance should know about ship an instance notice in the same PR (docs/deploy.md, "Cutting a release").
 - Design history (plans, reviews, bake-off results) lives in the gitignored private/ folder (private/docs/plans/ for
   the plans). Tracked files never cite it, name a real instance or describe what the operator uses SHAFT for

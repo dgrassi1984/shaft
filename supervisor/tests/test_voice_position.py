@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
 from unittest import mock
 
-from supervisor import broker, runner, web_chat, web_views
+from supervisor import broker, runner, spoken_words, web_chat, web_views
 from supervisor.tests.test_app_api import AppTest, CID, turn
 from supervisor.tests.test_voice_session import WarmFixture
 from supervisor.tests.test_voice_stream import VoiceTest, voice_turn
@@ -24,6 +27,7 @@ class PositionTest(AppTest):
     def setUp(self):
         super().setUp()
         self.enterContext(mock.patch.object(web_chat, "_warm_requests", {}))
+        self.enterContext(mock.patch.object(web_chat, "_cut_here", {}))
         self.enterContext(mock.patch.object(web_chat, "_voice_audio_trim_at", web_chat.VOICE_AUDIO_TRIM_BYTES))
 
     def running(self):
@@ -322,6 +326,287 @@ class PositionTest(AppTest):
         chat = self.interrupted(why="stop")
         chat["turns"].append(turn("user", TS, "Go on", via="voice"))
         self.assertNotIn(web_chat.NOT_SPOKEN_NOTE, [m["content"] for m in web_chat._api_messages(chat)])
+
+    # In the car a pause ends the message while the operator only stopped to think: what they say next, before a word of the
+    # answer was heard, completes it. Taken as a message of its own, the answer missed the first half.
+    CAR = {"on": "carplay"}
+
+    def paused(self, *said, content="", why="speech", heard="", surface=None, resumed=2, came=5, close=False, **answer):
+        """What was said in the car, each piece but the last followed by an answer cut before it was heard: the operator
+        spoke again after `resumed` seconds, and that piece came `came` seconds later. `close`: Talk was closed between."""
+        at, chat = datetime.fromisoformat(TS), self.chat([])
+        for k, words in enumerate(said):
+            piece = turn("user", at.isoformat(), words, shown=words, via="voice", surface=surface or self.CAR, mid=f"m{k}")
+            if went_on := web_chat._goes_on(chat, piece):
+                piece["went_on"] = went_on
+            chat["turns"].append(piece)
+            if k < len(said) - 1:
+                at += timedelta(seconds=resumed)
+                chat["turns"].append(turn(
+                    "assistant", TS, content, **{"note": "stopped by you", "note_kind": "stopped", "reply_id": f"r{k}", **answer},
+                    spoken={"text": heard, "chars": 0, "exact": True, "why": why, "at": at.isoformat()}))
+                web_chat._talked_over(CID, {"why": why, "reply": f"r{k}"}, None)
+                if close:
+                    web_chat._cut_here.pop(CID)
+                at += timedelta(seconds=came)
+        web_chat.save(chat)
+        return chat
+
+    def joined(self, *said, **kw):
+        return self.said(self.paused(*said, **kw))[-1]["content"] == " ".join(said)
+
+    def test_words_that_stand_alone_are_never_joined(self):
+        """Bug guarded (pre-gate review): "write to Ann that I am coming", then "no", was read as one sentence."""
+        self.assertTrue(self.joined("Scrivi ad Anna", "che arrivo"))
+        for second in ("no", "No.", "stop", "Basta!", "ok", "lascia stare", "Lascia stare, grazie", "anzi no", "Lasciamo stare.", "fa niente", "no, non scriverle", "sì",
+                       "never mind", "forget it", "wait"):
+            with self.subTest(second=second):
+                self.assertFalse(self.joined("Scrivi ad Anna che arrivo", second))
+        for first in ("Sì", "ok", "Va bene.", "No, grazie", "yes"):
+            with self.subTest(first=first):
+                self.assertFalse(self.joined(first, "scrivi ad Anna"))
+
+    def test_the_apps_and_the_server_know_the_same_words(self):
+        source = next(Path(__file__).resolve().parents[2].glob("apps/shaft/**/Voice/SpokenNoise.swift")).read_text()
+        listed = source.split("static let interrupting: Set<String> = [", 1)[1].split("]", 1)[0]
+        self.assertEqual(set(re.findall(r'"([^"]+)"', listed)), spoken_words.INTERRUPTING)
+
+    def test_only_what_is_said_within_seconds_in_the_same_talk_is_joined(self):
+        """Bug guarded (pre-gate review): a message nine minutes later was joined, also after Talk was closed or the server
+        restarted."""
+        self.assertTrue(self.joined("Book the table", "for four", resumed=3))
+        for case in ({"resumed": 4}, {"resumed": 540}, {"came": 540}, {"came": 10}, {"close": True}):
+            with self.subTest(**case):
+                self.assertFalse(self.joined("Book the table", "for four", **case))
+
+    def test_closing_talk_forgets_what_was_cut_in_it(self):
+        chat = self.paused("Book the table", "")
+        chat["turns"].pop()
+        web_chat.save(chat)
+        self.assertEqual(web_chat._may_go_on(chat)["said"], "Book the table")
+        with mock.patch.object(web_chat, "_run_voice_warm"):
+            web_chat.schedule_voice_warm(chat, "", True)
+        self.assertEqual(web_chat._may_go_on(chat), {})
+        web_chat._talked_over(CID, {"why": "speech", "reply": "r0"}, web_chat._warm_requests[CID])   # reported after it
+        self.assertEqual(web_chat._may_go_on(chat), {})
+
+    def test_two_words_sent_as_one_confirm_no_unheard_draft(self):
+        """Bug guarded (pre-gate review): "ok" and "thanks", joined while the reply stopped, passed."""
+        chat = self.paused("Write hi to Ann", "")
+        chat["turns"].pop()
+        chat["queued"] = [turn("user", TS, w, shown=w, via="voice", surface=self.CAR, mid=w) for w in ("ok", "thanks")]
+        self.assertTrue(web_chat._flush_queue(chat))
+        self.assertEqual(chat["turns"][-1]["shown"], "ok\n\nthanks")
+        self.assertEqual(web_chat.message_began(chat), TS)
+
+    def test_an_answer_nobody_says_was_heard_counts_as_unheard_in_the_car(self):
+        """Bug guarded (pre-gate review): without a network the app never says what was heard."""
+        chat = self.paused("Write hi to Ann", "ok")
+        answer = chat["turns"][1]
+        del answer["spoken"]
+        self.assertEqual(web_chat.message_began(chat), TS)
+        answer["position_reported"] = True                       # heard to its end
+        self.assertEqual(web_chat.message_began(chat), "")
+        del answer["position_reported"]
+        chat["turns"][0]["heard"] = {"total_s": 3}
+        self.assertEqual(web_chat.message_began(chat), "")
+
+    def test_a_clear_request_or_a_new_talk_ends_the_wait(self):
+        """Bug guarded (pre-gate review): "send that draft", two hours later in another Talk, was refused."""
+        later = {"resumed": 7200}
+        for words in ("send that draft", "Send it now, please.", "Yes, send it.", "send", "manda quella bozza", "Mandala pure.", "invialo",
+                      "Sì, manda il messaggio adesso", "ok spedisci", "Va bene, inviala, grazie"):
+            with self.subTest(words=words):
+                self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", words, **later)), "")
+        for words in ("ok", "in Italian", "l'hai mandata?", "una domanda",
+                      # forbidden or put off, done by himself, asked, or about something else
+                      "non inviarla", "non mandarla ancora", "aspetta a mandarla", "prima di inviarla cambiala", "don't send it",
+                      "do not send it", "no, mandala", "mandala domani", "send it later", "la mando io", "I'll send it myself",
+                      "la manda Anna", "la mandi?", "la mandi", "manda quella bozza?", "did you send it?", "send it?",
+                      "mandami il meteo", "manda un messaggio a Bob", "send me the weather", "mandarino"):
+            with self.subTest(words=words):
+                chat = self.paused("Write hi to Ann", words, **later)
+                self.assertEqual(web_chat.message_began(chat), TS)
+                chat["turns"][1]["talk_closed"] = "after"
+                self.assertEqual(web_chat.message_began(chat), "")
+        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "and send it")), TS)     # a piece: the same message
+
+    def test_a_piece_still_queued_is_no_newer_than_its_first_words(self):
+        """Bug guarded (pre-gate review): until it went it counted as words after a correction made from the first piece."""
+        from supervisor import superseded
+        chat = self.paused("Never write to Ann", "")
+        chat["turns"].pop()
+        late = (datetime.fromisoformat(TS) + timedelta(seconds=4)).isoformat()
+        rule = {"when": (datetime.fromisoformat(TS) + timedelta(seconds=1)).isoformat()}
+        for words, want in (("about work", []), ("no", ["no"])):
+            with self.subTest(words=words):
+                chat["queued"] = [turn("user", late, words, shown=words, via="voice", surface=self.CAR, mid="q")]
+                web_chat.save(chat)
+                self.assertEqual([w["text"] for w in superseded.words_since("wisp", rule)], want)
+
+    def test_what_was_queued_while_the_reply_stopped_goes_on_too_unless_a_piece_stands_alone(self):
+        for pieces, want in ((("for four", "on Friday"), True), (("for four", "no"), False)):
+            with self.subTest(pieces=pieces):
+                chat = self.paused("Book the table", "")
+                chat["turns"].pop()
+                at = (datetime.fromisoformat(TS) + timedelta(seconds=4)).isoformat()
+                chat["queued"] = [turn("user", at, w, shown=w, via="voice", surface=self.CAR, mid=w) for w in pieces]
+                self.assertTrue(web_chat._flush_queue(chat))
+                self.assertEqual(bool(chat["turns"][-1].get("went_on")), want)
+                self.assertEqual(web_chat._said_in_car(chat["turns"][-1]), want)       # nor does it begin a longer one
+
+    def test_the_rest_of_a_message_is_joined_as_it_arrives(self):
+        """The whole way: the app's report of the cut, then the message it sends."""
+        for words, want in (("for four", "Book the table for four"), ("no", "no")):
+            with self.subTest(words=words), mock.patch.object(web_chat, "_start"), \
+                    mock.patch.object(web_chat, "_warm_after_position"), mock.patch.object(web_chat, "_now") as now:
+                self.chat([turn("user", TS, "Book the table", shown="Book the table", via="voice", surface=self.CAR),
+                           turn("assistant", TS, "", reply_id="reply-1", note="stopped by you", note_kind="stopped")])
+                now.return_value = (datetime.fromisoformat(TS) + timedelta(seconds=2)).isoformat()
+                self.position(why="speech")
+                now.return_value = (datetime.fromisoformat(TS) + timedelta(seconds=6)).isoformat()
+                web_chat._send("wisp", "ann@example.com", words, [], voice=True, cid=CID, surface=self.CAR)
+                self.assertEqual(self.said(web_chat.load(CID))[-1]["content"].split("\n")[0], want)
+
+    def test_a_permission_rests_on_the_whole_message_from_when_it_began(self):
+        """Bug guarded (Codex review): "under no circumstances" and then "press Buy" was judged as "press Buy" alone; an
+        order or a correction made between the two counted as older than his words."""
+        from supervisor import superseded
+        chat = self.paused("Under no circumstances", "press Buy")
+        chat.update(state="replying", reply={"started": TS, "asked": [2]})
+        web_chat.save(chat)
+        b = broker.Broker.__new__(broker.Broker)
+        b.name, b.talk_id, b.page_reply, b.as_of = "wisp", "api-1", False, None
+        with mock.patch.object(broker.Broker, "_own_thread", return_value=CID):
+            _, chat, own = b._request_turns("browser_act")
+        asked, _, context = b._request_context(chat, own)
+        self.assertEqual((asked, own[0]["sent_at"]), ("Under no circumstances press Buy", TS))
+        self.assertNotIn("press Buy", [c["text"] for c in context])
+        entries = [e for e in superseded._entries("wisp", None) if e["his"]]
+        self.assertEqual([(e["text"], f"{e['at']:%H:%M:%S}") for e in entries],
+                         [("Under no circumstances", TS[-8:]), ("Under no circumstances press Buy", TS[-8:])])
+
+    def test_retry_sends_the_whole_message_and_joins_no_other(self):
+        """Bug guarded (Codex review): an older failure retried later was joined to whatever message came before it."""
+        chat = self.paused("Book the table", "for four")
+        self.assertEqual(web_chat._retry_request(chat["turns"], {"asked": [2]}, 3)[0], "Book the table for four")
+        other = [turn("user", TS, "Order pizzas", shown="Order pizzas"), turn("assistant", TS, "Done.")]
+        again = {**turn("user", TS, "Book the table for four", shown="Book the table for four"),
+                 "went_on": {"said": "", "began": TS}}
+        chat["turns"] = [*other, again]
+        self.assertEqual(self.said(chat)[-1]["content"], "Book the table for four")
+        self.assertEqual(web_chat._went_on(chat), (set(), {}))
+        self.assertEqual(web_chat.message_began(chat), TS)
+
+    def test_only_what_is_prepared_says_the_operator_went_on_before_they_did(self):
+        chat = self.paused("Book the table", "")
+        chat["turns"].pop()
+        self.assertNotIn("had not finished", web_chat.dialogue(chat)[-1][2])        # read_thread
+        self.assertIn("had not finished", self.said(chat, voiced=True)[-1]["content"])
+
+    def test_a_draft_made_since_the_first_piece_is_of_the_same_message(self):
+        """Bug guarded (pre-gate review): "write hi to Ann", then "in Italian", let the draft go that nobody had seen."""
+        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "in Italian", "please do")), TS)
+        # "ok" over an answer of which nothing was heard is no piece of the message, and confirms nothing of it either.
+        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "ok")), TS)
+        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "in Italian", "thanks")), TS)
+        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "ok", heard="I wrote it.")), "")
+        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "ok", surface={"on": "iphone"})), "")
+
+    def test_a_message_that_goes_on_after_a_pause_in_the_car_is_read_whole(self):
+        chat = self.paused("Book the table", "for four", "on Friday")
+        said = self.said(chat)
+        self.assertEqual([m["content"] for m in said if m["role"] == "user"],
+                         ["Book the table", "Book the table for four", "Book the table for four on Friday"])
+        self.assertIn("had not finished", said[1]["content"])
+        self.assertIn("nothing I know of", said[1]["content"])
+        self.assertEqual([t["content"] for t in web_chat.load(CID)["turns"] if t["role"] == "user"],
+                         ["Book the table", "for four", "on Friday"])          # kept as sent
+        lines = [i["spoken"]["line"] for i in self.get(f"/app/v1/chat/wisp/{CID}")["items"] if i.get("spoken")]
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all("You went on speaking" in line for line in lines))
+
+    def test_work_started_before_the_message_went_on_is_named_and_not_done_twice(self):
+        calls = ["⚙ send_message {\"text\": \"Hi\"}", "✓ send_message", "⚙ remind {}"]
+        cut = self.said(self.paused("Write to Ann", "and to Bo", activity=calls))[1]["content"]
+        self.assertIn("Started by then: send_message (returned); remind (no result seen).", cut)
+        self.assertIn(web_chat.WENT_ON_WORK, cut)
+        # The answer may have ended just before the operator spoke: written, its work done, and not a word of it heard.
+        cut = self.said(self.paused("Write to Ann", "and to Bo", activity=calls, content="Sent.", note="",
+                                    note_kind=None))[1]["content"]
+        self.assertIn("Called in it: send_message (returned); remind (no result seen). A call that only put a card before the "
+                      "operator has done nothing yet.", cut)
+        self.assertIn(web_chat.WENT_ON_WORK, cut)
+
+    def test_only_an_unheard_answer_talked_over_in_the_car_joins_what_was_said(self):
+        for case in ({"heard": "Yes."}, {"why": "stop"}, {"why": "end"}, {"why": "sound"}, {"surface": {"on": "iphone"}},
+                     {"note": "error: x", "note_kind": "model"}):
+            with self.subTest(**case):
+                said = self.said(self.paused("Book the table", "for four", **case))
+                self.assertEqual(said[-1]["content"], "for four")
+                self.assertNotIn("had not finished", said[1]["content"])
+        chat = self.paused("Book the table", "for four")
+        for change in ({"via": None}, {"surface": {"on": "iphone"}}, {"page": {"slug": "a", "title": "A"}}):
+            with self.subTest(**change):
+                before = {**chat, "turns": chat["turns"][:-1]}
+                self.assertTrue(web_chat._goes_on(before, chat["turns"][-1]))
+                self.assertFalse(web_chat._goes_on(before, {**chat["turns"][-1], **change}))
+
+    def test_what_was_attached_to_the_rest_of_a_message_stays(self):
+        chat = self.paused("Look at", "this one")
+        chat["turns"][-1]["content"] = "[screen]\n\nthis one\n\n- photo.png"
+        self.assertEqual(self.said(chat)[-1]["content"], "[screen]\n\nLook at this one\n\n- photo.png")
+        chat["turns"][-1].update(content="[this one is open]\n\nthis one")      # the same words before his
+        self.assertEqual(self.said(chat)[-1]["content"], "[this one is open]\n\nLook at this one")
+
+    def test_a_message_that_goes_on_never_reaches_back_over_a_clear(self):
+        chat = self.paused("Book the table", "for four")
+        rest = chat["turns"].pop()
+        self.assertTrue(web_chat._goes_on(chat, rest))
+        chat["clears"] = [{"at": TS, "turn": 2}]
+        self.assertFalse(web_chat._goes_on(chat, rest))
+        del rest["went_on"]
+        chat["turns"].append(rest)
+        self.assertEqual(self.said(chat)[-1]["content"], "for four")
+        whole = web_chat.dialogue(chat)                                  # read_thread reads past the clear
+        self.assertEqual(whole[-1][2], "for four")
+        self.assertNotIn("had not finished", whole[1][2])
+
+    def test_messages_queued_from_two_screens_are_not_taken_for_one_said_in_the_car(self):
+        chat = self.paused("Book the table", "")
+        queued = [turn("user", TS, words, shown=words, via="voice", surface=on, mid=words)
+                  for words, on in (("from the phone", {"on": "iphone"}), ("for four", self.CAR))]
+        chat["turns"].pop()
+        chat["queued"] = queued
+        self.assertTrue(web_chat._flush_queue(chat))
+        self.assertEqual(self.said(chat)[-1]["content"], "from the phone\n\nfor four")
+
+    def test_the_feed_says_nothing_of_a_message_that_has_not_gone_on_yet(self):
+        chat = self.paused("Book the table", "for four", "on Friday")
+        chat["turns"].pop()
+        web_chat.save(chat)
+        lines = [i["spoken"]["line"] for i in self.get(f"/app/v1/chat/wisp/{CID}")["items"] if i.get("spoken")]
+        self.assertIn("You went on speaking", lines[0])
+        self.assertEqual(lines[1], "Interrupted before any of it was heard aloud")
+
+    def test_what_is_prepared_while_the_operator_goes_on_is_the_whole_message(self):
+        """Prepared for the last words alone, memory was searched for them and then again for the whole."""
+        chat = self.paused("Book the table", "for four")
+        del chat["turns"][-1]
+        with mock.patch.object(web_chat, "_post", return_value=(200, {})) as post:
+            web_chat.warm_voice(chat, "for four")
+        body = post.call_args.args[2]
+        self.assertEqual(body["text"], "Book the table for four")
+        cleared = {**chat, "clears": [{"turn": len(chat["turns"])}]}         # cleared, and these are its first words
+        self.assertEqual(web_chat._may_go_on(cleared), {})
+        with mock.patch.object(web_chat, "_post", return_value=(200, {})) as post:
+            web_chat.warm_voice(chat, "no")
+        self.assertEqual(post.call_args.args[2]["text"], "no")
+        chat["turns"].append({**turn("user", TS, "for four", shown="for four", via="voice", surface=self.CAR),
+                              "went_on": {"said": "Book the table", "began": TS}})
+        said = self.said(chat)
+        self.assertEqual(said[-1]["content"], body["text"])
+        self.assertEqual(said[:-1], body["history"])               # the prepared session can go on
 
     def test_position_validation_and_missing_reply(self):
         self.saved("Answer.")

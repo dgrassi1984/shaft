@@ -237,13 +237,14 @@ targets:
           - UTTypeIdentifier: app.shaft.sidebar-thread
             UTTypeDescription: SHAFT thread
             UTTypeConformsTo: []
-        # Sparkle: checked once a day without asking first (an explicit SUEnableAutomaticChecks skips its prompt),
-        # installed only when the user says so, no system profile sent. The archive's EdDSA signature is checked
-        # before the DMG is even mounted, and the feed itself must be signed (both need the key above).
+        # Sparkle: checked hourly without asking first (an explicit SUEnableAutomaticChecks skips its prompt).
+        # Download and installation require the operator's choice. No system profile is sent.
+        # Sparkle checks the EdDSA signature before mounting the DMG and requires a signed feed.
         SUFeedURL: $(SHAFT_UPDATE_FEED)
         SUPublicEDKey: $(SHAFT_UPDATE_KEY)
         SUEnableAutomaticChecks: true
-        SUScheduledCheckInterval: 86400
+        SUScheduledCheckInterval: 3600
+        SUAllowsAutomaticUpdates: false
         SUAutomaticallyUpdate: false
         SUEnableSystemProfiling: false
         SUVerifyUpdateBeforeExtraction: true
@@ -330,6 +331,8 @@ targets:
       - path: Shared/Artifacts/ArtifactZoom.swift
       - path: Shared/Documents/PrintTextSize.swift
       - path: Shared/Documents/PageFind.swift
+      - path: Shared/Documents/CodeCopy.swift
+      - path: Shared/Support/Clipboard.swift
       - path: Shared/Contacts/ContactsStore.swift
       - path: Shared/Contacts/ContactConversationStore.swift
       - path: Shared/Root/SidebarPlace.swift

@@ -1485,6 +1485,17 @@ operator turn also omits it. Hidden and retried turns do not count. Otherwise re
 `[Written in the chat, not heard aloud:]`, as `read_thread` always does. The boundary matches whitespace runs and
 ignores the Co-work tag. An unmatched prefix has `chars: null`. The marker notes when code blocks or tables were
 only announced aloud. For `"sound"`, the marker says the sound broke off without an operator interruption.
+
+In the car, a pause often is not the end of a message. When a message spoken there (`surface.on: "carplay"`, `voice=1`)
+is answered and the report says `why: "speech"` with nothing heard, the next message spoken there goes on with it, if the
+operator spoke again within 3 seconds and Talk was not closed since. Never when either is a word or phrase that stands by
+itself ("no", "stop", "ok", "never mind", "basta", "lascia stare": `supervisor/spoken_words.py`), and a Google Chat draft
+made since the first piece still waits for a later message before it can be sent in words. Both
+are kept as sent. The instance is given the second one whole, from the start of the first, with a marker that says so
+and lists the work the cut answer had started, which it must not do again. This holds however many times in a row. A
+typed message, or one from another screen, is a message of its own. `spoken.line` then says "You went on speaking:
+answered together with what you said next".
+
 When the chat is idle, the server prepares a fresh model session in the background with the updated conversation,
 except for `why: "end"`, cleared or retried turns, or if Talk has since closed.
 
@@ -2365,10 +2376,16 @@ sent while a reply runs, it waits for its end, and what he sends while it is ans
 
 Send exactly one of `?slug=<artifact slug>` or `?path=<path inside notes/docs/>`. Use the usual app bearer.
 The response has `kind` (`artifact` or `document`), `title` (the operator's name when given), `text`, `items`
-(up to 12 open item texts in order), `open` and `done` (counts across the whole list, both null when there is no
-list), `updated` (the summary file's modification time, or null) and `problem` (empty when all is well).
+(up to 12 open item texts in order), `done_items` (up to 12 finished item texts in order), and `open` and `done`
+(counts across the whole summary list, both null when there is no list). It also has `updated` (the source's
+modification time, or null), `problem` (empty when all is well), and `reason`. For a summary read from a drawn
+page, `updated` is the later modification time of the page and its saved state.
+`reason` is `"empty"` for a page or Markdown source with no content to show, `"no_browser"` when the page needs
+to be read and shared headless Chromium is missing, and `"no_summary"` for a deck or Word artifact without a
+widget file. It is `""` when there is summary content or a `problem`.
 A deleted or missing selection gives `404 gone`. An older server gives `404 not_found` for the unknown route.
-Bad parameters give `400 bad_request`.
+Bad parameters give `400 bad_request`. If a page had to be drawn and could not be this time,
+the server gives `503 not_drawn`. The app then shows what it had before, dimmed, with its time.
 
 A page publishes with `await SHAFT.widget({text: "Shopping", items: [{text: "Milk", done: false}]})`.
 The promise uses the existing state `set` operation with the reserved key `shaft.widget`. It writes
@@ -2379,14 +2396,26 @@ version and time alone.
 The file is one JSON object of at most 64 KB. `text` is optional and has at most 300 characters. `items` is an
 optional list of at most 500 entries. Each entry has non-empty `text` of at most 200 characters and optional
 boolean `done` (default false). Whitespace runs become single spaces and the ends are trimmed. Unknown keys
-are ignored. `views` is reserved. A bad summary sent by a page gives `400 bad_request`; a bad file on disk
-gives a `problem` and no summary text or items.
+are ignored. `views` is reserved. A bad summary sent to the state endpoint gives `400 bad_request`. A bad file on
+disk gives a `problem` and no summary text or items.
+
+For `index.html`, the server reads the assembled page if `widget.json` is absent or older than the page or its
+saved state. It runs the page in shared headless Chromium (`shaft browser install`) in a temporary sandbox with
+no network. The page sees a copy of its saved state. Writes made during this read are discarded. The server
+uses a valid `SHAFT.widget` publication first. Otherwise it looks for visible
+checklist or table rows, stacked checkbox labels, or a list with struck-through items. If there are no such
+items, it uses the page's text. The derived summary takes up to 500 items of 200 characters each or 300
+characters of text. What it reads takes the place of a stale widget file in the response. The file stays as it
+was. Without the shared browser a stale widget file is still used.
+
+The server waits for the page to stop changing. A page that still shows little but a loading line after 3.5
+seconds counts as not drawn. The server allows 6 seconds for a draw, including waiting for the browser's turn. A successful read can be
+reused for up to 25 minutes while the page version and saved state stay the same. A failed one is not tried again
+for 5 minutes, unless one of them changes.
 
 Documents and Markdown artifacts without a widget file use their task items or the first paragraph, up to 300
 characters of plain text. Their `updated` is the Markdown file's modification time. A Markdown artifact over 256 KB
-gives a `problem` instead. A document that cannot be read whole, even on a second try, gives `409 refused`. Other artifacts without a
-widget file show their title only.
-The widget only reads summaries. It runs no page scripts.
+gives a `problem` instead. A document that cannot be read whole, even on a second try, gives `409 refused`.
 
 ### 10.8.2 `POST|GET /app/v1/artifacts/<n>/word`
 
@@ -3464,7 +3493,8 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | Field | Type | |
 |---|---|---|
 | `instance` | str | |
-| `folders` | [{`label`, `path`}] | the folders it may read (`shaft share`), in the order granted; it sees each as `shared/<label>/` |
+| `folders` | [{`label`, `path`, `write`: bool, `read_only_because`?: str}] | the folders it may read (`shaft share`), in the order granted; it sees each as `shared/<label>/`; `write`: the operator lets it also change, add and delete files there; `read_only_because`: present when `write` is true and the folder is read-only all the same, in words for the operator, naming the item that causes it |
+| `folders_writable` | bool | true: a folder grant takes `writable`. Absent on older servers, where every folder is read-only |
 | `folder` | str or null | the first of `folders` (for apps before v0.108.0) |
 | `browser` | `{installed: str or null, run: bool}` | the shared Chromium's Playwright version (null: not installed), and whether its `run` tool is on — it browses from inside `run` |
 | `web_search` | bool | `SCRAPEBADGER_API_KEY` is set |
@@ -3505,7 +3535,7 @@ object:
 
 | `grant` | Fields | Verb |
 |---|---|---|
-| `folder` | `what` (grant: a path; revoke: a path or a label, optional) | `share <n> <what>` adds one; revoke: `share <n> off <what>` removes that one, without `what` every one |
+| `folder` | `what` (grant: a path; revoke: a path or a label, optional), `writable` (grant only) | `share <n> <what>` adds one, read-only, or keeps the access of one already shared; `writable: true`: `share <n> --write <what>` (`409 refused` for a folder that can only be read, see [safety](safety.md#shared-folders)); `writable: false`: `--read-only`; revoke: `share <n> off <what>` removes that one, without `what` every one |
 | `browser` | | `browser install` (only when none is installed, held up to 15 minutes), then `tools <n> on run` when `run` is off. Revoke is `409 refused`: the browser is shared, and switching `run` off would also stop the instance running its own code |
 | `mail` | `alias`, `what` (label) or `all` (`true`: the whole mailbox), `writable` | `mail <n> grant|revoke <alias> <what>` (`all`: the label `*`); `writable`: `grant-draft`/`revoke-draft` (revoking the draft keeps the read) |
 | `mail_watch` | `alias`, `what` (a label it reads; revoke: optional) | `mail <n> watch <alias> <what>` for grant, `mail <n> unwatch <alias> [<what>]` for revoke (without `what`: every label it reads is watched again); `what: "*"` or a grant without `what`: `400 bad_request`; a label it cannot read: `409 refused` |
@@ -3541,7 +3571,7 @@ For a Google Docs grant change, send `{"grant":"docs","action":"grant","alias":"
 Use `action: "revoke"` to remove it. Granting by link or ID requires Google to have already authorized SHAFT to
 edit that document.
 
-A folder grant adds `granted` to the fresh access object. It is the server-resolved `{label, path}`, or `null`
+A folder grant adds `granted` to the fresh access object. It is the server-resolved `{label, path, write}`, or `null`
 if the path is no longer in the grants. Use the label as `shared/<label>/`.
 
 For mail, send `what` for one label or `all: true` for the whole mailbox. The whole-mailbox row returns

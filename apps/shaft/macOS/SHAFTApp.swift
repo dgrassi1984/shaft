@@ -216,6 +216,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     override init() {
         super.init()
         LinkWindows.main = state
+        updates.speaking = { [weak self] in
+            ReadAloudRequests.shared.voiceOpen || DictationUnderWay.shared.dictation != nil
+                || self.map { $0.meetings.isRecording || $0.meetings.starting || $0.cowork.showsBadge } == true
+        }
         let openChat: OpenInstanceChatIntent.ChatOpener = { [weak self] instance in
             guard let self else { return }
             UXLog.shared.record(.notice, "shortcut", ["action": .word("open_chat")])

@@ -2964,9 +2964,10 @@ def serve() -> int:
     if not allowed_logins():
         print("no SHAFT_API_LOGINS — run: shaft api on (it records your tailnet login), or shaft api on --local")
         return 2
-    from . import archive, web_chat
+    from . import archive, page_draw, web_chat
     from .version import record_service
     archive.clear_exports()                      # a download the previous web server was making
+    page_draw.clear_left()                       # a page it was reading for a widget
     web_chat.reap()                              # replies the previous web server was relaying are over
     record_service("web", {"port": PORT, "https_port": HTTPS_PORT})
     from . import web_alerts

@@ -565,9 +565,10 @@ def cmd_status(names: list[str]) -> int:
         print(f"  versions    {version.describe(name)}")
         if tools_off:
             print(f"  tools off   {', '.join(sorted(tools_off))} (shaft tools {name} on <tool>)")
-        from .core import shared_folders
+        from .core import shared_folders, shared_writable, write_refused
+        writable = {label for label in shared_writable(name) if not write_refused(shared_folders(name).get(label, ""))}
         for label, folder in shared_folders(name).items():
-            print(f"  may read    {folder} as shared/{label}/{'' if folder.is_dir() else ' (MISSING: left out of its runs)'} "
+            print(f"  {'may change ' if label in writable else 'may read   '} {folder} as shared/{label}/{'' if folder.is_dir() else ' (MISSING: left out of its runs)'} "
                   f"(shaft share {name} off {label})")
         from .core import calendar_grants, gdocs_grants, gdrive_grants, gchat_grants, mail_grants, messenger_grants
         if (grants := mail_grants(name)):
@@ -1154,12 +1155,14 @@ def _secret_google(args, root) -> int:
     return 0
 
 
-def cmd_share(name: str, folders: list[str]) -> int:
-    """The operator's folders an instance may read (read-only), each seen by it as shared/<label>/:
-    `shaft share <name> <folder>…` adds, `shaft share <name> off [<folder or label>]` removes one, or every one."""
-    from .core import add_shared_folder, remove_shared_folder, shared_folders
+def cmd_share(name: str, folders: list[str], write: bool | None = None) -> int:
+    """The operator's folders an instance may read, and change with --write, each seen by it as shared/<label>/:
+    `shaft share <name> [--write|--read-only] <folder>…` adds (or sets it for one already shared), `shaft share <name> off [<folder or label>]` removes one, or every one."""
+    from .core import add_shared_folder, remove_shared_folder, shared_folders, shared_writable, write_refused
     instance_root(name)
     try:
+        if write is not None and (not folders or folders[0] == "off"):
+            raise ValueError("--write and --read-only go with the folders to share")
         if folders[:1] == ["off"]:
             if len(folders) > 2:
                 raise ValueError("off takes one folder (its path or its shared/ label), or none for all")
@@ -1167,13 +1170,16 @@ def cmd_share(name: str, folders: list[str]) -> int:
                 log(f"{name}: shared folder {path} removed by the operator")
         else:
             for folder in folders:
-                log(f"{name}: shared folder {add_shared_folder(name, folder)} added by the operator")
+                mode = {None: "", True: " for reading and writing", False: " read-only"}[write]
+                log(f"{name}: shared folder {add_shared_folder(name, folder, write)} added by the operator{mode}")
     except ValueError as e:
         print(e, file=sys.stderr)
         return 2
-    current = shared_folders(name)
+    current, writable = shared_folders(name), shared_writable(name)
     for label, path in current.items():
-        print(f"{name} may read {path} as shared/{label}/ (read-only)")
+        why = write_refused(path) if label in writable else None
+        print(f"{name} may read {path} as shared/{label}/ (read-only{' for now: ' + why if why else ''})"
+              if why or label not in writable else f"{name} may read and change {path} as shared/{label}/")
     if not current:
         print(f"{name} has no shared folder")
     if folders:
@@ -3514,9 +3520,14 @@ def _main(argv: list[str]) -> int:
     p.add_argument("--digest", default="", help=argparse.SUPPRESS)   # login: what the app showed when it was filled in
     p.add_argument("--cloud", action="store_true", help=argparse.SUPPRESS)   # login: the app showed its cloud part
     p.add_argument("--account", action="store_true", help=argparse.SUPPRESS)   # login: the app showed its account
-    p = sub.add_parser("share", help="folders of yours an instance may read (read-only, each seen as shared/<name>/): "
-                                     "give folders to add them; 'off <folder>' removes one, 'off' alone all")
+    p = sub.add_parser("share", help="folders of yours an instance may read, each seen as shared/<name>/ (read-only "
+                                     "unless --write): give folders to add them; 'off <folder>' removes one, 'off' alone all")
     p.add_argument("name")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--write", dest="write", action="store_const", const=True, default=None,
+                      help="it may also change, add and delete files in them (a folder already shared: from now on)")
+    mode.add_argument("--read-only", dest="write", action="store_const", const=False,
+                      help="it may only read them (the default for a new folder)")
     p.add_argument("folders", nargs="*", help="directories to add, or 'off' [a folder or its shared/ label]")
     p = sub.add_parser("browser", help="the Chromium every instance browses with: 'install "
                                        "[--playwright X.Y.Z]' (re)installs it; alone shows it and each profile")
@@ -3905,7 +3916,7 @@ def _dispatch(args, parser) -> int:
     if args.cmd == "secret":
         return cmd_secret(args)
     if args.cmd == "share":
-        return cmd_share(args.name, args.folders)
+        return cmd_share(args.name, args.folders, args.write)
     if args.cmd == "browser":
         from . import browser
         if args.action == "install":

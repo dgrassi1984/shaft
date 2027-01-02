@@ -104,11 +104,15 @@ struct ShareFoldersFromComposerTests {
     /// Picking a listed folder never grants: one stopped from another device since the list was read is not named.
     @Test func aListedFolderIsNamedOnlyWhileStillSharedAndNeverGranted() async throws {
         let held = Mutex<[(String, String)]>([("Docs", "/srv/Docs")])
-        let server = StubServer { _ in .json(200, Self.access(held.withLock { $0 })) }
+        let server = StubServer { _ in
+            let answer = Self.access(held.withLock { $0 }).replacingOccurrences(
+                of: #""path": "/srv/Docs""#, with: #""path": "/srv/Docs", "write": true"#)
+            return .json(200, answer)
+        }
         let (chat, store, folder) = try chat(server)
         defer { withExtendedLifetime(store) {} }
         defer { try? FileManager.default.removeItem(at: folder) }
-        let docs = AccessResponse.SharedFolder(label: "Docs", path: "/srv/Docs")
+        let docs = AccessResponse.SharedFolder(label: "Docs", path: "/srv/Docs", write: false)
 
         #expect(await chat.mentionSharedFolder(docs))
         #expect(chat.draft.text == "shared/Docs/ ")

@@ -77,6 +77,8 @@ class OutboxTest(unittest.TestCase):
         self.assertIn("same reply", outbox.sendable(d, "api-1", "t1"))
         self.assertIn("in a conversation with you", outbox.sendable(d, None, "t2"), "never from a cycle")
         self.assertEqual(outbox.sendable(d, "api-1", "t2"), "")
+        self.assertIn("same reply", outbox.sendable(d, "api-1", "t2", began=d["created"]), "the message went on")
+        self.assertEqual(outbox.sendable(d, "api-1", "t2", began="2999-01-01T00:00:00"), "")
         made_in_cycle = self.draft(talk=None, turn="c1")
         self.assertEqual(outbox.sendable(made_in_cycle, "api-9", "t9"), "")
         outbox.update("wisp", d["id"], state="discarded")
