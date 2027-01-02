@@ -409,6 +409,11 @@ counted, or when nobody knows. A failed or stopped run leaves its beginning to t
 and a text that waits leaves where it came from to the next ones, which may go on from it, until it is answered or one of
 them says nothing new. So once a cycle that is going on has touched the copy, a job that already published waits, until the
 operator answers.
+Last, whatever a job's text was written from (`_yours`): it waits when a line the operator added and that is there would
+go, or one they took away and that is not there would be back, also with more words in it. Who added and who took away
+comes from all the versions, read once; what history drops leaves that behind (`said`). Of a version that is missing
+nobody knows, so what comes after it is the operator's and any new line asks, until they took a text. The lines of a
+job's text that they took stay the job's.
 `supervisor/tests/test_doc_lead_crossings.py` has the table of who writes, what the operator does meanwhile, and the rule. What a job published before a document was released says nothing once it leads again. In a document that does not lead, what
 stands where a job publishes is a version of its history first, or stays beside it (`set-aside-…`) when it cannot be one.
 

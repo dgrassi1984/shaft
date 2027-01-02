@@ -780,7 +780,7 @@ def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str,
             come, went = {x for x in b if b[x] > a[x]}, {x for x in a if a[x] > b[x]}
             took = "accepted" in row
             theirs = lost or row["by"] == "operator" or len(row.get("took", ())) > row.get("inherited", 0)
-            more = _within({x: words for x, (_, words) in gone.items() if words},
+            more = _within({x: words for x, (_, words) in gone.items() if words and x not in come},
                            {x: words for x, words in _words(text).items() if x in come}, until) if took else set()
             added -= {x for x in went if not b[x]}
             if theirs:                                           # one that is there may have been away in a version that is missing
@@ -1242,7 +1242,7 @@ def _accept(name: str, pid: str, expect: str | None) -> int:
             raise Changed(f"{docs.DIR}/{one['path']} changed since you looked")
         try:
             if merged != text:
-                its = _lines(data.decode()) + _lines(text)       # what is new and the job's text does not say is the operator's
+                its = _lines(data.decode()) + _lines(text or "")       # what is new and the job's text does not say is the operator's
                 docs.write(name, one["path"], merged, sha,
                            {"accepted": [x for x in _lines(merged) if not its[x]]} if one["job"] else None)
             break
