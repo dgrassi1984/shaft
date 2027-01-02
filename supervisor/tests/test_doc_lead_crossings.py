@@ -8,6 +8,8 @@ file again, with a history: there a job writes what it likes, and what the opera
 from __future__ import annotations
 
 import contextlib
+import re
+import time
 from unittest import mock
 
 from supervisor import core, doc_history, doc_lead, docs, jobs
@@ -24,7 +26,7 @@ OWN = "its last text counted before it began: brought together from that one, or
 LATE = "it began before the operator's answer: it waits"
 REFUSED = "the act is refused while it is at work"
 FILE = "the document does not lead any more: the job writes the file, and history has what was there"
-YOURS = "it began after the act: it waits when a line the operator added would go, or one they took away would be back"
+YOURS = "whatever it began from: it waits when a line the operator added would go, or one they took away would be back"
 AGAIN = "it began before the document led this time: it waits"
 SEEN = "a save says which version it was made on: refused when that is not the last"
 
@@ -34,6 +36,7 @@ RULES = {
     "reply beside a cycle": dict(zip(ACTS, (MERGED, MERGED, MERGED, MERGED, MERGED, REFUSED, REFUSED), strict=True)),
     "job": dict(zip(ACTS, (OWN, OWN, OWN, LATE, LATE, FILE, AGAIN), strict=True)),
     "another job": dict(zip(ACTS, (OWN, OWN, OWN, OWN, OWN, FILE, AGAIN), strict=True)),
+    "job after the act": dict(zip(ACTS, (YOURS,) * 7, strict=True)),
     "another device": dict(zip(ACTS, (SEEN,) * 7, strict=True)),
 }
 
@@ -134,7 +137,7 @@ class CrossingsTest(test_doc_lead.LeadTest):
     def test_a_job_that_began_after_the_act_and_writes_without_it(self):
         """Bug guarded: a job that makes its text from its own data, or from what a run that failed had left, took the
         operator's line away and brought back the one they had taken away."""
-        for act in ACTS[:-2] + ACTS[-1:]:
+        for act in (act for act, rule in RULES["job after the act"].items() if act != "release"):      # it leads no more
             for failed in ((), ("before",), ("after",), ("before", "after")):
                 for n, text in enumerate((*TEXTS, NEW.replace(f"{RISK}\n\n", "").replace("end", "end, more"))):
                     text = text.replace("more", f"more_after_{act}_{'_'.join(failed)}".replace(" ", "_"))
@@ -218,6 +221,141 @@ class CrossingsTest(test_doc_lead.LeadTest):
                 self.job(text := TEXTS[1].replace("more", f"more {len(kept)}"))
                 self.check(text)
                 self.assertIn(text, [t for t, _ in self.waiting()])
+
+    def long_ago(self):
+        """Since then so many versions that history dropped all it had."""
+        with mock.patch.object(doc_history, "MAX_VERSIONS", 3):
+            for i in range(9):
+                now = self.now()[0]
+                w = self.writer()
+                self.doc(re.sub(r"(?m)^count.*\n", "", now) + f"count {i}\n")
+                w.end(True)
+        rows = doc_history.rows("wisp", "plan.md")
+        self.assertEqual((len(rows), {r["by"] for r in rows}), (3, {"wisp"}))
+        doc_lead._forget_jobs(doc_lead.archive.generation("wisp"))
+
+    def asks(self, text, why="yours"):
+        """Whether this text, which is all right otherwise, waits for the operator."""
+        one, now = doc_lead.leading("wisp")["plan.md"], self.now()[0]
+        self.assertEqual(doc_lead._yours("wisp", doc_lead.archive.generation("wisp"), "plan.md", one,
+                                         doc_history.rows("wisp", "plan.md"), now, text, time.monotonic() + 10), why)
+
+    def test_whose_the_lines_are_is_known_of_versions_that_history_dropped(self):
+        """Bugs guarded: a line of the operator's in a version that was brought together with a draft, or in a suggestion of
+        theirs that was taken, was the instance's once those versions had gone from history."""
+        with self.subTest("brought together with a draft"):
+            self.mine(OLD)
+            w = self.writer()
+            self.save(NEW)
+            self.doc(OLD.replace("end", "the end"))
+            w.end(True)
+            self.assertTrue([r for r in doc_history.rows("wisp", "plan.md") if r.get("alone")])
+            self.long_ago()
+            self.asks(self.now()[0].replace(f"{RISK}\n\n", ""))
+            self.asks("SECRET\n\n" + self.now()[0])
+            self.asks(self.now()[0] + "more\n", "")
+        with self.subTest("a suggestion taken"):
+            self.mine("one\n\nSECRET\n\ntwo\n")
+            with doc_lead.deciding("wisp", "plan.md") as take:
+                take(lambda text: text.replace("SECRET\n\n", "added\n\n"), "t1:0")
+            self.long_ago()
+            self.asks(self.now()[0] + "SECRET\n")
+            self.asks(self.now()[0].replace("added\n\n", ""))
+            self.asks(self.now()[0].replace("two", "seventeen"), "")
+        with self.subTest("a text of a job taken"):              # its lines stay the job's
+            self.mine("one\n\ntwo\n")
+            self.job("one\n\nits own\n\ntwo\n", job="new")
+            doc_lead.accept("wisp", doc_lead.proposals("wisp")[-1]["id"])
+            self.assertIn("its own", self.now()[0])
+            self.long_ago()
+            self.asks(self.now()[0].replace("its own\n\n", ""), "")
+
+    def test_a_version_that_is_missing_may_have_had_a_line_they_took_away(self):
+        """Bug guarded: what only a lost version had came back, and nobody was asked."""
+        self.mine("one\n\nSECRET\n")
+        lost = docs.sha(self.now()[0].encode())
+        self.save("one\n")
+        known = doc_lead._base_text
+        with mock.patch.object(doc_lead, "_base_text", lambda n, r, sha: None if sha == lost else known(n, r, sha)):
+            self.asks("one\n\nSECRET\n")
+            self.job("one\n\nnew\n")
+            [p] = doc_lead.proposals("wisp")
+            doc_lead.accept("wisp", p["id"])
+            self.asks("one\n\nnew\n\nnewer\n", "")           # they took one: asked once
+
+    def test_versions_missing_between_others_are_not_passed_over(self):
+        """Bug guarded: a backup put back had the first, history the last, and what the operator wrote between was nobody's."""
+        self.mine("one\n")
+        self.save("one\n\nSECRET\n")
+        w = self.writer()
+        self.doc("one\n\nSECRET\n\ntwo\n")
+        w.end(True)
+        rows = doc_history.rows("wisp", "plan.md")
+        with mock.patch.object(doc_history, "rows", return_value=[r for r in rows if r["by"] != "operator"]):
+            self.asks("one\n\ntwo\n")
+        with self.subTest("taken away and written again"):
+            self.mine("body\nA\n")
+            self.mine("body\n")
+            lost = docs.sha(b"body\n")
+            self.save("body\nA\nedited\n")
+            known = doc_lead._base_text
+            with mock.patch.object(doc_lead, "_base_text", lambda n, r, sha: None if sha == lost else known(n, r, sha)):
+                self.asks("body\nedited\n")
+
+    def test_a_longer_line_does_not_bring_back_the_one_they_took_away(self):
+        """Bug guarded: once the operator had written one with the same words, it could come back."""
+        for n, before in enumerate(("body\nSECRET\n", "body\nSECRET\nSECRET\n")):
+            with self.subTest(before=before):
+                self.mine(f"{n}\n{before}")
+                self.save(now := f"{n}\n{before.replace('SECRET' + chr(10), '', 1)}")
+                self.save(now := f"{now}SECRET more\n")
+                self.asks(f"{now}SECRET\n")
+        with self.subTest("one of two written again"):
+            self.mine("two\nSECRET\nSECRET\n")
+            self.save("two\n")
+            self.save("two\nSECRET\n")
+            self.asks("two\nSECRET\nSECRET\n")
+        with self.subTest("a longer one of a job taken"):
+            self.mine("three\nSECRET\n")
+            self.save("three\n")
+            self.job("three\nSECRET more\n", job="new")
+            doc_lead.accept("wisp", doc_lead.proposals("wisp")[-1]["id"])
+            self.assertEqual(self.now()[0], "three\nSECRET more\n")
+            self.asks("three\nSECRET more\nSECRET\n")
+            self.asks("three\nSECRET more, 2\n", "")             # asked once
+
+    def test_a_line_without_words_is_a_line_too(self):
+        self.mine("one\n\n---\n\ntwo\n")
+        self.save("one\n\n🚫\n\ntwo\n")
+        self.asks("one\n\ntwo\n")
+        self.asks("one\n\n🚫\n\n---\n\ntwo\n")
+        self.asks("one\n\n🚫\n\n...\n\ntwo\n", "")
+
+    def test_a_job_that_began_before_an_empty_text_of_its_was_discarded(self):
+        """Bug guarded: only the answer to a text that could be a version made the run from before it wait."""
+        self.played("edit")
+        self.job(" \n")
+        run = self.begins()
+        doc_lead.discard("wisp", doc_lead.proposals("wisp")[-1]["id"])
+        self.job(TEXTS[0], run=run)
+        self.assertEqual([p["reason"] for p in doc_lead.proposals("wisp")], ["before"])
+
+    def test_many_lines_taken_away_cost_little(self):
+        """Bug guarded: each was compared with each, past the time there is."""
+        lines = lambda c: "".join(f"{c}{i}\n" for i in range(20000))
+        self.mine(lines("x"))
+        self.save(lines("y"))
+        self.save(lines("x"))
+        began = time.monotonic()
+        self.asks(lines("x") + "more\n", "")
+        marks = "!@#$%^&*()-+=:;?"                                # and when they all have the same words
+        same = "".join(f"x{a}{b}{c}{d}\n" for a in marks for b in marks for c in marks for d in marks[:5])
+        self.mine(f"body\n{same}")
+        self.save("body\n")
+        self.job(now := f"body\n{same.replace('x', 'x.')}", job="new")
+        doc_lead.accept("wisp", doc_lead.proposals("wisp")[-1]["id"])
+        self.asks(f"{now}other\n", "")
+        self.assertLess(time.monotonic() - began, 10)
 
     def test_looking_for_whose_lines_they_are_takes_no_longer_than_the_rest(self):
         self.played("edit")()

@@ -205,8 +205,10 @@ class PublishedTest(JobCase):
 
     def test_a_kill_before_it_said_what_it_had_published(self):
         """Bug guarded: B stayed for good, since A passed for published."""
-        for edited in (False, True):
+        for edited in (False, True, "deleted"):
             with self.subTest(edited=edited):
+                self.file.unlink(missing_ok=True)
+                jobs._update("wisp", "report", published=None)
                 self.run_with("A")
                 update = jobs._update
 
@@ -218,10 +220,17 @@ class PublishedTest(JobCase):
                 with mock.patch.object(jobs, "_update", killed), self.assertRaises(KeyboardInterrupt):
                     jobs.run("wisp", "report")
                 self.assertEqual(self.file.read_text(), f"B{edited}")
-                if edited:
+                if edited == "deleted":
+                    self.file.unlink()
+                elif edited:
                     self.file.write_text("by hand")
                 self.run_with("A")
-                self.assertEqual(self.file.read_text(), "by hand" if edited else "A")
+                self.assertEqual(self.file.read_text() if self.file.exists() else "deleted",
+                                 {False: "A", True: "by hand"}.get(edited, edited))
+                if edited:                                       # bug guarded: put there by hand later, it was replaced
+                    self.file.write_text(f"B{edited}")
+                    self.run_with("A")
+                    self.assertEqual(self.file.read_text(), f"B{edited}")
 
 
 if __name__ == "__main__":

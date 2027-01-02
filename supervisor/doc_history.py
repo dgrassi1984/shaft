@@ -86,8 +86,8 @@ def record_all(name: str, rel: str, new: list[tuple[str | bytes | None, str, str
     """Add these versions, (text, sha, by), in one write of the index: all of them or none. `marks`, of each: what doc_lead
     keeps with a version of a leading document. "apart": it did not come from the instance's copy; "alone": it is a text as
     it was written, and the next version is what the document became; "job" and "run": the job that published it, and in which run; "took": the
-    suggestions whose acceptance it is, and those of versions dropped before it; "accepted": the operator took a job's text,
-    and these lines in it are not the job's (doc_lead._yours)."""
+    suggestions whose acceptance it is, and those of versions dropped before it, as many as "inherited"; "accepted": the operator took a job's text,
+    and these new lines in it are not the job's (doc_lead._yours); "said": what was kept so with the versions dropped."""
     folder = _folder(name, rel)
     if len(new) == 1 and _last_sha(folder) == new[0][1]:
         return
@@ -128,9 +128,24 @@ def _bounded(rows: list[dict], times: int = 1) -> list[dict]:
     while len(kept) > 1 and sum({r["sha"]: r["bytes"] for r in kept}.values()) > MAX_BYTES * times:
         kept = kept[1:]
     # Which suggestions are in stays known for good, or one whose answer was lost in a stop could be taken twice
-    if took := [key for r in rows[:len(rows) - len(kept)] for key in r.get("took", ())]:
-        kept = [{**kept[0], "took": took + kept[0].get("took", [])}, *kept[1:]]
+    dropped = rows[:len(rows) - len(kept)]
+    if took := [key for r in dropped for key in r.get("took", ())]:
+        kept = [{**kept[0], "took": took + kept[0].get("took", []), "inherited": len(took)}, *kept[1:]]
+    if said := _said(dropped):
+        kept = [{**kept[0], "said": said}, *kept[1:]]
     return kept
+
+
+def _said(rows: list[dict]) -> dict[str, dict]:
+    """{id: marks} of these versions and of those dropped before them: the archive has their texts, not whose the lines are."""
+    said = {k: v for r in rows for k, v in r.get("said", {}).items()}
+    for r in rows:
+        marks = {k: r[k] for k in ("alone", "accepted") if k in r}
+        if len(r.get("took", ())) > r.get("inherited", 0):
+            marks["took"] = ["one"]
+        if marks:
+            said[str(r["id"])] = marks
+    return said
 
 
 def _keep(folder, rows: list[dict]) -> None:
