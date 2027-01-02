@@ -30,6 +30,18 @@ public struct DocumentArchive: Decodable, Sendable, Equatable {
     public var sections: [Section]
     public var folders: [String: [String]]
     public var backup: Backup
+    public var canLead: Bool
+
+    private enum CodingKeys: String, CodingKey { case documents, sections, folders, backup, canLead }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        documents = try fields.decode([ArchivedDocument].self, forKey: .documents)
+        sections = try fields.decode([Section].self, forKey: .sections)
+        folders = try fields.decode([String: [String]].self, forKey: .folders)
+        backup = try fields.decode(Backup.self, forKey: .backup)
+        canLead = try fields.decodeIfPresent(Bool.self, forKey: .canLead) ?? false
+    }
 
     /// A section's place comes from its newest matching document. Trash stays separate.
     public func grouped(matching query: String) -> (sections: [Group], trash: [ArchivedDocument]) {
@@ -73,20 +85,98 @@ public struct ArchivedDocument: Decodable, Sendable, Equatable, Identifiable {
     public var bytes: Int
     public var versions: Int
     public var openComments: Int
+    public var leads: Bool
+    public var waiting: [ArchivedWaitingText]
+
+    private enum CodingKeys: String, CodingKey {
+        case id, section, title, instance, path, file, movedTo, problem, trashed, added, at, by, sha, bytes,
+             versions, openComments, leads, waiting
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        section = try fields.decode(String.self, forKey: .section)
+        title = try fields.decode(String.self, forKey: .title)
+        instance = try fields.decode(String.self, forKey: .instance)
+        path = try fields.decode(String.self, forKey: .path)
+        file = try fields.decode(String.self, forKey: .file)
+        movedTo = try fields.decodeIfPresent(String.self, forKey: .movedTo)
+        problem = try fields.decodeIfPresent(String.self, forKey: .problem)
+        trashed = try fields.decodeIfPresent(Date.self, forKey: .trashed)
+        added = try fields.decode(Date.self, forKey: .added)
+        at = try fields.decode(Date.self, forKey: .at)
+        by = try fields.decode(String.self, forKey: .by)
+        sha = try fields.decode(String.self, forKey: .sha)
+        bytes = try fields.decode(Int.self, forKey: .bytes)
+        versions = try fields.decode(Int.self, forKey: .versions)
+        openComments = try fields.decode(Int.self, forKey: .openComments)
+        leads = try fields.decodeIfPresent(Bool.self, forKey: .leads) ?? false
+        waiting = try fields.decodeIfPresent([ArchivedWaitingText].self, forKey: .waiting) ?? []
+    }
 }
 
 public struct ArchivedDocumentDetail: Decodable, Sendable, Equatable {
     public var document: ArchivedDocument
     public var text: String
     public var threads: [CommentThread]
+    public var canLead: Bool
 
-    private enum CodingKeys: String, CodingKey { case text, threads }
+    private enum CodingKeys: String, CodingKey { case text, threads, canLead }
 
     public init(from decoder: Decoder) throws {
         document = try ArchivedDocument(from: decoder)
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         text = try fields.decode(String.self, forKey: .text)
         threads = try fields.decode([CommentThread].self, forKey: .threads)
+        canLead = try fields.decodeIfPresent(Bool.self, forKey: .canLead) ?? false
+    }
+}
+
+public struct ArchivedWaitingText: Decodable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var at: Date
+    public var why: String
+    public var reason: String
+
+    private enum CodingKeys: String, CodingKey { case id, at, why, reason }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        at = try fields.decode(Date.self, forKey: .at)
+        why = try fields.decode(String.self, forKey: .why)
+        reason = try fields.decodeIfPresent(String.self, forKey: .reason) ?? ""
+    }
+}
+
+public struct ArchivedWaitingTextDetail: Decodable, Sendable, Equatable {
+    public var id: String
+    public var at: Date
+    public var why: String
+    public var text: String
+    public var now: String
+    public var sha: String
+    public var reason: String
+    public var cut: Bool
+    public var canAccept: Bool
+    /// The document as it will be once this text is taken. Nil when it can't be.
+    public var taken: String?
+
+    private enum CodingKeys: String, CodingKey { case id, at, why, text, now, sha, reason, cut, canAccept, taken }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        at = try fields.decode(Date.self, forKey: .at)
+        why = try fields.decode(String.self, forKey: .why)
+        text = try fields.decode(String.self, forKey: .text)
+        now = try fields.decode(String.self, forKey: .now)
+        sha = try fields.decode(String.self, forKey: .sha)
+        reason = try fields.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        cut = try fields.decodeIfPresent(Bool.self, forKey: .cut) ?? false
+        canAccept = try fields.decodeIfPresent(Bool.self, forKey: .canAccept) ?? true
+        taken = try fields.decodeIfPresent(String.self, forKey: .taken)
     }
 }
 
@@ -102,6 +192,8 @@ public struct ArchiveFolderResponse: Decodable, Sendable, Equatable {
 public enum ArchiveChange: Sendable, Equatable {
     case trash, untrash, delete
     case moved(path: String)
+    case lead, release
+    case accept(waiting: String), discard(waiting: String)
 }
 
 extension APIClient {
@@ -115,6 +207,11 @@ extension APIClient {
 
     public func archiveDoc(_ id: String) async throws -> ArchivedDocumentDetail {
         try await get("/app/v1/archive/doc", query: [URLQueryItem(name: "id", value: id)])
+    }
+
+    public func archiveWaiting(_ id: String, waiting: String) async throws -> ArchivedWaitingTextDetail {
+        try await get("/app/v1/archive/waiting",
+                      query: [URLQueryItem(name: "id", value: id), URLQueryItem(name: "waiting", value: waiting)])
     }
 
     public func archiveVersions(_ id: String) async throws -> DocumentVersions {
@@ -140,12 +237,24 @@ extension APIClient {
     }
 
     public func changeArchiveDoc(_ id: String, action: ArchiveChange) async throws -> SaidResponse {
-        let body: [String: String]
+        try await changeArchiveDoc(id, action: action, sha: nil)
+    }
+
+    public func changeArchiveDoc(_ id: String, action: ArchiveChange, sha: String?) async throws -> SaidResponse {
+        var body: [String: String]
         switch action {
         case .trash: body = ["id": id, "action": "trash"]
         case .untrash: body = ["id": id, "action": "untrash"]
         case .delete: body = ["id": id, "action": "delete"]
         case .moved(let path): body = ["id": id, "action": "moved", "path": path]
+        case .lead:
+            body = ["id": id, "action": "lead"]
+            body["sha"] = sha
+        case .release: body = ["id": id, "action": "release"]
+        case .accept(let waiting):
+            body = ["id": id, "action": "accept", "waiting": waiting]
+            body["sha"] = sha
+        case .discard(let waiting): body = ["id": id, "action": "discard", "waiting": waiting]
         }
         return try await post("/app/v1/archive/change", json: body)
     }

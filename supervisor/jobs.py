@@ -264,7 +264,7 @@ KEYS = ("every_minutes", "args", "can_wake", "publishes", "long")
 
 def _plain(rel) -> bool:
     """A relative path with plain components: no absolute path, no `..`, `.` or empty part."""
-    return isinstance(rel, str) and bool(rel) and not rel.startswith("/") and "\\" not in rel \
+    return isinstance(rel, str) and bool(rel) and not rel.startswith("/") and "\\" not in rel and "\0" not in rel \
         and all(p not in ("", ".", "..") for p in rel.split("/"))
 
 
@@ -474,10 +474,12 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
     timeout, max_calls = (LONG_TIMEOUT_S, LONG_CALLS) if long else (TIMEOUT_S, MAX_CALLS)
     before = entry(name, plugin)
     resumed = int(before.get("resume") or 0) if long and before.get("hash") == job["hash"] else 0
+    # What the last run left half done may be gone on with. One that was marked fixed since was no less unfinished
+    unfinished = before.get("unfinished", before.get("status") not in (None, "done"))
     started, stamp = time.monotonic(), datetime.now()
     # resume cleared while it runs: the tick would otherwise find it due every 30 s and log it as skipped
     _update(name, plugin, last_start=stamp.isoformat(timespec="seconds"), running=stamp.isoformat(timespec="seconds"),
-            pid=os.getpid(), resume=None)
+            pid=os.getpid(), resume=None, unfinished=True)
     # The project the instance lives in (its broker's own folder, grants and environment are found from it).
     broker = Broker(name, root.parent.parent, secrets_env(), SUP_DIR / "broker.log", max_calls=max_calls)
     broker.unavailable = dict(OFF_IN_JOBS)
@@ -502,7 +504,7 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
         if prof is not None:
             broker.stop()
             prof.unlink(missing_ok=True)
-        _update(name, plugin, resume=before.get("resume"), status="refused", last_error=str(e))
+        _update(name, plugin, resume=before.get("resume"), unfinished=unfinished, status="refused", last_error=str(e))
         _log_row(name, {"ts": stamp.isoformat(timespec="seconds"), "plugin": plugin, "hash": job["hash"],
                         "done": datetime.now().isoformat(timespec="seconds"), "refused": str(e)})
         _update(name, plugin, running=None, pid=None)
@@ -540,6 +542,7 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, stopped)
     try:
+        begun = _publishing(name, root, job, bool(resumed) or unfinished)
         proc = subprocess.Popen(sandbox.wrap(prof, [python, "-E", "-s", "-m", "shaft.plugin_runner", plugin]),
                                 cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, start_new_session=True, preexec_fn=limits,
@@ -578,7 +581,7 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
     check_intermittent = False
     if ok:
         message, wake, note, files = _outcome(out, job)
-        published = _publish(name, root, job)
+        published = _publish(name, root, job, begun)
         outcome = _deliver_job(name, plugin, message, note, files)
         duplicate = outcome == "duplicate"
         delivered = outcome is True
@@ -590,7 +593,7 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
             row["published"] = published
         if wake:
             request_wake(name, plugin)
-        _update(name, plugin, fails=0, hash=job["hash"], last_ok=row["ts"], last_error=None, status="done")
+        _update(name, plugin, fails=0, hash=job["hash"], last_ok=row["ts"], last_error=None, status="done", unfinished=False)
     elif long and timed_out and resumed < LONG_RESUMES and _checkpointed(root, plugin, since_ns):
         # not a failure: it saved its place, and goes on at the next tick
         row.update(error=f"stopped after {timeout} s; resumed from its checkpoint at the next tick", resuming=True)
@@ -770,10 +773,37 @@ def _prune_files(root: Path, plugin: str) -> None:
         os.close(fd)
 
 
-def _publish(name: str, root: Path, job: dict) -> list[str]:
+def _leads(step, name: str, target: str, *args) -> str:
+    """A step of doc_lead for the document that a job publishes as `target`. What goes wrong there never costs the run: a
+    text whose start is not known waits."""
+    if rel := _document(target):
+        try:
+            return step(name, rel, *args) or ""
+        except (Exception, SystemExit) as e:                     # noqa: BLE001
+            with contextlib.suppress(OSError):
+                log(f"{name}: when a job began is not noted for {target}: {type(e).__name__}: {e}")
+    return ""
+
+
+def _publishing(name: str, root: Path, job: dict, resumed: bool) -> dict[str, str]:
+    """{target: what stands for this run, which is about to start} (doc_lead.job_begins)."""
+    from . import doc_lead
+    begun = {}
+    for target, source in (job["publishes"] or {}).items():
+        try:
+            now = hashlib.sha256(safe_read_bytes(root, f".jobs/{job['plugin']}/{source}", limit=MAX_FILE_BYTES)).hexdigest()
+        except FileNotFoundError:
+            now = ""
+        except (TooBig, OSError, UnsafePath, ValueError):        # what is there is not known
+            now = None
+        begun[target] = _leads(doc_lead.job_begins, name, target, job["plugin"], now, resumed)
+    return begun
+
+
+def _publish(name: str, root: Path, job: dict, begun: dict[str, str] = {}) -> list[str]:
     """After a successful run: each declared source that changed since it was last published, copied onto its notes/
     target atomically (never a half-written note for a cycle to read). The targets published; a problem reaches the
-    instance's inbox once (until it changes)."""
+    instance's inbox once (until it changes). `begun`: as _publishing gave it."""
     plugin = job["plugin"]
     if not job["publishes"]:
         return []
@@ -782,6 +812,7 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
     # {target: the digests it was about to have}, kept until what is published is said, below. Found here only after a kill:
     # the target may have that text already, and then what was published last is not there any more
     unsure = dict(e["publishing"]) if isinstance(e.get("publishing"), dict) else {}
+    from . import archive, doc_lead, docs
     now, done, problems = {}, [], []
     for target, source in job["publishes"].items():
         if target in last:
@@ -789,6 +820,7 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
         try:
             data = safe_read_bytes(root, f".jobs/{plugin}/{source}", limit=MAX_FILE_BYTES)
         except FileNotFoundError:
+            _leads(doc_lead.job_over, name, target, plugin)
             continue   # nothing to publish yet
         except TooBig:
             problems.append(f"{target}: its source .jobs/{plugin}/{source} is over {MAX_FILE_BYTES // 1024} KB")
@@ -797,19 +829,24 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
             problems.append(f"{target}: its source .jobs/{plugin}/{source} cannot be read ({err})")
             continue
         digest = hashlib.sha256(data).hexdigest()
-        if last.get(target) == digest and not (target in unsure and (stands := _stands(root, target)) in unsure[target]):
+        # Of a document that the archive leads nothing is replaced: what goes in there is compared with what it holds
+        if last.get(target) == digest and not (target in unsure and (_document(target) in doc_lead.leading(name)
+                                                                     or (stands := _stands(root, target)) in unsure[target])):
             if target in unsure and stands:                      # someone changed it since: what it has from now on is theirs
                 del unsure[target]
+            _leads(doc_lead.job_over, name, target, plugin)
             continue
         held = unsure.get(target, [])
         try:
             unsure[target] = [*(d for d in held if d != digest), digest][-20:]
             _update(name, plugin, publishing=unsure)
-            _replace_beneath(root, target, data)
-        except (OSError, UnsafePath) as err:
-            unsure[target] = held                                # it is not there: only a kill leaves that unknown
+            _put_document(name, root, target, data, plugin, last.get(target, ""), begun.get(target, ""))
+        except (OSError, UnsafePath, docs.Refused, archive.Refused) as err:
+            if _document(target) not in doc_lead.leading(name):
+                unsure[target] = held                            # it is not there: only a kill leaves that unknown
             problems.append(f"{target}: not written ({err})")
             continue
+        _leads(doc_lead.job_over, name, target, plugin)
         now[target], done = digest, done + [target]
     key = hashlib.sha256("\n".join(problems).encode()).hexdigest()[:16] if problems else None
     _update(name, plugin, published=now, publishing={t: d for t, d in unsure.items() if d and t not in done} or None, publish_problem=key)
@@ -817,6 +854,80 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
         _deliver(name, "scheduler", f"My scheduled job {plugin} ran, but did not publish:\n\n"
                  + "\n".join(f"- {p}" for p in problems))
     return done
+
+
+def _document(target: str) -> str:
+    """The path in notes/docs/ of a document, "" for any other file."""
+    from . import docs
+    try:
+        return docs._rel(target) if target.startswith(docs.DIR + "/") else ""
+    except docs.Refused:
+        return ""
+
+
+def _put_document(name: str, root: Path, target: str, data: bytes, plugin: str, before: str, run: str = "") -> None:
+    """The target's new text. One that the archive leads gets it there (doc_lead.publish). In any other document what
+    stands there, perhaps a cycle's draft, is a version first."""
+    from . import doc_history, doc_lead, docs
+    if rel := _document(target):
+        _pick_up(name, root, target, lambda sha: doc_history.holds(name, rel, sha))
+    with doc_lead.steady(name) if rel else contextlib.nullcontext():     # nor does it begin to lead before the file is there
+        if not (rel and doc_lead.publish(name, rel, data, plugin, before, run)):
+            _put_file(name, root, target, rel, data, plugin, before)
+
+
+def _put_file(name: str, root: Path, target: str, rel: str, data: bytes, plugin: str, before: str) -> None:
+    from . import doc_history, docs
+    if rel:
+        with contextlib.suppress(docs.Refused):        # a link or a folder there: the replacement says what is wrong
+            if (sha := docs.digest(name, rel)) is not None:
+                doc_history.observe(name, {rel: sha})
+        # What it replaces goes only when it is a version, or the job's own text: a draft too big for history, one that
+        # was written just now, stay beside it
+        known = lambda sha: sha == before or doc_history.holds(name, rel, sha)
+        if kept := _replace_beneath(root, target, data, known):
+            log(f"{name}: {plugin} published {target}; what stood there was no version yet: it is {kept} now")
+        with contextlib.suppress(docs.Refused):
+            doc_history.observe(name, {rel: hashlib.sha256(data).hexdigest()})
+    else:
+        _replace_beneath(root, target, data)
+
+
+PUBLISH = ".shaft-publish-"
+
+
+def _pick_up(name: str, root: Path, rel: str, known) -> None:
+    """A publisher killed just after the two files changed places left what stood at rel under its own temporary name. It
+    may be the only copy: out in the open, unless it is known."""
+    from . import doc_lead
+    parts = Path(rel).parts
+    try:
+        fd = dir_beneath(root, parts[:-1])
+    except (OSError, UnsafePath):                      # no folder yet
+        return
+    try:
+        for left in os.listdir(fd):
+            if not left.startswith(mine := f".{parts[-1]}{PUBLISH}"):
+                continue
+            try:
+                age = time.time() - os.stat(left, dir_fd=fd, follow_symlinks=False).st_ctime
+                if age > (-60 if _gone(left.removeprefix(mine).partition("-")[0]) else 3600):
+                    if kept := doc_lead.keep_unknown(fd, left, rel, known):
+                        log(f"{name}: a publication of {rel} was cut short; what stood there is {kept} now")
+            except OSError as e:                       # never in the way of the next publication
+                log(f"{name}: {left}, beside {rel}, could not be looked at: {e}")
+    finally:
+        os.close(fd)
+
+
+def _gone(pid: str) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except (ValueError, OverflowError, ProcessLookupError):
+        return True
+    except OSError:
+        pass
+    return False
 
 
 def _stands(root: Path, rel: str) -> str:
@@ -829,12 +940,12 @@ def _stands(root: Path, rel: str) -> str:
         return ""
 
 
-def _replace_beneath(root: Path, rel: str, data: bytes) -> None:
+def _replace_beneath(root: Path, rel: str, data: bytes, known=None) -> str | None:
     """root/rel replaced by `data` in one rename, through its folder's descriptor (made if missing, no link followed on
-    the way; a link at rel is replaced itself, never followed)."""
+    the way; a link at rel is replaced itself, never followed). `known`: as doc_lead.put_in_place, and its answer."""
     parts = Path(rel).parts
     fd = dir_beneath(root, parts[:-1], make=True)
-    tmp = f".{parts[-1]}.shaft-publish-{os.getpid()}-{os.urandom(4).hex()}"
+    tmp = f".{parts[-1]}{PUBLISH}{os.getpid()}-{os.urandom(4).hex()}"
     try:
         try:
             if stat.S_ISDIR(os.stat(parts[-1], dir_fd=fd, follow_symlinks=False).st_mode):
@@ -845,11 +956,16 @@ def _replace_beneath(root: Path, rel: str, data: bytes) -> None:
         try:
             with os.fdopen(out, "wb") as f:
                 f.write(data)
-            os.rename(tmp, parts[-1], src_dir_fd=fd, dst_dir_fd=fd)
+            if not known:
+                os.rename(tmp, parts[-1], src_dir_fd=fd, dst_dir_fd=fd)
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(tmp, dir_fd=fd)
             raise
+        if known:
+            from . import doc_lead
+            return doc_lead.put_in_place(fd, tmp, rel, known)
+        return None
     finally:
         os.close(fd)
 
