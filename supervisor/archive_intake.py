@@ -18,6 +18,7 @@ from . import archive, core, doc_history, docs
 
 BUDGET_S = 0.5                     # of each turn of the scheduler (30 s): a started document is finished
 EMPTY = docs.sha(b"")
+SHORT = 30                         # three words in a row are too much to ask of a text with fewer
 REST_S = 60                        # an instance with nothing to take in is looked at again after this long
 
 _next: dict[str, float] = {}       # instance -> when to look at it again
@@ -69,8 +70,8 @@ def _fill(name: str, until: float) -> None:
     if gen.startswith(archive.DETACHED):                         # being deleted
         return
     if gen:
-        _follow(name, gen, until)
         _see(name, gen)
+        _follow(name, gen, until)
     if archive.low_space():
         return
     if not (new := archive._new(name, gen, archive.CALM_S, False, True)):
@@ -93,9 +94,10 @@ def _follow(name: str, gen: str, until: float) -> None:
             return
         listing = docs.listing(name)
         places = archive._moved_whole(db, name, gen, listing)
-    calm = {d["path"] for d in listing if abs(time.time() - d["mtime"]) >= archive.CALM_S}
+    calm = {d["path"]: d for d in listing if abs(time.time() - d["mtime"]) >= archive.CALM_S}
+    out = outside(name, gen) if places else None
     for doc, rel in places.items():
-        if rel in calm and rules.enters(rel):
+        if rel in calm and rules.enters(rel) and not known(name, gen, calm[rel], out):       # one that is out may say the same
             try:
                 archive.moved(doc, rel)
             except archive.Unavailable:
@@ -124,22 +126,24 @@ class Gone:
     last: tuple[str, str]                                        # its last text, (sha, at)
     shas: set[str]
     read: Callable[[], bytes]
-    _words: set | None = None
+    found: bool = False                                          # a file with its last text: another one is a copy
+    _words: tuple[set, set] | None = None
 
-    def like(self, words: set) -> bool:
-        """Whether one of the two has half of the other."""
+    def like(self, words: tuple[set, set]) -> bool:
+        """Whether one of the two has half of the other: of its words in threes, or of its words where it is short."""
         if self._words is None:
             try:
                 self._words = _words(self.read())
             except (OSError, ValueError, archive.Refused):       # of its text nothing can be told
-                self._words = set()
-        return bool(words and self._words) and 2 * len(words & self._words) >= min(len(words), len(self._words))
+                self._words = set(), set()
+        a, b = (pair[min(len(words[0]), len(self._words[0])) < SHORT] for pair in (words, self._words))
+        return bool(a and b) and 2 * len(a & b) >= min(len(a), len(b))
 
 
-def _words(data: bytes) -> set[tuple]:
-    """Three words in a row, each time."""
+def _words(data: bytes) -> tuple[set, set]:
+    """Three words in a row, each time, and each word."""
     words = data.decode(errors="replace").split()
-    return {tuple(words[i:i + 3]) for i in range(max(1, len(words) - 2))} if words else set()
+    return {tuple(words[i:i + 3]) for i in range(len(words) - 2)}, set(words)
 
 
 def outside(name: str, gen: str) -> tuple[list[Gone], dict[str, str]]:
@@ -189,7 +193,7 @@ def outside(name: str, gen: str) -> tuple[list[Gone], dict[str, str]]:
 def _texts(folder) -> list[dict]:
     try:
         return [r for r in doc_history._index(folder) if r["sha"] not in ("none", EMPTY)]
-    except (OSError, ValueError) as e:                           # one damaged history never stops the others
+    except (OSError, ValueError, KeyError, TypeError) as e:      # one damaged history never stops the others
         archive._log(f"archive: the history in {folder.name} cannot be read: {type(e).__name__}")
         return []
 
@@ -214,8 +218,9 @@ def known(name: str, gen: str, d: dict, outside: tuple[list[Gone], dict[str, str
     gone, here = outside
     rows = doc_history.rows(name, rel)
     mine = {sha, *(r["sha"] for r in rows)}
-    sure = next((g for g in gone if g.last[0] == sha or any(r["sha"] == g.last[0] and r["at"] >= g.last[1] for r in rows)), None)
+    sure = next((g for g in gone if not g.found and (g.last[0] == sha or any(r["sha"] == g.last[0] and r["at"] >= g.last[1] for r in rows))), None)
     if sure:
+        sure.found = True
         kind, of = {"left_out": ("document", ""), "folder": ("doubt", "left_out")}.get(sure.why, (sure.why, sure.of))
     else:
         maybe = next((_how(g.why, g.of) for g in gone if mine & g.shas), here.get(sha))
@@ -255,9 +260,12 @@ def leave_out(name: str, kind: str, path: str, on: bool, trash: bool = False) ->
         else:
             db.execute("DELETE FROM left_out WHERE generation=? AND (kind='folder')=? AND path=?", (gen, kind == "folder", path))
             if kind == "document":
+                db.execute("DELETE FROM excluded WHERE generation=? AND path_sha=?", (gen, archive._path_sha(path)))
                 db.execute("INSERT INTO left_out VALUES (?, 'in', ?, ?, '')", (gen, path, archive._now()))
             if kind == "folder" and not archive.Rules(db, gen).of(path):       # one around it is left out: this one is not
                 db.execute("INSERT OR IGNORE INTO folder VALUES (?, ?)", (gen, path))
+    if on:
+        _see(name, gen)                                          # at once: it may have another name by the next turn
     _next.pop(name, None)
     gone = 0
     if on and trash:

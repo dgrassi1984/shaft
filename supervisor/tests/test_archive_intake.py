@@ -272,7 +272,6 @@ class NewNameTest(Base):
         self.doc(self.TEXT, "a.md")
         self.doc("else\n", "else.md")
         if how == "left_out":
-            self.seen()
             intake.leave_out("wisp", "document", "a.md", True)
         self.fill()
         if how != "left_out":
@@ -338,6 +337,59 @@ class NewNameTest(Base):
         self.fill()
         self.assertEqual((set(self.of("wisp")), self.doubts()), ({"else.md", "d.md"}, {"copy.md": "left_out"}))
 
+    def test_a_short_one_with_a_word_changed_waits_too(self):
+        self.doc("Invoice total 100\n", "a.md")
+        intake.leave_out("wisp", "document", "a.md", True)
+        self.doc("Invoice total 101\n", "a.md")
+        self.rename("a.md", "b.md")
+        self.doc("Plants for the terrace\n", "c.md")
+        self.fill()
+        self.assertEqual((set(self.of("wisp")), self.doubts()), ({"c.md"}, {"b.md": "left_out"}))
+
+    def test_of_two_with_its_last_text_one_is_it_and_the_other_waits(self):
+        self.out("deleted")
+        self.file("a.md").unlink()
+        for rel in ("b.md", "c.md"):
+            self.doc(self.TEXT, rel)
+        self.fill()
+        self.assertEqual(sorted(self.why().values()), ["deleted", "doubt"])
+        for rel in ("b.md", "c.md"):
+            intake.leave_out("wisp", "document", rel, False)
+        self.fill()
+        self.assertEqual(set(self.of("wisp")), {"else.md", "b.md", "c.md"})
+
+    def test_one_that_is_out_is_not_taken_for_a_document_that_says_the_same(self):
+        self.doc("same text in both of them\n", "in.md")
+        self.doc("same text in both of them\n", "out.md")
+        intake.leave_out("wisp", "document", "out.md", True)
+        doc = archive.add("wisp", "in.md")
+        self.file("in.md").unlink()
+        self.rename("out.md", "new.md")
+        self.fill()
+        self.assertEqual(archive.place(doc)[2], "in.md")
+        self.assertEqual(self.why(), {"new.md": "left_out"})
+
+    def test_one_replaced_while_it_enters_waits_for_the_next_turn(self):
+        self.doc("new\n", "new.md")
+        was = intake.known
+        def late(name, gen, d, out):
+            answer = was(name, gen, d, out)
+            self.doc("other\n", "new.md")
+            return answer
+        with mock.patch.object(intake, "known", late):
+            self.fill()
+        self.assertEqual(self.of("wisp"), {})
+        self.fill()
+        self.assertEqual(set(self.of("wisp")), {"new.md"})
+
+    def test_a_damaged_history_stops_nothing(self):
+        self.out("left_out")
+        self.file("a.md").unlink()
+        (history._folder("wisp", "a.md") / "index.jsonl").write_text("{}\n")
+        self.doc("new\n", "new.md")
+        self.fill()
+        self.assertEqual(set(self.of("wisp")), {"else.md", "new.md"})
+
     def test_an_empty_file_is_like_no_other(self):
         self.doc("", "a.md")
         self.seen()
@@ -402,6 +454,13 @@ class RoomTest(Base):
         self.assertEqual(archive.read(self.of("wisp")["a.md"]["id"])["text"], "a changed\n")
         self.fill()
         self.assertEqual((set(self.of("wisp")), intake.state()["low_space"]), ({"a.md", "b.md"}, False))
+
+    def test_it_stops_in_the_middle_too(self):
+        for rel in ("a.md", "b.md", "c.md"):
+            self.doc(rel, rel)
+        with mock.patch.object(archive, "low_space", side_effect=[False, False, True, True]):
+            self.fill()
+        self.assertEqual(len(self.of("wisp")), 1)
 
     def test_it_looks_at_the_disk(self):
         for free, low in ((9 * 10 ** 9, True), (11 * 10 ** 9, False)):
@@ -571,6 +630,13 @@ class KeptTest(Base):
         archive.trash(doc["id"])
         with self.assertRaisesRegex(archive.Refused, "already has 1"):
             archive.restore(out)
+
+    def test_the_exported_folder_keeps_what_is_left_out_also_with_nothing_in(self):
+        intake.leave_out("wisp", "folder", "", True)
+        archive.export(Path(self.base) / "out")
+        archive._path().unlink()
+        archive.restore(Path(self.base) / "out")
+        self.assertFalse(self.state()["enters"])
 
     def test_an_archive_that_has_more_than_the_files_is_not_replaced(self):
         self.doc("a\n")

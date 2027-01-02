@@ -644,9 +644,11 @@ def _enter(name: str, gen: str, new: list[dict], failed: dict[str, str] | None =
     count, outside = 0, archive_intake.outside(name, gen) if new else None
     for d in new:
         rel = d["path"]
+        if failed is None and low_space():
+            break
         try:
             if not archive_intake.known(name, gen, d, outside):
-                count += bool(add(name, rel, _folder_of=gen))
+                count += bool(add(name, rel, _folder_of=gen, _sha=d["sha"]))
         except Unavailable:
             raise
         except (Exception, SystemExit) as e:                     # noqa: BLE001: one document never costs the others
@@ -857,14 +859,17 @@ def _valid(rel: str, data: bytes) -> None:
         raise Unfit(f"{docs.DIR}/{rel} is not valid UTF-8 text") from None
 
 
-def add(name: str, path: str, _folder_of: str = "") -> str:
+def add(name: str, path: str, _folder_of: str = "", _sha: str = "") -> str:
     """Put a document in the archive with all the versions and comments there are. Its id, also when it was in already.
-    `_folder_of`: by itself, as of that generation; "" when that is no longer wanted."""
+    `_folder_of`: by itself, as of that generation; "" when that is no longer wanted, or
+    the file no longer has the text it was looked at with (`_sha`)."""
     from . import archive_intake, doc_history
     rel = docs._rel(path)
     gen = _folder_of or _need_generation(name)
     if (data := _fitting(name, rel)) is None:
         raise Missing(f"{docs.DIR}/{rel} is not there (any more)")
+    if _sha not in ("", "too-big", docs.sha(data)):
+        return ""
     _valid(rel, data)
     doc_history.observe(name, {rel: docs.sha(data)})
     with _intake():
@@ -1701,8 +1706,9 @@ def _export_rows(db) -> dict:
         rev = dict(row)
         documents[rev["doc"]]["revisions"].append(dict(rev, file=archive_folder._history(rev)))
     version, entering = 1, {}
-    if intake := rows("intake", "section"):
-        version, entering = 3, dict(intake=intake, left_out=rows("left_out", "generation, kind, path"))
+    intake, left = rows("intake", "section"), rows("left_out", "generation, kind, path")
+    if intake or left:
+        version, entering = 3, dict(intake=intake, left_out=left)
     if version > 1 or db.execute("SELECT 1 FROM label UNION ALL SELECT 1 FROM link").fetchone():
         version = max(version, 2)
         for doc in documents.values():
