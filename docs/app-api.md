@@ -2413,10 +2413,12 @@ was. Without the shared browser a stale widget file is still used.
 
 The server waits for the page to stop changing. A page that still shows little but a loading line after 3.5
 seconds counts as not drawn. The server allows 6 seconds for a draw, including waiting for the browser's turn
-and trying a press on a fresh copy. A trial works when the press saves state and reopening with that state
-shows the item done with all other items unchanged. If the trial fails or runs out of time, the read can
-still succeed with `tickable: false`. A successful read can be
-reused for up to 25 minutes while the page version and saved state stay the same. A failed one is not tried again
+and trying a press on a fresh copy. A trial works when the press saves state, and the page opened again with that
+state shows the item done, or no longer shows it, with all other items unchanged. The finished item can move or change
+its words. Once a trial worked, the same version of the page is not tried again. No trial runs while another page waits
+for the browser. If the trial fails or there is no time for it, the read still succeeds with `tickable: false`. A
+successful read can be reused for up to 25 minutes (5 when there was no time for the trial) while the page version and
+saved state stay the same. A failed one is not tried again
 for 5 minutes, unless one of them changes.
 
 Documents and Markdown artifacts without a widget file use their task items or the first paragraph, up to 300
@@ -2427,6 +2429,7 @@ gives a `problem` instead. A document that cannot be read whole, even on a secon
 
 Send `{"slug", "text", "rev"}` with the usual app bearer. Use the open item text and revision from the widget
 response. The server presses the matching checkbox in the page sandbox and reopens the page to verify the result.
+It waits up to 1.2 seconds for the page's first save, then until none came for half a second, 2 seconds at most.
 It saves all state edits together, subject to the limits in §10.8.1, and requests a widget refresh. The response
 has the same fields as the widget GET for that slug.
 

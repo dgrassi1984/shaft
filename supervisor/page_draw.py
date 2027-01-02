@@ -30,6 +30,7 @@ from .core import HOME
 DEADLINE_S = 6.0        # with the wait for another page's turn: the app gives its request 10 seconds
 MAX_ANSWER = 1 << 20     # of the browser: what READ_JS gives is far less, but the page could make it anything
 _turn = threading.Lock()                  # one browser at a time
+_queue: list[None] = []                   # one entry for each read or tick that waits for it
 PREFIX = "shaft-page-draw-"               # a read's folder, in the per-user temp folder
 OWNER = "owner"                           # the file in it that its server keeps locked
 
@@ -78,7 +79,9 @@ HOST_JS = """(text => {
         get published() { return published; },
         begin() {
             if (edits === null) { edits = []; proposed = false; }
-            return () => ({published, proposed, edits: edits.map(edit => [...edit])});
+            const effects = () => ({published, proposed, edits: edits.map(edit => [...edit])});
+            effects.count = () => edits.length;
+            return effects;
         }
     })});
     window.alert = () => {};
@@ -163,7 +166,14 @@ READ_JS = """(async (mode, wanted) => {
         const row = matches.length === 1 ? rows[matches[0]] : null;
         if (row && !row.done && typeof row.box?.click === 'function' && !host.published) {
             row.box.click();
-            await quiet(2500);
+            const pressed = performance.now(), since = t => performance.now() - t;
+            let count = 0, last = null;
+            await quiet(2000);
+            // A page may save a moment later: wait for its first save, then until no other comes
+            while (since(pressed) < 2000 && (last === null ? since(pressed) < 1200 : since(last) < 500)) {
+                if (effects.count() !== count) { count = effects.count(); last = performance.now(); }
+                await new Promise(next => setTimeout(next, 50));
+            }
         }
         return JSON.stringify({rows: before, boxes, ...effects()});
     }
@@ -183,32 +193,43 @@ READ_JS = """(async (mode, wanted) => {
 })"""
 
 
-def read(document: str, state: str) -> dict:
-    """The assembled page's publication, text, items and whether a trial tick worked. Raise NotDrawn."""
+def read(document: str, state: str, ticks: bool = False) -> dict:
+    """The assembled page's publication, text, items and `tickable`: whether a press on an open item is kept, None when
+    there was no time to try. `ticks`: this page's code has kept one before, so none is tried. Raise NotDrawn."""
     with _browser() as draw:
         found = draw(document, state)
-        return _trial(draw, document, state, found)
+        label = _candidate(found)
+        found["tickable"] = bool(label) and (ticks or _trial(draw, document, state, label))
+        return found
 
 
 def tick(document: str, state: str, text: str) -> tuple[str, dict]:
     """Stage and verify a tick. Return the new state and the widget read from it."""
     with _browser() as draw:
         kept, found = _press(draw, document, state, text)
-        return kept, _trial(draw, document, kept, found)
+        found["tickable"] = bool(_candidate(found))
+        return kept, found
 
 
-def _trial(draw, document: str, state: str, found: dict) -> dict:
-    found["tickable"] = False
-    if found["boxes"] and not found["publication"]:
-        labels = [" ".join(item["text"].split()) for item in found["items"]]
-        counts = Counter(labels)
-        for item, label in zip(found["items"], labels):
-            if not item["done"] and counts[label] == 1:
-                with contextlib.suppress(NotDrawn, Changed, NotTicked):
-                    _press(draw, document, state, label)
-                    found["tickable"] = True
-                break
-    return found
+def _candidate(found: dict) -> str:
+    """The first open item that a press can name: the page's own checkbox, its text not repeated."""
+    if not found["boxes"] or found["publication"]:
+        return ""
+    labels = [" ".join(item["text"].split()) for item in found["items"]]
+    counts = Counter(labels)
+    return next((label for item, label in zip(found["items"], labels) if not item["done"] and counts[label] == 1), "")
+
+
+def _trial(draw, document: str, state: str, label: str) -> bool | None:
+    if _queue:                  # another widget waits for its page: that comes first
+        return None
+    try:
+        _press(draw, document, state, label)
+    except NotDrawn:
+        return None
+    except (Changed, NotTicked):
+        return False
+    return True
 
 
 def _press(draw, document: str, state: str, text: str) -> tuple[str, dict]:
@@ -226,15 +247,15 @@ def _press(draw, document: str, state: str, text: str) -> tuple[str, dict]:
     if kept == state:
         raise NotTicked("The press did not change saved state.")
     after = draw(document, kept, "verify")
-    expected = rows.copy()
-    done = {**expected.pop(matches[0]), "done": True}
-    others = after["rows"].copy()
-    # The page can move the finished row to the done section.
-    if not after["boxes"] or after["publication"] or done not in others:
+    others = rows[:matches[0]] + rows[matches[0] + 1:]
+    # The finished row can move, say when it was done, or go away: a page may hide what is done. No other may change.
+    def count(some: list[dict]) -> Counter:
+        return Counter((row["text"], row["done"]) for row in some)
+    new, lost = count(after["rows"]) - count(others), count(others) - count(after["rows"])
+    if lost or after["publication"] or (after["rows"] and not after["boxes"]):
+        raise NotTicked("The press changed more than the item.")
+    if new.total() > 1 or any(not done for _, done in new):
         raise NotTicked("The saved state did not tick the item.")
-    others.remove(done)
-    if others != expected:
-        raise NotTicked("The press changed another item.")
     return kept, after
 
 
@@ -244,7 +265,12 @@ def _browser():
     chromium = browser.headless()
     if chromium is None:
         raise NoBrowser("no shared Chromium")
-    if not _turn.acquire(timeout=max(0.0, ends - time.monotonic())):
+    _queue.append(None)
+    try:
+        mine = _turn.acquire(timeout=max(0.0, ends - time.monotonic()))
+    finally:
+        _queue.pop()
+    if not mine:
         raise Busy("other pages were being read")
     try:
         with tempfile.TemporaryDirectory(prefix=PREFIX, ignore_cleanup_errors=True) as tmp, \

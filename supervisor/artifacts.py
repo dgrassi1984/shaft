@@ -1441,13 +1441,18 @@ DRAWN_S = 25 * 60                         # less than a widget's 30 minutes: a p
 FAILED_S = 5 * 60                         # a page that cannot be read costs seconds of the one browser
 
 
+_ticks: dict[tuple[str, str], str] = {}      # the page version whose ticks were seen to be kept
+
+
 def _widget_rev(version: str, digest: str) -> str:
     return f"{version}.{digest}"
 
 
-def _remember_draw(name: str, s: str, version: str, digest: str, result: dict | str) -> None:
+def _remember_draw(name: str, s: str, version: str, digest: str, result: dict | str, *, untried: bool = False) -> None:
+    """`untried`: there was no time to try a tick, so the page is read again after FAILED_S."""
+    at = time.monotonic() - (DRAWN_S - FAILED_S if untried else 0)
     with _drawn_lock:
-        _drawn[(name, s)] = (version, digest, time.monotonic(), result)
+        _drawn[(name, s)] = (version, digest, at, result)
         _drawn.move_to_end((name, s))
         while len(_drawn) > DRAWN_COUNT:
             _drawn.popitem(last=False)
@@ -1484,7 +1489,7 @@ def _draw_widget(name: str, s: str, version: str) -> dict:
     shown = page(name, s)
 
     try:
-        found = page_draw.read(shown["html"], kept)
+        found = page_draw.read(shown["html"], kept, _ticks.get((name, s)) == shown["version"])
         result = _drawn_summary(found, shown["version"], rev)
     except (page_draw.NoBrowser, page_draw.Busy):
         raise
@@ -1496,7 +1501,9 @@ def _draw_widget(name: str, s: str, version: str) -> dict:
         raise page_draw.NotDrawn(str(e)) from None
     if shown.get("source") != PAGE:
         result.pop("rev", None)
-    _remember_draw(name, s, shown["version"], rev, result)
+    if "rev" in result:
+        _ticks[(name, s)] = shown["version"]
+    _remember_draw(name, s, shown["version"], rev, result, untried=found.get("tickable", False) is None)
     return result
 
 

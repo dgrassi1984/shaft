@@ -37,10 +37,15 @@ class LeftFoldersTest(unittest.TestCase):
 
 class PressValidationTest(unittest.TestCase):
     def test_trial_timeout_keeps_the_successful_read(self):
-        found = {"boxes": True, "publication": False, "items": [{"text": "Milk", "done": False}]}
         draw = mock.Mock(side_effect=page_draw.NotDrawn("the page took too long"))
-        self.assertEqual(page_draw._trial(draw, "", "{}", found), {**found, "tickable": False})
+        self.assertIsNone(page_draw._trial(draw, "", "{}", "Milk"))
         draw.assert_called_once_with("", "{}", "press", "Milk")
+
+    def test_no_trial_while_another_page_waits(self):
+        draw = mock.Mock()
+        with mock.patch.object(page_draw, "_queue", [None]):
+            self.assertIsNone(page_draw._trial(draw, "", "{}", "Milk"))
+        draw.assert_not_called()
 
     def test_press_checks_state_limits_and_cannot_write_the_publication_key(self):
         rows = [{"label": "Milk", "text": "Milk", "done": False}]
@@ -234,6 +239,30 @@ class PageDrawTest(unittest.TestCase):
         self.assertFalse(page_draw.read(html, state)["tickable"])
         with self.assertRaises(page_draw.Changed):
             page_draw.tick(html, state, "Milk")
+
+    def test_a_page_that_saves_a_moment_later_loses_nothing(self):
+        html = self.checklist("""setTimeout(async () => {
+            await SHAFT.state.set('milk', true);
+            setTimeout(() => SHAFT.state.set('when', 'noon'), 350);
+        }, 700)""")
+        self.assertTrue(page_draw.read(html, "{}")["tickable"])
+        self.assertEqual(json.loads(page_draw.tick(html, "{}", "Milk")[0]), {"milk": True, "when": "noon"})
+
+    def test_a_finished_row_can_change_its_words_or_go_away(self):
+        for finished in ("'<li><input type=checkbox checked>Milk, done at noon</li>'", "''"):
+            with self.subTest(finished=finished):
+                html = self.checklist("await SHAFT.state.set('milk', true);").replace(
+                    "milk.onchange =", f"if (state.milk) milk.closest('li').outerHTML = {finished}; milk.onchange =")
+                self.assertTrue(page_draw.read(html, "{}")["tickable"])
+                kept, after = page_draw.tick(html, "{}", "Milk")
+                self.assertEqual(json.loads(kept), {"milk": True})
+                self.assertIn({"text": "Bread", "done": False}, after["items"])
+
+    def test_a_page_whose_ticks_are_known_is_not_pressed_again(self):
+        html = self.checklist("")
+        self.assertTrue(page_draw.read(html, "{}", True)["tickable"])
+        with self.assertRaises(page_draw.NotTicked):        # a real tick is still checked
+            page_draw.tick(html, "{}", "Milk")
 
     def test_press_cannot_change_another_row(self):
         html = self.checklist("await SHAFT.state.set('milk', true); await SHAFT.state.set('bread', true);")
