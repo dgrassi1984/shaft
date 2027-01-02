@@ -816,13 +816,14 @@ says which file a document continues in. `check` reads all of the archive back. 
 `backups` keeps the previous archive in `.supervisor/archive/before/` for four weeks and takes in what the
 documents' histories still have. Documents deleted for good here stay deleted.
 
-`export FOLDER` takes in recent changes and writes a new folder. Open its Markdown files without SHAFT. It must be
-in an existing folder where no instance can read: in your home folder or on another disk, outside SHAFT's own folder
-and any shared one. An export that was killed leaves a folder whose name ends in `(unfinished …)`: delete it. `check FOLDER`
-checks all the files and reports the counts. `restore FOLDER --dry-run` also reports what would come in, what would
-be left out, and whether the local archive is empty. A dry run with BACKUP verifies the backup and prints its counts.
-`restore FOLDER --yes` needs an archive with no documents, including in the trash. A missing archive file is fine.
-It goes on keeping the folders it kept already. If the file is damaged, put a backup back or move `archive.db` away first. Documents deleted for good here stay deleted.
+`export FOLDER` takes in recent changes and writes a new folder. Open its Markdown files without SHAFT. It must be in
+an existing folder where no instance can read: in your home folder or on another disk, outside SHAFT's own folder, any
+shared one and the cloud drives. An export that was killed leaves a folder whose name ends in `(unfinished …)`: delete
+it. `check FOLDER` checks all the files and reports the counts. `restore FOLDER --dry-run` also reports what would
+come in, what would be left out, and whether the local archive is empty. A dry run with BACKUP verifies the backup and
+prints its counts. `restore FOLDER --yes` needs an archive with no documents, including in the trash. A missing
+archive file is fine. It goes on keeping the folders it kept already. If the file is damaged, put a backup back or
+move `archive.db` away first. Documents deleted for good here stay deleted.
 
 `shaft config` edits instance configuration in one write and commit. Expected values prevent concurrent edits
 from being overwritten. `shaft settings` lists supervisor settings with their source and default, or edits

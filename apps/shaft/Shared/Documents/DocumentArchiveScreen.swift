@@ -1,5 +1,7 @@
+import CoreTransferable
 import SHAFTKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct DocumentArchiveScreen: View {
     let client: APIClient
@@ -12,6 +14,10 @@ struct DocumentArchiveScreen: View {
     @State private var query = ""
     @State private var read = ReadState()
     @State private var generation = 0
+    @State private var preparingExport = false
+    @State private var showingExporter = false
+    @State private var exportFile: ArchiveZIP?
+    @State private var exportProblem: String?
 
     init(client: APIClient, initialDocumentID: String? = nil, open: @escaping (SidebarPin) -> Void,
          unavailable: @escaping () -> Void) {
@@ -26,6 +32,11 @@ struct DocumentArchiveScreen: View {
             VStack(spacing: 0) {
                 LoadWarnings(read.failure, retry: refresh)
                     .padding(.horizontal, Design.Space.gutter)
+                if let exportProblem {
+                    Text(exportProblem)
+                        .foregroundStyle(Color.warning)
+                        .padding(Design.Space.gutter)
+                }
                 if let archive {
                     let groups = archive.grouped(matching: query)
                     List {
@@ -67,6 +78,16 @@ struct DocumentArchiveScreen: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
+                    Button { preparingExport = true } label: {
+                        Label {
+                            Text("Export Archive…", tableName: "DocumentArchive")
+                        } icon: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                    }
+                    .disabled(preparingExport || exportFile != nil || archive?.documents.isEmpty != false)
+                }
+                ToolbarItem(placement: .primaryAction) {
                     Button { Task { await refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                 }
             }
@@ -75,7 +96,49 @@ struct DocumentArchiveScreen: View {
             }
         }
         .sheetFrame(minWidth: 620, minHeight: 640)
+        .safeAreaBar(edge: .bottom) {
+            if preparingExport {
+                DocumentStatus(text: String(localized: "Preparing the archive…", table: "DocumentArchive"),
+                               color: Color.textSecondary)
+            }
+        }
         .task { await refresh() }
+        .task(id: preparingExport) {
+            if preparingExport { await prepareExport() }
+        }
+        .fileExporter(isPresented: $showingExporter, item: exportFile, contentTypes: [.zip],
+                      defaultFilename: String(localized: "SHAFT archive", table: "DocumentArchive")) { result in
+            if case .failure(let error) = result { exportProblem = APIError.from(error)?.message }
+            clearExport()
+        } onCancellation: {
+            clearExport()
+        }
+        .onDisappear { clearExport() }
+    }
+
+    private func prepareExport() async {
+        exportProblem = nil
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).zip")
+        defer {
+            preparingExport = false
+            if exportFile?.url != url { try? FileManager.default.removeItem(at: url) }
+        }
+        do {
+            try await client.downloadArchive(to: url)
+            try Task.checkCancellation()
+            exportFile = ArchiveZIP(url: url)
+            showingExporter = true
+        } catch {
+            guard !Task.isCancelled, let failure = APIError.from(error) else { return }
+            exportProblem = failure.status == 404
+                ? String(localized: "Update SHAFT on the server to export the archive.", table: "DocumentArchive")
+                : failure.message
+        }
+    }
+
+    private func clearExport() {
+        if let exportFile { try? FileManager.default.removeItem(at: exportFile.url) }
+        exportFile = nil
     }
 
     private func rows(_ documents: [ArchivedDocument]) -> some View {
@@ -139,6 +202,16 @@ struct DocumentArchiveScreen: View {
             } else {
                 read.fail(error)
             }
+        }
+    }
+}
+
+private struct ArchiveZIP: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .zip) { (archive: ArchiveZIP) in
+            SentTransferredFile(archive.url)
         }
     }
 }

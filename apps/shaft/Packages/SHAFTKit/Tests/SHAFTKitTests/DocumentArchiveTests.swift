@@ -184,6 +184,30 @@ struct DocumentArchiveTests {
         #expect(requests[10].json as? [String: String] == ["id": id, "action": "moved", "path": "new/notes.md"])
     }
 
+    @Test func downloadsArchiveToFileAndLeavesNoFileOnError() async throws {
+        let bytes = Data([0x50, 0x4b, 0x03, 0x04])
+        let server = StubServer { _ in .data(bytes) }
+        let client = server.client
+        let destination = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: destination) }
+
+        try await client.downloadArchive(to: destination)
+        #expect(try Data(contentsOf: destination) == bytes)
+        try FileManager.default.removeItem(at: destination)
+
+        server.setAnswer { _ in .json(404, #"{"error":{"code":"not_found","message":"Nothing here."}}"#) }
+        let error = await #expect(throws: APIError.self) { try await client.downloadArchive(to: destination) }
+        #expect(error?.status == 404)
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+
+        let requests = server.requests
+        try #require(requests.count == 2)
+        #expect(requests.allSatisfy {
+            $0.method == "GET" && $0.path == "/app/v1/archive/export" && $0.timeout == 600
+                && $0.header("Authorization") == server.credential.bearer
+        })
+    }
+
     private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         try SHAFTJSON.decoder().decode(type, from: Data(json.utf8))
     }

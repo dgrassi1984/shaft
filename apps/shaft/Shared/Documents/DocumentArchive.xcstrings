@@ -161,6 +161,16 @@
         }
       }
     },
+    "Export Archive…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esporta archivio…"
+          }
+        }
+      }
+    },
     "In the Trash": {
       "localizations": {
         "it": {
@@ -261,6 +271,26 @@
         }
       }
     },
+    "Preparing the archive…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparo l’archivio…"
+          }
+        }
+      }
+    },
+    "SHAFT archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archivio SHAFT"
+          }
+        }
+      }
+    },
     "Search title or path": {
       "localizations": {
         "it": {
@@ -337,6 +367,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cestino"
+          }
+        }
+      }
+    },
+    "Update SHAFT on the server to export the archive.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiorna SHAFT sul server per esportare l’archivio."
           }
         }
       }

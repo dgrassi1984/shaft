@@ -306,10 +306,15 @@ document out. A copy that a restore left in `.supervisor/archive/before/` goes a
 backup. Lines about archived documents in `supervisor.log` never begin with the instance's name, so its `record` tool
 does not return them.
 
-An archive export has folders with mode 0700 and files with mode 0600. It is not encrypted. SHAFT exports only
-where the sandbox lets no instance read: the home folder or another disk, outside its own folder and any shared one. Keep the export where only
-the intended readers can access it. Deleting a document for good does not remove it from exports already made.
-`SHA256SUMS` can show damage. Anyone who changes the files can also replace their checksums.
+An archive export has folders with mode 0700 and files with mode 0600. It is not encrypted. SHAFT exports only where
+the sandbox lets no instance read: the home folder or another disk, outside its own folder, any shared one and the
+cloud drives in `~/Library/CloudStorage` and `~/Library/Mobile Documents`. It cannot tell when an ordinary folder,
+such as Documents, is synced elsewhere by another program: an instance that reads that drive could read the export.
+Keep the export where only the intended readers can access it. Deleting a document for good does not remove it from
+exports already made. `SHA256SUMS` can show damage. Anyone who changes the files can also replace their checksums. The
+native apps download the same unencrypted export as a ZIP from a private temporary folder on the server that SHAFT
+removes when the download ends or is abandoned. Only a paired device's own key opens that route, and each download is
+in `supervisor.log`.
 
 ### Shortcuts grants
 

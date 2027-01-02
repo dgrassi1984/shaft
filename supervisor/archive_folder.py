@@ -22,6 +22,7 @@ MAX_MANIFEST = 1024 ** 3
 MANIFEST = "manifest.json"
 SUMS = "SHA256SUMS"
 HUMAN = ("README.md", "excluded.json")
+FINDER = (".DS_Store", "Icon\r", "__MACOSX")
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 SHA = re.compile(r"[0-9a-f]{64}")
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
@@ -49,7 +50,8 @@ Keep the whole folder to restore it. Run `shaft archive check FOLDER` to
 check it and `shaft archive restore FOLDER --dry-run` to preview a restore.
 Run `shaft archive restore FOLDER --yes` to put it into an empty archive.
 From inside the folder, `shasum -a 256 -c SHA256SUMS` checks for damage.
-It cannot tell you who made the folder.
+It cannot tell you who made the folder. If another Mac says "Permission
+denied", run `chmod -R u+rwX FOLDER` there.
 """
 
 
@@ -202,6 +204,8 @@ def _inventory(fd: int, prefix: str = "") -> tuple[dict[str, str], set[str]]:
         for entry in entries:
             name = _nfc(entry.name)
             path = prefix + name
+            if name in FINDER or name.startswith("._"):          # never opened
+                continue
             if _key(name) in seen:
                 raise Invalid(f"{path!r} has the same name as another entry.")
             seen.add(_key(name))
@@ -218,7 +222,7 @@ def _inventory(fd: int, prefix: str = "") -> tuple[dict[str, str], set[str]]:
                 folders.update(subfolders | {path})
             elif not _regular(st):
                 raise Invalid(f"{path!r} must be a regular file with no other links.")
-            elif name != ".DS_Store" and not name.startswith("._"):
+            else:
                 files[path] = entry.name
     return files, folders
 
@@ -276,11 +280,11 @@ def _valid(value, kind: str) -> bool:
         value.encode()
         if kind == "time":
             return bool(datetime.fromisoformat(value))
-        if kind == "path":
-            return docs._rel(f"{docs.DIR}/{value}") == value          # as stored: a folder may be called notes/docs too
-        if kind == "folder":
-            return docs.folder(f"{docs.DIR}/{value}") == value
-    except (ValueError, docs.Refused):
+        if kind in ("path", "folder"):                           # as stored, which docs' own checks would read again
+            parts = value.split("/") if value or kind == "path" else []
+            return (len(parts) <= (4 if kind == "path" else 3) and all(map(docs.NAME.match, parts))
+                    and (kind == "folder" or value.endswith(".md")))
+    except ValueError:
         return False
     if kind == "str":
         return True
@@ -444,6 +448,7 @@ def _text(fd: int, files: dict, name: str, rev: dict) -> bytes:
 def read(folder: Path) -> tuple[dict, Callable[[str], bytes]]:
     """Check all the files and return the rows and a reader that checks each version again."""
     folder = Path(folder).absolute()
+    folder = folder.parent.resolve() / folder.name               # /tmp is a link; the folder itself never is
     with _directory(folder) as fd:
         try:
             files, folders = _inventory(fd)

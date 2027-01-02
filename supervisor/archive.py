@@ -23,8 +23,10 @@ import shutil
 import sqlite3
 import stat
 import sys
+import tempfile
 import time
 import unicodedata
+import zipfile
 import zlib
 from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
@@ -148,8 +150,8 @@ def _held(how: int):
 
 def _intake(wait: float = 5):
     """Held from reading a document's file, history and comments until they are in the archive: what was read earlier never
-    lands on what was read later, nor after the document was trashed or its instance deleted. Taken after
-    doc_history.lock, never before it."""
+    lands on what was read later, nor after the document was trashed, its instance deleted or a backup put back. Taken
+    after doc_history.lock and before _held, never the other way round."""
     return _locked("intake", fcntl.LOCK_EX, wait, "the archive is taking in other changes: try again in a moment")
 
 
@@ -863,15 +865,13 @@ def _move(name: str, gen: str, doc: str, old: str, rel: str) -> None:
             raise Busy("its last versions are still being copied: try again in a moment")
         with _db() as db:
             _, sha, _, at, _ = _head(db, doc)
-            cursor = db.execute("SELECT epoch, legacy FROM binding WHERE doc=? AND path=?", (doc, old)).fetchone()
+            epoch, = db.execute("SELECT epoch FROM binding WHERE doc=?", (doc,)).fetchone()
         same = [r for r in doc_history.rows(name, rel) if r["sha"] == sha]
         first = next((r for r in same if r["at"] >= at), same[-1] if same else None)
         if first is None:
             raise Refused(f"{docs.DIR}/{rel} never had this document's last text: add it to the archive as one of its own")
-        epoch, rows, problem = _versions(name, rel, cursor[0] + 1, first["id"] - 1, ())
+        epoch, rows, problem = _versions(name, rel, epoch + 1, first["id"] - 1, ())
         with _db(write=True) as db:
-            if db.execute("SELECT epoch, legacy FROM binding WHERE doc=? AND path=?", (doc, old)).fetchone() != cursor:
-                raise Busy("a backup was put back meanwhile: try again")
             if db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
                 raise Refused(f"{docs.DIR}/{rel} is already another document of the archive")
             _put(db, doc, epoch, rows)
@@ -1224,7 +1224,7 @@ def restore(source: Path) -> dict:
     if source.is_dir():
         return restore_folder(source)
     _check_backup(source)
-    with _held(fcntl.LOCK_EX):
+    with _intake(60), _held(fcntl.LOCK_EX):
         _clear_parts()
         part = _root() / f".part-{secrets.token_hex(6)}"
         try:
@@ -1280,9 +1280,11 @@ def _swap(part: Path) -> dict:
         os.link(path, aside / path.name)
         for folder in (aside, aside.parent, _root()):
             _sync_folder(folder)
-        # With the old file gone, a stop leaves a missing archive. Its journal must go before the new file lands.
-        path.unlink()
-        _sync_folder(_root())
+        if journal.exists():
+            # Of a file nobody could read. It must go before the new file lands, and never leave the old one without it:
+            # a stop here leaves a missing archive.
+            path.unlink()
+            _sync_folder(_root())
     journal.unlink(missing_ok=True)
     _sync_folder(_root())
     os.replace(part, path)
@@ -1316,6 +1318,9 @@ def _export_destination(folder: Path) -> Path:
 
     if any(inside(root) for root in (core.PROJECT, core.INSTANCES, core.SUP_DIR, core.RUNTIME)):
         raise Refused(f"{folder} is inside SHAFT's own folders; choose another place.")
+    if any(inside(core.HOME / "Library" / cloud) for cloud in ("CloudStorage", "Mobile Documents")):
+        raise Refused(f"{folder} is in a cloud drive, where an instance with access to that drive could read it; "
+                      "choose a folder that stays on this Mac or on another disk.")
     for name in core.instance_names():
         if any(inside(shared) for shared in core.shared_folders(name).values()):
             raise Refused(f"{folder} is inside a folder shared with {name}; choose another place.")
@@ -1417,6 +1422,30 @@ def export(folder: Path) -> dict:
         raise Unavailable(f"the archive could not be exported ({e}).") from e
 
 
+@contextmanager
+def export_zip():
+    """Make a private ZIP of the checked portable folder, for the duration of a download."""
+    tmp = None
+    try:
+        tmp = Path(tempfile.mkdtemp(prefix="shaft-archive-"))
+        folder = tmp / f"SHAFT archive {datetime.now():%Y-%m-%d}"
+        path = folder.with_suffix(".zip")
+        export(folder)
+        with open(path, "x+b", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
+            with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zipped:
+                zipped.write(folder, folder.name)
+                for entry in sorted(folder.rglob("*")):
+                    zipped.write(entry, entry.relative_to(tmp))
+            shutil.rmtree(folder)
+            file.seek(0)
+            yield path.name, file, os.fstat(file.fileno()).st_size
+    except OSError as e:
+        raise Unavailable(f"the archive ZIP could not be prepared ({e}).") from e
+    finally:
+        if tmp is not None:
+            shutil.rmtree(tmp)
+
+
 def _insert_rows(db, rows: dict, text=None) -> None:
     def insert(table, entries):
         keys = archive_folder.SCALARS[table]
@@ -1498,7 +1527,7 @@ def restore_folder(source: Path) -> dict:
     """Put an exported folder in the place of an archive without documents, which keeps the folders it follows."""
     rows, text = _read_folder(source)
     try:
-        with _held(fcntl.LOCK_EX):
+        with _intake(60), _held(fcntl.LOCK_EX):
             if count := _restore_target():
                 raise Refused(f"the archive here already has {count} document(s).")
             _clear_parts()
@@ -1507,6 +1536,8 @@ def restore_folder(source: Path) -> dict:
             if _path().exists():
                 with closing(_open(_path())) as db:
                     followed = db.execute("SELECT generation, path FROM folder").fetchall()
+                # It was read, so what is left of a journal is none of its own: the new file takes its place at once
+                _path().with_name(_path().name + "-journal").unlink(missing_ok=True)
             for doc in rows["documents"]:
                 if doc["id"] in ids:
                     excluded.add((doc["binding"]["generation"], _path_sha(doc["binding"]["path"])))

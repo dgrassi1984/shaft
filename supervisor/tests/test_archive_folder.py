@@ -9,6 +9,7 @@ import os
 import shutil
 import stat
 import subprocess
+import threading
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -200,25 +201,35 @@ class FolderArchiveTest(Base):
         docs._path("wisp", "other.md").write_text("after\n")
         self.assertEqual(self.texts(doc)[-1], "after\n")
 
-    def test_a_backup_put_back_during_a_move_stops_the_move(self):
+    def test_a_restore_waits_for_a_move(self):
+        """Put back between the move's reading and its writing, a backup left A and A of the versions A, B, A."""
         doc, _ = self.source()
         backup = archive.backup()
+        self.save("b\n")
+        self.save("a lighthouse\n")
         docs._path("wisp", "plan.md").rename(docs._path("wisp", "b.md"))
-        archive.moved(doc, "b.md")
-        docs._path("wisp", "b.md").rename(docs._path("wisp", "c.md"))
-        real = archive._versions
+        real, restoring = archive._take_held, threading.Thread(target=archive.restore, args=(backup,))
 
-        def meanwhile(name, rel, *args):
-            found = real(name, rel, *args)
-            if rel == "c.md":
-                archive.restore(backup)
-            return found
+        def meanwhile(name, gen, moving, rel, *args):
+            done = real(name, gen, moving, rel, *args)
+            if rel == "plan.md" and not restoring.ident:
+                restoring.start()
+                restoring.join(0.5)
+                self.assertTrue(restoring.is_alive())
+            return done
 
-        with mock.patch.object(archive, "_versions", meanwhile), self.assertRaisesRegex(archive.Busy, "put back"):
-            archive.moved(doc, "c.md")
-        with archive._db() as db:
-            self.assertEqual(db.execute("SELECT b.path, COUNT(*) FROM binding b JOIN revision r ON r.doc=b.doc").fetchone(),
-                             ("plan.md", 1))
+        with mock.patch.object(archive, "_take_held", meanwhile):
+            archive.moved(doc, "b.md")
+            restoring.join(30)
+        self.assertEqual(self.one(doc)["path"], "plan.md")
+        self.assertEqual(self.texts(doc)[:3], ["a lighthouse\n", "b\n", "a lighthouse\n"])
+
+    def test_a_kept_folder_whose_name_ends_with_a_space_is_exported(self):
+        _, _ = self.source()
+        with archive._db(write=True) as db:
+            db.execute("INSERT INTO folder VALUES (?, 'abc ')", (archive.generation("wisp"),))
+        archive.export(self.base / "space")
+        self.assertEqual(manifest(self.base / "space")["folders"][0]["path"], "abc ")
 
     def test_what_the_folder_says_was_deleted_stays_deleted_after_another_loss(self):
         doc, older = self.source()
@@ -270,16 +281,16 @@ class FolderArchiveTest(Base):
         _, folder = self.source()
         archive._path().unlink()
         archive._mark().unlink()
-        real, new = archive._held, []
+        real, new = archive._intake, []
 
         @contextmanager
-        def intervening_write(how):
-            if how == archive.fcntl.LOCK_EX:
+        def intervening_write(wait=5):
+            if wait == 60 and not new:
                 new.append(archive.add("wisp", "plan.md"))
-            with real(how):
+            with real(wait):
                 yield
 
-        with mock.patch.object(archive, "_held", intervening_write):
+        with mock.patch.object(archive, "_intake", intervening_write):
             with self.assertRaisesRegex(archive.Refused, "already has 1"):
                 archive.restore(folder)
         self.assertEqual([d["id"] for d in archive.listing()["documents"]], new)
@@ -323,9 +334,13 @@ class FolderArchiveTest(Base):
         symlink.symlink_to(shared)
         runtime = self.base / "runtime"
         (runtime / "bin").mkdir(parents=True)
+        cloud, icloud = (self.base / "home" / "Library" / n for n in ("CloudStorage", "Mobile Documents"))
+        (cloud / "GoogleDrive-example").mkdir(parents=True)
+        icloud.mkdir()
         cases = [(core.INSTANCES / "wisp" / "new", "inside"), (core.SUP_DIR / "new", "inside"),
                  (core.PROJECT / "new", "inside"), (runtime / "bin" / "new", "inside"),
                  (Path("/opt/shaft-test-export"), "instances could read"),
+                 (cloud / "GoogleDrive-example" / "new", "cloud drive"), (icloud / "new", "cloud drive"),
                  (shared / "new", "shared"), (symlink / "new", "shared"), (existing, "already exists"),
                  (self.base / "missing" / "new", "existing folder")]
         alias_case = self.base / "SHARED"
@@ -334,7 +349,7 @@ class FolderArchiveTest(Base):
         for folder, reason in cases:
             with (self.subTest(folder=folder),
                   mock.patch.object(core, "shared_folders", return_value={"example": shared}),
-                  mock.patch.object(core, "RUNTIME", runtime)):
+                  mock.patch.object(core, "RUNTIME", runtime), mock.patch.object(core, "HOME", self.base / "home")):
                 before = tree(self.base)
                 with mock.patch.object(archive, "sync") as sync:
                     self.assertIn(reason, self.command("export", folder, status=1))
@@ -400,17 +415,14 @@ class FolderArchiveTest(Base):
         for path in [folder, *folder.rglob("*")]:
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700 if path.is_dir() else 0o600, path)
 
-    def test_a_stop_at_each_swap_step_leaves_the_old_missing_or_new_archive(self):
+    def test_a_stop_at_each_swap_step_leaves_the_old_or_the_new_archive(self):
         _, folder = self.source()
         shutil.rmtree(archive._root())
-        with archive._db(write=True):
-            pass
+        archive.keep_folder("wisp", "later", True)
         old = archive._path().read_bytes()
         path, journal = archive._path(), archive._path().with_name("archive.db-journal")
-        for step, expected in (("sync part", "old"), ("mark", "old"), ("link journal", "old"), ("link file", "old"),
-                               ("sync aside", "old"), ("unlink file", "missing"), ("sync missing", "missing"),
-                               ("unlink journal", "missing"), ("sync no journal", "missing"),
-                               ("replace", "new"), ("sync new", "new")):
+        for step, expected in (("unlink journal", "old"), ("sync part", "old"), ("mark", "old"), ("link file", "old"),
+                               ("sync aside", "old"), ("replace", "new"), ("sync new", "new")):
             with self.subTest(step=step):
                 path.write_bytes(old)
                 journal.touch()
@@ -429,8 +441,7 @@ class FolderArchiveTest(Base):
                     if p.parent == archive._before():
                         return "sync aside"
                     if p == path.parent:
-                        return {(False, True): "sync missing", (False, False): "sync no journal",
-                                (True, False): "sync new"}.get((path.exists(), journal.exists()))
+                        return "sync new" if path.read_bytes() != old else None
 
                 with (mock.patch.object(archive, "_sync_file", after(sync_file, lambda p: "sync part")),
                       mock.patch.object(archive, "_set_mark", after(archive._set_mark, lambda: "mark")),
@@ -442,11 +453,10 @@ class FolderArchiveTest(Base):
                       mock.patch.object(os, "replace", after(replace, lambda p, to: "replace" if to == path else "")),
                       self.assertRaisesRegex(archive.Unavailable, "stopped")):
                     archive.restore(folder)
-                if expected == "missing":
-                    with self.assertRaisesRegex(archive.Unavailable, "gone or empty"):
-                        archive.listing()
-                else:
-                    self.assertEqual(archive.verify(path)["documents"], int(expected == "new"))
+                self.assertEqual(archive.verify(path)["documents"], int(expected == "new"))
+                if expected == "old":                            # tried again, it still keeps the folder followed here
+                    archive.restore(folder)
+                self.assertEqual(archive.folders("wisp"), ["later"])
                 self.assertEqual(list(archive._root().glob(".part-*")), [])
 
     def test_check_refuses_each_bad_folder_without_changing_the_archive_or_input(self):
@@ -495,7 +505,6 @@ class FolderArchiveTest(Base):
             ("symlink directory", lambda: (candidate / "alias").symlink_to(good), "regular file"),
             ("special file", lambda: alter_file("README.md", os.mkfifo), "regular file"),
             ("hard link", lambda: alter_file("README.md", lambda p: os.link(good / "README.md", p)), "other links"),
-            ("ignored symlink", lambda: (candidate / ".DS_Store").symlink_to(good / "README.md"), "regular file"),
             ("unknown format", lambda: update(lambda r: r.update(format="other")), "format or version"),
             ("newer version", lambda: update(lambda r: r.update(version=2)), "newer SHAFT"),
             ("older version", lambda: update(lambda r: r.update(version=0)), "format or version"),
@@ -601,18 +610,14 @@ class FolderArchiveTest(Base):
                 archive.check_folder(folder)
         self.assertEqual(tree(self.base), before)
 
-    def test_root_and_parent_symlinks_and_a_nonfolder_are_refused(self):
+    def test_a_link_may_lead_to_the_folder_but_not_be_it(self):
         _, good = self.source()
-        alias = self.base / "alias"
-        for target in (good, self.base):
-            alias.symlink_to(target)
-            try:
-                before = tree(self.base)
-                with self.assertRaisesRegex(archive.Refused, "real folder"):
-                    archive.check_folder(alias if target == good else alias / good.name)
-                self.assertEqual(tree(self.base), before)
-            finally:
-                alias.unlink()
+        alias, parent = self.base / "alias", self.base / "parent"
+        alias.symlink_to(good)
+        parent.symlink_to(self.base)
+        with self.assertRaisesRegex(archive.Refused, "real folder"):
+            archive.check_folder(alias)
+        self.assertEqual(archive.check_folder(parent / good.name)["documents"], 1)
         for bad in (good / "README.md", self.base / "missing"):
             with self.assertRaisesRegex(archive.Refused, "real folder"):
                 archive.check_folder(bad)
@@ -622,8 +627,9 @@ class FolderArchiveTest(Base):
         for name in ("README.md", "excluded.json"):
             (folder / name).write_bytes(b"\xff")
         checksums(folder)
-        for name in (".DS_Store", "._README.md"):
+        for name in (".DS_Store", "._README.md", "Icon\r"):
             (folder / name).write_bytes(b"anything")
+        (folder / "__MACOSX").mkdir()
         self.assertEqual(archive.check_folder(folder)["documents"], 1)
 
     def test_text_reader_checks_again_and_restore_never_swaps_in_changed_text(self):

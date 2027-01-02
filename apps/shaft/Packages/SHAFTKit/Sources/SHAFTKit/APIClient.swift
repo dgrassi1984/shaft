@@ -775,8 +775,9 @@ public final class APIClient: Sendable {
     }
 
     /// Downloads an attachment to a new file without buffering it in memory.
-    public func download(_ relativeURL: String, to destination: URL) async throws {
-        let request = try attachmentRequest(relativeURL)
+    public func download(_ relativeURL: String, to destination: URL, timeout: TimeInterval? = nil) async throws {
+        var request = try attachmentRequest(relativeURL)
+        if let timeout { request.timeoutInterval = timeout }
         let delegate = OriginRedirectDelegate(origin: request.url!)
         let (file, response) = try await Self.measuredRequest(request, bytes: { (file: URL) in
             (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
