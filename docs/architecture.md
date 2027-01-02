@@ -486,7 +486,9 @@ like a key. It is told only the topics of documents whose instances use the same
 
 It is a child of the scheduler, a minute or so at a time. A first filling of many documents is spread out, so that it does
 not use up what the instances think with: one call of up to eight documents every ten minutes for each provider
-(`PAUSE_S`), whichever instance it is for, which makes at most 144 a day. On a machine of the operator's it is two documents
+(`PAUSE_S`), whichever instance it is for, which makes at most 144 a day. While more than `MANY` documents of an instance were never sorted it is every two minutes
+(`PAUSE_FIRST_S`), and only as long as no instance is at work or answers on that provider and, on a plan, its reported use
+is under half and not ahead of the time gone by; this is looked at before each call (`_quick`). On a machine of the operator's it is two documents
 every two and a half minutes. It waits while a plan's allowance is more than half used and ahead of the time gone by, stops
 at a number of dollars a day for each instance (`SHAFT_ARCHIVE_SORT_USD`, where a paid call of unknown cost counts as
 `cloudllm.GUESS_USD`) and at the instance's own daily limit, which what it spends here counts towards, and never

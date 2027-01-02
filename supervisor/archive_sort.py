@@ -38,6 +38,8 @@ RUN_S = 60                         # a run begins no call after this long
 LIMIT_S = 20 * 60                  # and is ended after this
 REST_S = 30 * 60                   # after a failure of an instance's model
 PAUSE_S = 10 * 60                  # between two calls of one provider, whichever instance asks: 144 a day at most, spread over it
+PAUSE_FIRST_S = 2 * 60             # the same while many were never sorted, and the provider has room and nobody on it: _quick
+MANY = 20                          # documents of one instance never sorted: more than these are a first filling
 PAUSE_HERE_S = 150                 # the same on a machine of the operator's
 HALF = 50                          # % of a plan's allowance: past it, and ahead of the time gone by, the rest is the instances'
 MAX_TOKENS = 8000
@@ -116,15 +118,35 @@ def _may(name: str) -> None:
         for w in usage.plan_allowance(plan)["windows"]:
             if not w["expired"] and w["used_percent"] >= HALF and w["used_percent"] > (w["elapsed_percent"] or 0):
                 raise Wait("its plan's allowance is going fast: what is left is for the instance")
-    if _here(route):                                             # one machine: never in the way of who thinks on it
-        from . import runner
-        for other in core.instance_names():
-            try:
-                same = _route(other)[0] == route[0]
-            except Wait:
-                continue
-            if same and runner.is_busy(other):
-                raise Wait("its model is busy")
+    if _here(route) and _in_use(route[0]):                       # one machine: never in the way of who thinks on it
+        raise Wait("its model is busy")
+
+
+def _in_use(who: str) -> bool:
+    """Whether an instance that thinks on `who` is at work now, or answers the operator."""
+    from . import runner
+    for name in core.instance_names():
+        try:
+            same = _route(name)[0] == who
+        except Wait:
+            continue
+        if same and runner.is_busy(name):
+            return True
+    return False
+
+
+def _quick(db, name: str, due: list) -> bool:
+    """Whether the next question may come after PAUSE_FIRST_S: only for a first filling, while no instance uses the provider
+    and, on a plan, less than half of it is used and no faster than time goes. Looked at before each question; the day's
+    dollars hold all the same (_may)."""
+    route, have = _route(name), rows(db)
+    if _here(route) or sum(d[0] not in have for d in due) <= MANY:
+        return False
+    if plan := planchannel.prefix(route[1]):
+        known = [w for w in usage.plan_allowance(plan)["windows"] if not w["expired"]]
+        if not known or any(w["used_percent"] >= HALF or w["used_percent"] > (w["elapsed_percent"] or 0) for w in known):
+            return False
+    return not _in_use(route[0])
 
 
 def _ask(name: str, route: tuple[str, str, str], text: str) -> str:
@@ -391,7 +413,7 @@ def _put_back(due: list[tuple[str, str, str]]) -> None:
 def _begin(name: str, route: tuple[str, str, str]) -> None:
     """Written down before the call, so that one that never ends counts too."""
     pace, now = _pace(), time.time()
-    pace["next"][route[0]] = max(now, pace["next"].get(route[0], 0)) + (PAUSE_HERE_S if _here(route) else PAUSE_S)
+    pace["next"][route[0]] = now + (PAUSE_HERE_S if _here(route) else PAUSE_S)
     pace["last"][name] = now
     _write("sorting-pace.json", pace)
 
@@ -402,10 +424,11 @@ def _ready() -> list[str]:
     with archive._db() as db:
         for name in core.instance_names():
             try:
-                if time.time() < held.get(name, {}).get("until", 0) or not _due(db, name):
+                if time.time() < held.get(name, {}).get("until", 0) or not (due := _due(db, name)):
                     continue
                 _may(name)
-                if time.time() >= pace["next"].get(_route(name)[0], 0):
+                early = pace["next"].get(_route(name)[0], 0) - time.time()
+                if early <= 0 or early <= PAUSE_S - PAUSE_FIRST_S and _quick(db, name, due):
                     found.append(name)
             except Wait:
                 continue
