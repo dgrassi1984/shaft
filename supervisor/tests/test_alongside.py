@@ -672,6 +672,28 @@ class SettleBesideTest(unittest.TestCase):
                 self.assertIn(title, self.committed())
                 self.assertNotIn("hunter2", self.committed())
 
+    def test_a_look_that_fails_is_taken_again_and_an_unread_store_means_all_is_read(self):
+        """Bug guarded (Codex review): the last look before the commit passed over a file the first had failed on."""
+        from supervisor import mind, redact
+        journal, scrub = self.a_crashed_run_left_a_secret(), redact.scrub
+        before = runner._snapshot(self.root)
+        with mock.patch.object(redact, "scrub", side_effect=[RuntimeError("once")]):
+            look = runner._scrub_mind("kiln", self.root, before)
+        self.assertIs(redact.scrub, scrub)
+        self.assertTrue(look())
+        self.assertNotIn("hunter2", journal.read_text())
+        self.a_crashed_run_left_a_secret()
+        with mock.patch.object(mind, "committed", side_effect=mind.MindError("busy")):
+            runner._scrub_mind("kiln", self.root, runner._snapshot(self.root))
+        self.assertNotIn("hunter2", journal.read_text())
+
+    def test_a_credential_field_changed_in_the_journal_is_still_a_rewrite(self):
+        """Both read the same once redacted."""
+        (self.root / "memory").mkdir(exist_ok=True)
+        (self.root / "memory/journal.md").write_text("password=another-one\n")
+        self.assertIn("restored it", runner.enforce_journal(self.root, "password=the-first-one\n"))
+        self.assertEqual((self.root / "memory/journal.md").read_text(), "password=[redacted]\n")
+
     def test_a_journal_put_back_brings_no_secret_back(self):
         """Bug guarded (Codex review): of two replies at once, the first to end took the secret out; the last took that for
         a rewritten journal and put back what the first had started from, secret included, and committed it."""
@@ -679,8 +701,9 @@ class SettleBesideTest(unittest.TestCase):
             with self.subTest(rewritten=rewritten):
                 journal = self.a_crashed_run_left_a_secret()
                 before = runner._snapshot(self.root)
-                runner._scrub_mind("kiln", self.root, {**before, "marks": {}})             # the first reply's settle
-                self.assertNotIn("hunter2", journal.read_text())
+                self.assertTrue(runner._settle("kiln", self.root, "api", before, [], [], defer_code=True))    # the first one's
+                self.assertIn("a long day of work", self.committed())
+                self.assertNotIn("hunter2", self.committed())
                 if rewritten == "a link":
                     journal.unlink()
                     journal.symlink_to("/etc/hosts")

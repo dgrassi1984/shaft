@@ -545,7 +545,7 @@ def enforce_journal(root: Path, before: str) -> str | None:
             return None
         # A reply that ended beside this run may have taken a secret out of it since: no rewrite, and never put back.
         before = _no_secrets(root, before)
-        if _no_secrets(root, after).startswith(before):
+        if after.startswith(before):
             return None
         rejected = f"memory/journal.rejected-{stamp}.md"
         safe_write(root, rejected, after)
@@ -1121,7 +1121,8 @@ def _scrub_mind(name: str, root: Path, before: dict):
     try:
         at, sizes = mind.committed(name, [JOURNAL, "memory/episodes"]) or (datetime(2000, 1, 1), {})
         since, marks = min(since, at), {p: min(n, (marks or {}).get(p, n)) for p, n in sizes.items()}
-    except Exception as e:
+    except Exception as e:                       # the files are read whole then
+        marks = {}
         log(f"{name}: what its mind's last commit holds could not be read — {type(e).__name__}: {e}")
     beside = alongside.elsewhere(name)           # before the records are listed: it may be writing its own now
     if (cycle := alongside.baseline(name)) is not None:      # what the cycle beside it wrote is committed with this
