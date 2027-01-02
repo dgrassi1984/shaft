@@ -761,6 +761,10 @@ shaft archive show|versions ID [N]
 shaft archive trash|untrash ID
 shaft archive delete ID --yes
 shaft archive moved ID PATH
+shaft archive lead <name> PATH
+shaft archive release [<name> [PATH]] [--yes]
+shaft archive proposals <name> [ID]
+shaft archive accept|discard <name> ID
 shaft archive backup|backups
 shaft archive export FOLDER
 shaft archive check [FOLDER]

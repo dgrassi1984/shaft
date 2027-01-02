@@ -33,7 +33,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/apns.py` | — | `configured`, `devices`, `widget_devices`, `register`, `register_widgets`, `unregister`, `unregister_widgets`, `status`, `provider_token`, `refresh_widgets` |
 | `supervisor/app_api.py` | `Refusal` | `error`, `fix_of`, `stamp`, `file_url`, `to_json`, `partial`, `device`, `route`, `quote_text`, `settle_files`, `answer_question`, `held`, `sse`, `page_seen_route`, `artifact_state`, `artifact_message`, `deck_data`, `deck_route`, `doc_export_route`, `doc_suggest_route`, `model_menu` |
 | `supervisor/apple_reminders.py` | — | `state`, `problem`, `allow`, `lists`, `items`, `add`, `edit`, `remove`, `new_list`, `normalize`, `one_line`, `list_label`, `find_list`, `allowed_ids`, `parse_due`, `fields`, `additions`, `duplicates`, `short_id`, `match_items`, `details`, `page_text`, `render`, `access`, `change_grant` |
-| `supervisor/archive.py` | `Refused`, `Missing`, `Unfit`, `Unsaved`, `Unavailable`, `Busy` | `generation`, `forget_generation`, `may_drop`, `sync`, `token`, `unsaved`, `settle`, `retire`, `add`, `keep_folder`, `folders`, `trash`, `purge`, `moved`, `listing`, `ids`, `keeps`, `count`, `lost`, `text`, `read`, `versions`, `version`, `backup_state`, `verify`, `backup`, `restore`, `clear_exports`, `export`, `export_zip`, `check_folder`, `restore_folder`, `backup_due`, `tick`, `command` |
+| `supervisor/archive.py` | `Refused`, `Missing`, `Unfit`, `Unsaved`, `Unavailable`, `Busy` | `generation`, `forget_generation`, `take`, `may_drop`, `sync`, `token`, `unsaved`, `settle`, `retire`, `add`, `keep_folder`, `folders`, `place`, `trash`, `purge`, `moved`, `listing`, `ids`, `keeps`, `count`, `lost`, `text`, `blob`, `had`, `numbered`, `began_again`, `erased`, `bound`, `read`, `versions`, `version`, `backup_state`, `verify`, `backup`, `restore`, `clear_exports`, `export`, `export_zip`, `check_folder`, `restore_folder`, `backup_due`, `tick`, `command` |
 | `supervisor/archive_folder.py` | `Invalid` | `excluded`, `write`, `readable`, `read` |
 | `supervisor/artifacts.py` | `Refused`, `Missing`, `Invalid`, `KindChanged` | `slug`, `word_name`, `word_data`, `summary`, `delete`, `clean_title`, `rename`, `listing`, `snapshot`, `changed`, `page`, `create`, `create_word`, `state_revision`, `state`, `state_digest`, `widget`, `set_widget`, `set_state` |
 | `supervisor/attention.py` | — | `touches`, `terms`, `matches`, `score`, `section`, `report` |
@@ -86,10 +86,11 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/display_names.py` | — | `names`, `set_title` |
 | `supervisor/doc_comments.py` | `Refused`, `Stale` | `is_artifact`, `where`, `copy_path`, `take_suggestions`, `word_diff`, `shown_suggestions`, `accepted_text`, `decision_lock`, `decide`, `add_thread`, `add_suggestions`, `decide_operator_suggestion`, `reply`, `delivered`, `edit`, `delete`, `mark_sent`, `set_state`, `close_threads`, `placed`, `follow`, `follow_soon`, `settle`, `shown_place`, `client_place`, `shown_threads`, `take_notices`, `put_back_notices`, `stored`, `threads`, `waiting`, `revisions`, `open_counts`, `get_post`, `word_target`, `block`, `parse_answer`, `copy_text`, `sync_copy` |
 | `supervisor/doc_favorites.py` | `Missing` | `favorites`, `set_favorite`, `forget` |
-| `supervisor/doc_history.py` | — | `lock`, `record`, `trim`, `rows`, `text`, `record_best_effort`, `follow_comments`, `observe`, `versions`, `version`, `changes`, `deliver_cycle` |
+| `supervisor/doc_history.py` | — | `lock`, `record`, `record_all`, `trim`, `rows`, `text`, `blob`, `mend`, `holds`, `record_best_effort`, `follow_comments`, `observe`, `versions`, `version`, `changes`, `deliver_cycle` |
+| `supervisor/doc_lead.py` | `Unsettled`, `Changed`, `Damaged`, `Writer` | `steady`, `leading`, `head`, `put_in_place`, `keep_unknown`, `writer`, `writing`, `job_begins`, `job_over`, `publish`, `deciding`, `propose`, `proposals`, `adopt`, `waiting`, `states`, `place`, `proposal_text`, `accept`, `taken`, `seen`, `discard`, `lead`, `release`, `released`, `write`, `remove`, `end_all`, `ended`, `purged`, `given_up`, `forget`, `sweep` |
 | `supervisor/doc_search.py` | — | `forget`, `search` |
 | `supervisor/docexport.py` | `ConversionError` | `docx` |
-| `supervisor/docs.py` | `Refused`, `Missing` | `folder`, `sha`, `merge3`, `read`, `read_bytes`, `sharing_source`, `raw`, `shown_title`, `rename`, `forget_title`, `digest`, `listing`, `snapshot`, `changed`, `going`, `staying`, `write`, `remove`, `command` |
+| `supervisor/docs.py` | `Refused`, `Missing`, `TooMuch` | `folder`, `sha`, `in_time`, `changes`, `merge3`, `read`, `read_bytes`, `sharing_source`, `raw`, `raw_copy`, `shown_title`, `rename`, `forget_title`, `digest`, `listing`, `snapshot`, `changed`, `going`, `staying`, `write`, `remove`, `command` |
 | `supervisor/docs_card.py` | `Unknown` | `card_text`, `propose`, `of_message`, `apply`, `decline`, `said`, `told`, `shown` |
 | `supervisor/drive_presets.py` | `Missing` | `presets` |
 | `supervisor/drive_proposals.py` | — | `command` |
@@ -344,6 +345,9 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_doc_comments.py` | `CommentsTest`, `AnchorTextTest` | — |
 | `supervisor/tests/test_doc_guard_template.py` | `DocGuardTest` | — |
 | `supervisor/tests/test_doc_history.py` | `Base`, `VersionsTest`, `SuggestionsTest` | — |
+| `supervisor/tests/test_doc_lead.py` | `Killed`, `LeadTest` | — |
+| `supervisor/tests/test_doc_lead_crossings.py` | `CrossingsTest` | — |
+| `supervisor/tests/test_doc_lead_runs.py` | `Led`, `JobTest`, `ReplyTest` | — |
 | `supervisor/tests/test_doc_merge.py` | `DocMergeTest` | — |
 | `supervisor/tests/test_doc_pins.py` | `DocPinsTest` | — |
 | `supervisor/tests/test_doc_search.py` | `DocSearchTest` | — |
@@ -396,6 +400,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_isolation.py` | `TestRunIsolationTest` | — |
 | `supervisor/tests/test_jobs.py` | `JobCase`, `FixedJobTest`, `DeclaredTest`, `SchedulerTest`, `RunTest`, `ConcurrentStateTest`, `ReplayRecordTest` | — |
 | `supervisor/tests/test_jobs_handoff.py` | `HandoffTest`, `PublishTest`, `ConfinedRunTest`, `RunStreamCutTest`, `LongJobTest`, `LongReplayTest` | — |
+| `supervisor/tests/test_jobs_processes.py` | `JobProcessesTest`, `PublishedTest` | — |
 | `supervisor/tests/test_jsonl_lines.py` | `JsonlLinesTests` | — |
 | `supervisor/tests/test_judge2.py` | `RecordShowsWholeVerdictsTest`, `SecondJudgeTest`, `JudgePendingTest`, `ReleasedBeforeTheSecondJudgeTest`, `JudgeLessOftenTest` | — |
 | `supervisor/tests/test_judge_blind_claim.py` | `BlindCaseTest`, `ProbationModeTest` | — |

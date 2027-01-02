@@ -73,7 +73,7 @@ class Client:
         self.name, self.show_thinking = name, show_thinking
         self.console = Console(highlight=False)
         self.events: queue.Queue = queue.Queue()
-        self.proc = None
+        self.proc = self.turn = None
         self.info: dict = {}
         self.stats = Stats()   # context, speed and totals for the status line
         self.interrupts: list[float] = []
@@ -265,6 +265,8 @@ class Client:
                         content, reasoning, first_token = "", "", None
                     elif t in ("turn_end", "interrupted", "error", "eof"):
                         phase = ""
+                        if t != "turn_end" and self.turn is not None:
+                            self.turn.ok = False
                         typed()
                         if t in ("interrupted", "eof") or self.quit:
                             self.draft.unqueue()   # you stopped it: what you typed goes back to the prompt
@@ -362,11 +364,12 @@ class Client:
             sys.stdout.flush()
 
     def _drive(self, proc, turn) -> None:
-        self.proc = proc
+        self.proc, self.turn = proc, turn
         threading.Thread(target=self._reader, daemon=True).start()
         threading.Thread(target=self._drain_stderr, daemon=True).start()
         with turn():
             ready = self._wait_for("ready", timeout=120)
+            turn.ok = ready["type"] == "ready"
         if ready["type"] != "ready":
             time.sleep(0.5)
             self.console.print(f"[red]the agent did not start[/red]\n{getattr(self, 'stderr_tail', '')[-1500:]}")

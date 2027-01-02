@@ -667,9 +667,10 @@ def decide_operator_suggestion(name: str, doc: str, tid: str, n: int, decision: 
     said = decision.capitalize() + "ed" + (f": {note}" if note else ".")
     _text(said)
     said.encode("utf-8")
+    from . import doc_history, doc_lead
     doc = docs._rel(doc)
     path = docs._path(name, doc)
-    with decision_lock(name, doc), core.config_lock(path), _store(name, True) as store:
+    with decision_lock(name, doc), doc_lead.deciding(name, doc) as take, core.config_lock(path), _store(name, True) as store:
         text, _ = docs.read(name, doc)
         if text is None:
             raise Refused(f"{where(doc)} is not there (any more)")
@@ -684,7 +685,11 @@ def decide_operator_suggestion(name: str, doc: str, tid: str, n: int, decision: 
         one = made[n]
         if one["state"] != "open":
             raise Refused("this suggestion was already decided")
-        if decision == "accept":
+        key = f"{post['pid']}/{n}"                       # killed once it was in the document: the answer is known
+        if any(key in r.get("took", ()) for r in doc_history.rows(name, doc)):
+            if decision != "accept":
+                raise Refused("this suggestion was already accepted")
+        elif decision == "accept":
             if (place := _place(text, one)) is None:
                 raise Refused(f"the text the suggestion in {tid} is on has changed")
             start, end, new = place
@@ -693,13 +698,21 @@ def decide_operator_suggestion(name: str, doc: str, tid: str, n: int, decision: 
                 data = changed.encode()
                 if len(data) > docs.MAX_BYTES:
                     raise Refused(f"{where(doc)} would exceed {docs.MAX_BYTES} bytes")
-                core.safe_write_bytes(core.instance_root(name), where(doc), data)
+                if take:                              # the archive's version counts: it is in it at once
+                    def change(t: str) -> str | None:
+                        at = _place(t, one)
+                        return at and t[:at[0]] + at[2] + t[at[1]:]
+                    take(change, key)
+                else:
+                    core.safe_write_bytes(core.instance_root(name), where(doc), data)
         one["state"] = decision + "ed"
         ref = f"suggestion:{tid}"
         if not delivered(post):
             post["seen"] = ref
         thread["posts"].append(_post("p-" + secrets.token_hex(8), said, name, ref))
         _resolve_decided(thread)
+    if take:
+        doc_history.follow_comments(name, doc)
     return said
 
 

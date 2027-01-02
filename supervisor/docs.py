@@ -17,8 +17,10 @@ import re
 import stat
 import sys
 import time
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime
 from pathlib import Path
 
 from . import core, display_names, order
@@ -76,8 +78,36 @@ def sha(data: bytes | None) -> str:
     return hashlib.sha256(data).hexdigest() if data is not None else "none"
 
 
-def merge3(base: str, theirs: str, mine: str) -> tuple[str, list[str]]:
-    """Merge line edits, resolving overlaps by token and keeping mine in any remaining conflict."""
+class TooMuch(Exception):
+    """Two texts that would take too long to compare."""
+
+
+def in_time(until: float | None) -> None:
+    if until is not None and time.monotonic() > until:
+        raise TooMuch
+
+
+class _Until(difflib.SequenceMatcher):
+    until = float("inf")
+
+    def find_longest_match(self, *args):                          # one for each part that stayed: thousands in a long text
+        in_time(self.until)
+        return super().find_longest_match(*args)
+
+
+def changes(a: list[str], b: list[str], until: float | None = None) -> list[tuple]:
+    """difflib's opcodes. With `until` (time.monotonic), TooMuch is raised past it, and at once where parts that repeat
+    would make a single step long: every pair of equal ones is looked at."""
+    matcher = _Until(None, a, b, autojunk=False)
+    if until is not None:
+        there, matcher.until = Counter(b), until
+        if sum(k * there[x] for x, k in Counter(a).items()) > MAX_PAIRS:
+            raise TooMuch
+    return matcher.get_opcodes()
+
+
+def merge3(base: str, theirs: str, mine: str, until: float | None = None) -> tuple[str, list[str]]:
+    """Merge line edits, resolving overlaps by token and keeping mine in any remaining conflict. `until`: see changes."""
     if base == theirs or theirs == mine:
         return mine, []
     if base == mine:
@@ -88,12 +118,13 @@ def merge3(base: str, theirs: str, mine: str) -> tuple[str, list[str]]:
         base, theirs, mine, added, their_new = _merge_footnotes(base, theirs, mine)
     dropped: list[str] = []
     merged = _merge_parts(base.splitlines(keepends=True), theirs.splitlines(keepends=True),
-                          mine.splitlines(keepends=True), dropped, by_line=True, their_new=set(their_new))
+                          mine.splitlines(keepends=True), dropped, by_line=True, their_new=set(their_new), until=until)
     # A note goes with its last reference: the operator deleted the text it was on.
+    was, now = (theirs.casefold(), merged.casefold()) if their_new else ("", "")
     for label, note in their_new.items():
+        in_time(until)
         ref = f"{REF}{label}{REF_END}"
-        cited = any(f"[^{label}]" in other.casefold() for other in added if other != note)
-        if ref in theirs.casefold() and ref not in merged.casefold() and not cited:
+        if ref in was and ref not in now and not any(f"[^{label}]" in other.casefold() for other in added if other != note):
             added.remove(note)
             dropped.append(note.strip())
     merged, *dropped = (_REF.sub(r"[^\1]", text) for text in (merged, *dropped))
@@ -104,19 +135,20 @@ def merge3(base: str, theirs: str, mine: str) -> tuple[str, list[str]]:
 
 
 # A footnote reference while two texts are merged: one token, and never the same characters in a code block.
+MAX_PAIRS = 8_000_000
 REF, REF_END = "\ue002", "\ue003"
-_REF = re.compile(f"{REF}([^{REF_END}]*){REF_END}")
+_REF = re.compile(f"{REF}([^{REF}{REF_END}]*){REF_END}")
 _TOKEN = re.compile(rf"{_REF.pattern.replace('(', '(?:')}|\s+|\w+|[^\w\s]")
 
 
 def _merge_parts(base: list[str], theirs: list[str], mine: list[str], dropped: list[str], *,
-                 by_line: bool, their_new: set[str]) -> str:
+                 by_line: bool, their_new: set[str], until: float | None) -> str:
     mine_refs = set()
     if their_new and not by_line:
         mine_refs = {token[1:-1].casefold() for token in mine if token[0] == REF}
     hunks = []
     for side, parts in enumerate((theirs, mine)):
-        for tag, start, end, lo, hi in difflib.SequenceMatcher(None, base, parts, autojunk=False).get_opcodes():
+        for tag, start, end, lo, hi in changes(base, parts, until):
             if tag != "equal":
                 hunks.append((start, end, side, parts[lo:hi]))
     hunks.sort()
@@ -155,7 +187,7 @@ def _merge_parts(base: list[str], theirs: list[str], mine: list[str], dropped: l
             merged.extend(operator)
         elif by_line:
             tokens = [_TOKEN.findall("".join(parts)) for parts in (original, current, operator)]
-            merged.append(_merge_parts(*tokens, dropped, by_line=False, their_new=their_new))
+            merged.append(_merge_parts(*tokens, dropped, by_line=False, their_new=their_new, until=until))
         elif not their_new or not "".join(operator).strip():
             merged.extend(operator)
             dropped.append("".join(current))
@@ -185,9 +217,17 @@ def read(name: str, path: str) -> tuple[str | None, str]:
     return None if data is None else data.decode(errors="replace"), digest
 
 
+def _led(name: str, rel: str) -> tuple[str, bytes] | None:
+    """(sha, bytes) of the version that counts, when it is the archive's: the file is then the instance's copy."""
+    from . import doc_lead
+    return doc_lead.head(name, rel) if rel in doc_lead.leading(name) else None
+
+
 def read_bytes(name: str, path: str) -> tuple[bytes | None, str]:
     rel = _rel(path)
     p = _path(name, rel)
+    if led := _led(name, rel):
+        return led[1], led[0]
     if p.is_symlink() or not p.is_file():
         return None, "none"
     try:                                          # opened with no link followed: nothing swapped in after the check
@@ -205,6 +245,10 @@ def sharing_source(name: str, path: str, since=None, *, metadata_only=False):
     rel = _rel(path)
     try:
         root = instance_root(name)
+        if led := _led(name, rel):                # no file's stamp: it is the version that is the same or another
+            digest, data = led
+            stamp = (0, 0, int(digest[:15], 16), 0, len(data))
+            return (stamp, None, None) if metadata_only or stamp == since else (stamp, data.decode(errors="replace"), digest)
         fd = open_beneath(root, Path(DIR, rel).parts, os.O_RDONLY | os.O_NONBLOCK)
     except (SystemExit, UnsafePath, FileNotFoundError):
         return None, None, None
@@ -233,6 +277,13 @@ def raw(name: str, path: str) -> bytes | None:
     """A document's bytes, whatever its size up to SHAFT_FILE_READ_MAX_MB (the apps' download, the way to one too big
     to show: /app/v1/docs/<n>/raw); None when there is no such document. TooBig past that."""
     rel = _rel(path)
+    led = _led(name, rel)
+    return led[1] if led else raw_copy(name, rel)
+
+
+def raw_copy(name: str, rel: str) -> bytes | None:
+    """What the instance's file holds, also when the archive's version is the one that counts. `rel`: _rel's answer, which
+    must not go through it again."""
     p = _path(name, rel)
     if p.is_symlink() or not p.is_file():
         return None
@@ -302,6 +353,8 @@ def digest(name: str, rel: str) -> str | None:
     if _rel(f"{DIR}/{rel}") != rel:
         raise Refused("invalid document path")
     p = _path(name, rel)
+    if led := _led(name, rel):
+        return led[0]
     try:
         if not p.is_file():
             return None
@@ -350,10 +403,34 @@ def _listing(name: str, unreadable=None) -> list[dict]:
             continue
         out.append({"path": rel, "title": _shown_title(names, name, rel), "bytes": st.st_size,
                     "mtime": st.st_mtime, "sha": digest})
+    out = _with_led(name, names, out)
     below = str(base) + os.sep
     for key in [k for k in list(_digests) if k.startswith(below) and k not in found]:
         _digests.pop(key, None)
     return sorted(out, key=lambda d: d["mtime"], reverse=True)
+
+
+def _with_led(name: str, names: dict[str, str], out: list[dict]) -> list[dict]:
+    """The documents the archive leads as it has them, also one whose copy is missing now."""
+    from . import doc_history, doc_lead
+    try:
+        if not (leading := doc_lead.leading(name)):
+            return out
+    except (Refused, OSError) as e:                              # the list stays: opening one says what is wrong
+        log(f"{name}: {e}")
+        return out
+    found = {d["path"]: d for d in out}
+    for rel in leading:
+        try:
+            row = next((r for r in reversed(doc_history.rows(name, rel)) if r["sha"] != "none"), None)
+        except (Refused, OSError, ValueError, KeyError) as e:
+            log(f"{name}: {DIR}/{rel}: its versions cannot be read: {type(e).__name__}: {e}")
+            continue
+        if row is None or rel in found and found[rel]["sha"] == row["sha"]:
+            continue
+        found[rel] = {"path": rel, "title": _shown_title(names, name, rel), "bytes": row["bytes"],
+                      "mtime": datetime.fromisoformat(row["at"]).timestamp(), "sha": row["sha"]}
+    return list(found.values())
 
 
 def snapshot(name: str) -> dict[str, str]:
@@ -409,31 +486,36 @@ def staying(name: str):
         yield
 
 
-def write(name: str, path: str, text: str, expect_sha: str) -> dict:
-    """The operator's edit, as _write_held does it, unless the instance is being deleted."""
+def write(name: str, path: str, text: str, expect_sha: str, mark: dict | None = None) -> dict:
+    """The operator's edit, as _write_held does it, unless the instance is being deleted. `mark`: as doc_lead.write."""
     with staying(name):
-        return _write_held(name, path, text, expect_sha)
+        return _write_held(name, path, text, expect_sha, mark)
 
 
-def _write_held(name: str, path: str, text: str, expect_sha: str) -> dict:
+def _write_held(name: str, path: str, text: str, expect_sha: str, mark: dict | None = None) -> dict:
     """The operator's edit: written only if the document is still what they saw ("none": it must not exist yet)."""
     rel = _rel(path)
     data = text.replace("\r\n", "\n").encode()
     if len(data) > MAX_BYTES:
         raise Refused(f"{DIR}/{rel} would be {_kb(len(data))}: at most {_kb(MAX_BYTES)}")
-    from . import doc_history
+    from . import doc_history, doc_lead
+    if rel in doc_lead.leading(name):
+        before = doc_lead.write(name, rel, data, expect_sha, mark)
+        doc_history.follow_comments(name, rel)
+        log(f"{name}: {DIR}/{rel} edited by the operator")
+        return {"path": rel, "old": before.decode(errors="replace"), "sha": sha(data)}
     p = _path(name, rel, create=True)
     with config_lock(p), doc_history.lock(name, rel):
         before, now = read_bytes(name, rel)
         old = None if before is None else before.decode(errors="replace")
         if now != expect_sha:
             raise Refused(f"{DIR}/{rel} changed since you looked" if expect_sha != "none" else f"{DIR}/{rel} exists already")
+        if before is not None:                        # what they replace, if it was never seen: first, or a kill loses it
+            doc_history.record_best_effort(name, rel, before, now, name)
         try:
             safe_write_bytes(instance_root(name), f"{DIR}/{rel}", data)
         except (UnsafePath, OSError) as e:
             raise Refused(f"{DIR}/{rel}: {e}") from None
-        if before is not None:                        # what they replace, if it was never seen
-            doc_history.record_best_effort(name, rel, before, now, name)
         doc_history.record_best_effort(name, rel, data.decode(), sha(data), "operator")
     doc_history.follow_comments(name, rel)
     log(f"{name}: {DIR}/{rel} {'created' if old is None else 'edited'} by the operator")
@@ -442,9 +524,13 @@ def _write_held(name: str, path: str, text: str, expect_sha: str) -> dict:
 
 def remove(name: str, path: str, expect_sha: str) -> dict:
     """The operator's deletion: only the existing document whose sha they saw may be removed."""
-    from . import doc_history
+    from . import doc_history, doc_lead
     rel = _rel(path)
     p = _path(name, rel)
+    if (led := doc_lead.remove(name, rel, expect_sha)) is not None:
+        doc_history.follow_comments(name, rel)
+        log(f"{name}: {DIR}/{rel} deleted by the operator")
+        return {"path": rel, "old": led.decode(errors="replace"), "sha": "none"}
     with config_lock(p), doc_history.lock(name, rel):
         before, now = read_bytes(name, rel)
         old = None if before is None else before.decode(errors="replace")

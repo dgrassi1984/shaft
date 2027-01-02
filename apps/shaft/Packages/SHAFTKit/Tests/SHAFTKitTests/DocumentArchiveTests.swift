@@ -6,7 +6,7 @@ struct DocumentArchiveTests {
     private static let detail = """
         {
           "id": "doc_example", "section": "s1", "title": "Field notes",
-          "instance": "example", "path": "old/notes.md", "file": "gone",
+          "instance": "wisp", "path": "old/notes.md", "file": "gone",
           "moved_to": "new/notes.md", "problem": "A later change is too large.",
           "trashed": "2026-12-03T10:00:00Z", "added": "2026-12-01T10:00:00Z",
           "at": "2026-12-02T10:00:00Z", "by": "operator", "sha": "abc",
@@ -30,7 +30,7 @@ struct DocumentArchiveTests {
         #expect(doc.id == "doc_example")
         #expect(doc.title == "Field notes")
         #expect(doc.section == "s1")
-        #expect(doc.instance == "example")
+        #expect(doc.instance == "wisp")
         #expect(doc.path == "old/notes.md")
         #expect(doc.file == "gone")
         #expect(doc.movedTo == "new/notes.md")
@@ -46,12 +46,12 @@ struct DocumentArchiveTests {
         #expect(detail.threads.first?.posts.first?.text == "Add the date.")
 
         let archive = try decode(DocumentArchive.self, """
-            {"documents": [\(Self.detail)], "sections": [{"id":"s1","title":"Example","instance":"example"}],
-             "folders": {"example":["", "old"]}, "backup": {"at":"2026-12-04T10:00:00Z","kept":2,"bytes":4096}}
+            {"documents": [\(Self.detail)], "sections": [{"id":"s1","title":"Wisp","instance":"wisp"}],
+             "folders": {"wisp":["", "old"]}, "backup": {"at":"2026-12-04T10:00:00Z","kept":2,"bytes":4096}}
             """)
         #expect(archive.documents == [doc])
-        #expect(archive.sections.first?.instance == "example")
-        #expect(archive.folders["example"] == ["", "old"])
+        #expect(archive.sections.first?.instance == "wisp")
+        #expect(archive.folders["wisp"] == ["", "old"])
         #expect(archive.backup.at != nil)
         #expect(archive.backup.kept == 2)
         #expect(archive.backup.bytes == 4096)
@@ -60,10 +60,13 @@ struct DocumentArchiveTests {
     @Test func acceptsMissingNullableFieldsAndUnknownFields() throws {
         let archive = try decode(DocumentArchive.self, """
             {"documents":[\(row("doc_example", "s1", title: "Plan", path: "plan.md", day: 2, file: "future"))],
-             "sections":[{"id":"s1","title":"Example","unknown":true}],
+             "sections":[{"id":"s1","title":"Wisp","unknown":true}],
              "folders":{}, "backup":{"kept":0,"bytes":0}, "unknown":[]}
             """)
         let doc = try #require(archive.documents.first)
+        #expect(!archive.canLead)
+        #expect(!doc.leads)
+        #expect(doc.waiting.isEmpty)
         #expect(doc.file == "future")
         #expect(doc.movedTo == nil)
         #expect(doc.problem == nil)
@@ -77,6 +80,45 @@ struct DocumentArchiveTests {
             """)
         #expect(minimum.document.trashed == nil)
         #expect(minimum.threads.isEmpty)
+        #expect(!minimum.canLead)
+        #expect(!minimum.document.leads)
+        #expect(minimum.document.waiting.isEmpty)
+    }
+
+    @Test func decodesLeadingDocumentAndWaitingTexts() throws {
+        let fields = """
+            \(rowFields("doc_example", "s1", title: "Plan", path: "plan.md", day: 2)),
+            "leads":true, "waiting":[
+                {"id":"p1","at":"2026-12-03T10:00:00Z","why":"Both changed the same words.","reason":"conflict"},
+                {"id":"p2","at":"2026-12-03T10:00:00Z","why":"An earlier server sent this text."}
+            ]
+            """
+        let archive = try decode(DocumentArchive.self, """
+            {"documents":[{\(fields)}], "sections":[], "folders":{}, "backup":{"kept":0,"bytes":0}, "can_lead":true}
+            """)
+        let detail = try decode(ArchivedDocumentDetail.self, """
+            {\(fields), "text":"Current text", "threads":[], "can_lead":true}
+            """)
+        #expect(archive.canLead)
+        #expect(detail.canLead)
+        #expect(archive.documents == [detail.document])
+        #expect(detail.document.leads)
+        let waiting = try #require(detail.document.waiting.first)
+        #expect(waiting.id == "p1")
+        #expect(waiting.at > detail.document.at)
+        #expect(waiting.why == "Both changed the same words.")
+        #expect(detail.document.waiting.map(\.reason) == ["conflict", ""])
+    }
+
+    @Test func waitingComparisonDefaultsToFullAcceptableText() throws {
+        let detail = try decode(ArchivedWaitingTextDetail.self, """
+            {"id":"p1","at":"2026-12-03T10:00:00Z","why":"Both changed the same words.",
+             "text":"Waiting text","now":"Current text","sha":"abc"}
+            """)
+        #expect(detail.reason == "")
+        #expect(!detail.cut)
+        #expect(detail.canAccept)
+        #expect(detail.taken == nil)
     }
 
     @Test func documentsListingDistinguishesSupportFromEmptyMembership() throws {
@@ -108,7 +150,7 @@ struct DocumentArchiveTests {
         ]
         let archive = try decode(DocumentArchive.self, """
             {"documents":[\(rows.joined(separator: ","))],
-             "sections":[{"id":"b","title":"Deleted section","instance":null},{"id":"a","title":"Active","instance":"example"}],
+             "sections":[{"id":"b","title":"Deleted section","instance":null},{"id":"a","title":"Active","instance":"wisp"}],
              "folders":{}, "backup":{"at":null,"kept":0,"bytes":0}}
             """)
         let all = archive.grouped(matching: "")
@@ -150,9 +192,9 @@ struct DocumentArchiveTests {
         #expect(try await client.archiveDoc(id).document.id == id)
         #expect(try await client.archiveVersions(id).versions.map(\.id) == [7])
         #expect(try await client.archiveVersion(id, version: 7).changes == "+ Field notes")
-        #expect(try await client.addToArchive("example", path: "a & b/notes.md").id == id)
-        #expect(try await client.setArchiveFolder("example", folder: "", keep: true).folders == [""])
-        #expect(try await client.setArchiveFolder("example", folder: "old", keep: false).added == 2)
+        #expect(try await client.addToArchive("wisp", path: "a & b/notes.md").id == id)
+        #expect(try await client.setArchiveFolder("wisp", folder: "", keep: true).folders == [""])
+        #expect(try await client.setArchiveFolder("wisp", folder: "old", keep: false).added == 2)
         let actions: [ArchiveChange] = [.trash, .untrash, .delete, .moved(path: "new/notes.md")]
         for action in actions {
             #expect(try await client.changeArchiveDoc(id, action: action).said == "Done.")
@@ -170,11 +212,11 @@ struct DocumentArchiveTests {
         #expect(requests[0].url.query == nil)
         #expect(requests[1...3].allSatisfy { $0.query("id") == id && $0.query("path") == nil })
         #expect(requests[3].query("n") == "7")
-        #expect(requests[4].json as? [String: String] == ["instance": "example", "path": "a & b/notes.md"])
+        #expect(requests[4].json as? [String: String] == ["instance": "wisp", "path": "a & b/notes.md"])
         for (request, folder, keep) in [(requests[5], "", true), (requests[6], "old", false)] {
             let body = try #require(request.json)
             #expect(body.count == 3)
-            #expect(body["instance"] as? String == "example")
+            #expect(body["instance"] as? String == "wisp")
             #expect(body["folder"] as? String == folder)
             #expect(body["keep"] as? Bool == keep)
         }
@@ -208,6 +250,46 @@ struct DocumentArchiveTests {
         })
     }
 
+    @Test func readsWaitingTextAndSendsLeadActions() async throws {
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", "/app/v1/archive/waiting"):
+                .json(200, """
+                    {"id":"p1","at":"2026-12-03T10:00:00Z","why":"The text is too large.","reason":"long",
+                     "text":"Waiting text","now":"Current text","sha":"abc","cut":true,"can_accept":false,"taken":"Merged text"}
+                    """)
+            case ("POST", "/app/v1/archive/change"): .json(200, #"{"said":"Done."}"#)
+            default: .json(404, "{}")
+            }
+        }
+        let client = server.client
+        let id = "doc_example"
+        let waiting = try await client.archiveWaiting(id, waiting: "p1")
+        #expect(waiting.id == "p1")
+        #expect(waiting.at == SHAFTJSON.parseStamp("2026-12-03T10:00:00Z"))
+        #expect(waiting.why == "The text is too large.")
+        #expect(waiting.text == "Waiting text")
+        #expect(waiting.now == "Current text")
+        #expect(waiting.sha == "abc")
+        #expect(waiting.reason == "long")
+        #expect(waiting.cut)
+        #expect(!waiting.canAccept)
+        #expect(waiting.taken == "Merged text")
+        #expect(try await client.changeArchiveDoc(id, action: .lead, sha: "detail-sha").said == "Done.")
+        #expect(try await client.changeArchiveDoc(id, action: .release).said == "Done.")
+        #expect(try await client.changeArchiveDoc(id, action: .accept(waiting: waiting.id), sha: waiting.sha).said == "Done.")
+        #expect(try await client.changeArchiveDoc(id, action: .discard(waiting: waiting.id)).said == "Done.")
+
+        let requests = server.requests
+        try #require(requests.count == 5)
+        #expect(requests[0].method == "GET" && requests[0].body.isEmpty)
+        #expect(requests[0].query("id") == id && requests[0].query("waiting") == "p1")
+        #expect(requests[1].json as? [String: String] == ["id": id, "action": "lead", "sha": "detail-sha"])
+        #expect(requests[2].json as? [String: String] == ["id": id, "action": "release"])
+        #expect(requests[3].json as? [String: String] == ["id": id, "action": "accept", "waiting": "p1", "sha": "abc"])
+        #expect(requests[4].json as? [String: String] == ["id": id, "action": "discard", "waiting": "p1"])
+    }
+
     private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         try SHAFTJSON.decoder().decode(type, from: Data(json.utf8))
     }
@@ -221,7 +303,7 @@ struct DocumentArchiveTests {
     private func rowFields(_ id: String, _ section: String, title: String, path: String, day: Int,
                            file: String = "there") -> String {
         """
-        "id":"\(id)","section":"\(section)","title":"\(title)","path":"\(path)","file":"\(file)","instance":"example",
+        "id":"\(id)","section":"\(section)","title":"\(title)","path":"\(path)","file":"\(file)","instance":"wisp",
         "added":"2026-12-01T10:00:00Z","at":"2026-12-0\(day)T10:00:00Z","by":"operator",
         "sha":"abc","bytes":42,"versions":1,"open_comments":0,"unknown":{"value":true}
         """

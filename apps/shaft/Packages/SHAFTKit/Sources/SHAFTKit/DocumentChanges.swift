@@ -9,6 +9,35 @@ import Foundation
 /// text (Markdown rewritten to read the same, blank lines, a link definition) is told by `unseen`. The result is read
 /// back before it is given: without its marks it must say exactly what each version says, or there is none.
 public struct DocumentChanges: Equatable, Sendable {
+    /// Lines prefixed with a space, minus or plus for the document diff view.
+    public static func lineDiff(before: String, after: String) -> String {
+        let old = before.isEmpty ? [] : before.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        let new = after.isEmpty ? [] : after.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        return old == new ? "" : diffLines(old, new).joined(separator: "\n")
+    }
+
+    fileprivate static func diffLines(_ old: [String], _ new: [String]) -> [String] {
+        guard let (removed, added) = WordDiff.steps(from: old, to: new, limit: 2_000) else {
+            return old.map { "-" + $0 } + new.map { "+" + $0 }
+        }
+        var lines: [String] = []
+        var i = 0, j = 0
+        while i < old.count || j < new.count {
+            if removed.contains(i) {
+                lines.append("-" + old[i])
+                i += 1
+            } else if added.contains(j) {
+                lines.append("+" + new[j])
+                j += 1
+            } else {
+                lines.append(" " + old[i])
+                i += 1
+                j += 1
+            }
+        }
+        return lines
+    }
+
     public enum Kind: String, Sendable { case added, removed, note, gone }
 
     public struct Mark: Equatable, Sendable {
@@ -668,17 +697,7 @@ private struct ChangeWriter {
             AgentMarkdown.quoted(line, depth: MarkdownBlock.depth(quote)).1
         }
         let old = old.map { bare($0, (was ?? block).quote) }, new = new.map { bare($0, block.quote) }
-        var lines: [String] = []
-        if let (removed, added) = WordDiff.steps(from: old, to: new, limit: 2_000) {
-            var i = 0, j = 0
-            while i < old.count || j < new.count {
-                if removed.contains(i) { lines.append("-" + old[i]); i += 1 }
-                else if added.contains(j) { lines.append("+" + new[j]); j += 1 }
-                else { lines.append(" " + old[i]); i += 1; j += 1 }
-            }
-        } else {
-            lines = old.map { "-" + $0 } + new.map { "+" + $0 }
-        }
+        let lines = DocumentChanges.diffLines(old, new)
         let ticks = lines.map { line in
             line.split(whereSeparator: { $0 != "`" }).map(\.count).max() ?? 0
         }.max() ?? 0
