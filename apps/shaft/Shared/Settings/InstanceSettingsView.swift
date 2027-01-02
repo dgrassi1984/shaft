@@ -195,6 +195,7 @@ struct InstanceSettingsView: View {
         .modifier(InstanceKeysControls(store: keysStore, sheet: $keySheet, confirmingDelete: $confirmingDeleteKey))
         .modifier(InstanceOrdersControls(store: ordersStore, confirmingDrop: $confirmingDropOrder))
         .modifier(InstanceUrgentAlertsControls(store: urgentAlertsStore, confirmingCancel: $confirmingCancelAlert))
+        .modifier(InstanceMacsControls(client: instances.client, instance: store.instance))
         .onDisappear {
             // stop() cancels every watcher, including the API's bounded confirmation watch.
             if services.restarting.contains("scheduler"), !services.restarting.contains("api") { services.stop() }
@@ -791,6 +792,7 @@ private struct InstanceAccessSection: View {
             if let available = access.shortcutsAvailable { shortcutsSection(access, available: available) }
             if let tailnet = access.tailnet { tailnetSection(tailnet) }
             if let sshStore { InstanceSSHSection(store: sshStore, sheet: $sshSheet) }
+            InstanceMacsSection()
         } else {
             Section {
                 LoadWarnings(error) { await load() }
@@ -1052,7 +1054,7 @@ private struct InstanceAccessSection: View {
         } header: {
             Text("Confirmations")
         } footer: {
-            Text("On: the instance shows you a card. You can approve one run, and some cards can allow the same request for a while. SSH hosts follow their own setting: a host set to Run freely never asks. Calendar invitations to other people always wait for your approval.")
+            Text("On: the instance shows you a card. You can approve one run, and some cards can allow the same request for a while. SSH hosts and other Macs follow their own setting: one set to Run freely never asks. Calendar invitations to other people always wait for your approval.")
                 .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)

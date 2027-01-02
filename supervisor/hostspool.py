@@ -179,10 +179,13 @@ class Spool:
             self.write(replied, payload)
             file.unlink()
 
-    def exchange(self, hosts: dict, op: str, args: dict, deadline: float) -> dict:
-        """Ask each host at once and wait for every answer, a host gone quiet or the deadline."""
+    def exchange(self, hosts: dict, op: str, args: dict, deadline: float, *, pickup: float | None = None) -> dict:
+        """Ask each host at once and wait for every answer, a host gone quiet or the deadline. With `pickup`, a host has
+        that many seconds to take its request: one it did not take is withdrawn ({"ok": False, "error": "not-taken"}), so
+        it certainly did nothing, and one it took is waited for until the deadline however quiet the host is."""
         late = f"The {self.noun} did not answer in time."
         pending, results = {}, {}
+        take_by = None if pickup is None else time.time() + pickup
         try:
             with self.locked() as path:
                 left = deadline - time.monotonic()
@@ -204,6 +207,14 @@ class Spool:
                             if row := self.read(file):
                                 file.unlink()
                                 results[host] = row
+                            elif take_by is not None:
+                                if not (request := path / f"request-{id}.json").exists():
+                                    continue            # taken
+                                if now < take_by:
+                                    gone_at = min(gone_at, take_by)
+                                    continue
+                                request.unlink()
+                                results[host] = {"ok": False, "error": "not-taken"}
                             else:
                                 host_gone_at = self.read(self.host_path(path, host)).get("seen", 0) + LIVE_S
                                 if now < host_gone_at:
@@ -216,9 +227,12 @@ class Spool:
                         break
                     # A quiet host can expire without changing the directory.
                     changed(max(0, min(left, gone_at - time.time())))
-            return {host: results.get(host, {"ok": False, "message": late}) for host in hosts}
         finally:
             with self.locked() as path:
-                for id in pending.values():
+                for host, id in pending.items():
+                    # One accepted since the last look is an answer like the others.
+                    if host not in results and (row := self.read(path / f"answer-{id}.json")):
+                        results[host] = row
                     for state in ("request", "work", "answer"):
                         (path / f"{state}-{id}.json").unlink(missing_ok=True)
+        return {host: results.get(host, {"ok": False, "message": late}) for host in hosts}

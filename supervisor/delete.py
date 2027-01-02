@@ -578,6 +578,7 @@ def delete(name: str, *, keep_archive: bool = True, unsaved: str = "", say=print
                 else:
                     _remove(p)
             _remove_git(name, found)
+            mac_commands.forget(name)     # again: until its folder went, a Mac could still name it
             try:
                 doc_search.forget()
             except OSError as e:

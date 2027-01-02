@@ -26,6 +26,7 @@ import functools
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -53,7 +54,7 @@ _ERRORS = {
     "off": "the operator turned commands off on that Mac: nothing was run",
     "not-allowed": "that Mac does not let you do this: nothing was run",
     "invalid": "that Mac refused the request: nothing was run",
-    "busy": "that Mac is running as many commands as it takes at once, or took this one too late: nothing was run",
+    "busy": "that Mac is running as many commands as it takes at once: nothing was run",
     "failed": "that Mac could not start the command: nothing was run",
 }
 Refused, Conflict = hostspool.Refused, hostspool.Conflict
@@ -62,6 +63,10 @@ _SPOOL = hostspool.Spool("mac-commands-spool", "Mac", GONE)
 
 class Off(Refused):
     """This device has no permission kept here: the app turns itself off."""
+
+
+class NotTaken(Refused):
+    """The Mac never took the command, so it certainly did not run: an approval for it still stands."""
 
 
 class Unknown(Refused):
@@ -90,7 +95,7 @@ def _store() -> Path:
 
 def _valid(device, row) -> bool:
     return isinstance(row, dict) and isinstance(device, str) and bool(
-        ID_RE.fullmatch(str(row.get("id"))) and isinstance(row.get("name"), str) and HEX64.fullmatch(str(row.get("secret")))
+        ID_RE.fullmatch(str(row.get("id"))) and all(isinstance(row.get(k), str) for k in ("name", "epoch", "since")) and HEX64.fullmatch(str(row.get("secret")))
         and HEX64.fullmatch(str(row.get("machine"))) and isinstance(row.get("grants"), dict) and row["grants"]
         and all(isinstance(n, str) and m in MODES for n, m in row["grants"].items()))
 
@@ -99,7 +104,7 @@ def _read() -> dict[str, dict]:
     """By device. What is not whole, a row or the file, is no permission: the Mac is then off, and turned on there again."""
     try:
         data = json.loads(_store().read_text())
-    except (FileNotFoundError, ValueError):
+    except (OSError, ValueError):
         return {}
     return {d: r for d, r in data.items() if _valid(d, r)} if isinstance(data, dict) else {}
 
@@ -140,8 +145,8 @@ def _current() -> dict[str, dict]:
 
 
 def turn_on(device: str, name, mac, secret, grants) -> dict:
-    """The app on a Mac tells what its operator chose there. Its secret, a new one each time, signs what is sent to it
-    from now on: an approval given before is for another permission (_epoch)."""
+    """The app on a Mac tells what its operator chose there. Its secret signs what is sent to it from now on.
+    An approval given before is for another permission (`epoch`)."""
     label = " ".join(name.split()) if isinstance(name, str) else ""
     if not 1 <= len(label) <= NAME_MAX or not label.isprintable():
         raise Refused(f"a Mac's name is 1 to {NAME_MAX} characters")
@@ -154,8 +159,6 @@ def turn_on(device: str, name, mac, secret, grants) -> dict:
     if mac == machine():
         raise ThisMac("This is the Mac SHAFT runs on: an instance never gets a shell here.")
     with _rows() as rows:
-        if any(r["secret"] == secret for r in rows.values()):
-            raise Refused("a new choice takes a new secret")
         for other in [d for d, r in rows.items() if d != device and r["machine"] == mac]:
             del rows[other]         # the same Mac, paired again
         taken = {r["name"].casefold() for d, r in rows.items() if d != device}
@@ -163,7 +166,7 @@ def turn_on(device: str, name, mac, secret, grants) -> dict:
         while shown.casefold() in taken:
             shown, n = f"{label[:NAME_MAX - 4]} {n}", n + 1
         was = rows.get(device, {})
-        row = {"id": was.get("id") or f"m-{secrets.token_hex(4)}", "host": was.get("host") or secrets.token_hex(16),
+        row = {"id": was.get("id") or f"m-{secrets.token_hex(4)}", "epoch": secrets.token_hex(8),
                "name": shown, "machine": mac, "secret": secret, "grants": dict(grants),
                "since": was.get("since") or datetime.now().astimezone().isoformat(timespec="seconds")}
         rows[device] = row
@@ -186,16 +189,16 @@ def narrow(device: str, grants) -> dict:
 
 
 def turn_off(ident: str) -> dict | None:
-    """Off for every instance. The Mac is told now if it is there (it ends what runs), else at its next poll."""
-    device, row = next(((d, r) for d, r in _read().items() if r["id"] == ident), (None, None))
-    if row is None:
-        return None
-    if _live(row):
-        with contextlib.suppress(Exception):       # the row goes whatever the Mac says
-            _SPOOL.exchange({row["host"]: row}, "off", {"by": time.time() + PICKUP_S}, time.monotonic() + 3)
+    """Off for every instance, from this moment. The Mac learns it from its poll's answer (409 off) and ends what runs:
+    a poll that waits now is woken for it."""
     with _rows() as rows:
-        if rows.get(device, {}).get("id") == ident:
-            del rows[device]
+        device = next((d for d, r in rows.items() if r["id"] == ident), None)
+        if device is None:
+            return None
+        row = rows.pop(device)
+    if _live(device):
+        with contextlib.suppress(Exception):       # it is off here whatever becomes of this
+            _SPOOL.exchange({_host(device): row}, "wake", {}, time.monotonic() + 2, pickup=1)
     return row
 
 
@@ -210,19 +213,20 @@ def forget(name: str) -> None:
                 del rows[device]
 
 
-def _epoch(row: dict) -> str:
-    """Names this permission without its secret: turned off and on again, an older approval is for another one."""
-    return hashlib.sha256(("epoch:" + row["secret"]).encode()).hexdigest()[:16]
+def _host(device: str) -> str:
+    """The device's name in the spool. It needs no row: a command that runs when the permission ends still gets its
+    answer in."""
+    return hashlib.sha256(f"mac:{device}".encode()).hexdigest()[:32]
 
 
-def _live(row: dict) -> bool:
-    return row["host"] in _SPOOL.live_in(core.SUP_DIR / _SPOOL.folder, time.time())
+def _live(device: str) -> bool:
+    return _host(device) in _SPOOL.live_in(core.SUP_DIR / _SPOOL.folder, time.time())
 
 
 def granted(name: str) -> list[dict]:
     """The Macs `name` may run commands on: {id, name, mode, live, epoch}."""
-    return [{"id": r["id"], "name": r["name"], "mode": r["grants"][name], "live": _live(r), "epoch": _epoch(r)}
-            for r in _current().values() if name in r["grants"]]
+    return [{"id": r["id"], "name": r["name"], "mode": r["grants"][name], "live": _live(d), "epoch": r["epoch"]}
+            for d, r in _current().items() if name in r["grants"]]
 
 
 def resolve(name: str, what) -> dict:
@@ -252,26 +256,26 @@ def work(device: str, wait: int, nonce) -> dict:
     if not isinstance(nonce, str) or not HEX64.fullmatch(nonce):
         raise Refused("nonce is 64 lowercase hexadecimal digits")
     deadline = time.monotonic() + wait
-    row = _own(device)
-    request = None
+    _own(device)
+    host, request = _host(device), None
     while request is None:
         left = max(0, round(deadline - time.monotonic()))
         try:
-            taken = _SPOOL.work(row["host"], left)
+            taken = _SPOOL.work(host, left)
         except Conflict:            # its first poll, or the first after a sleep
-            _SPOOL.link(row["host"], {})
-            taken = _SPOOL.work(row["host"], left)
+            _SPOOL.link(host, {})
+            taken = _SPOOL.work(host, left)
+        if taken and taken["op"] == "wake":
+            _refuse(host, taken["id"], "off")
         row = _own(device)      # read again: it may have changed while this waited
         if taken is None:
             break
         args = taken["args"]
-        if time.time() > args["by"]:
-            _refuse(row["host"], taken["id"], "busy")
-        elif taken["op"] == "off":
-            request = {"op": "off"}
-        elif args["epoch"] != _epoch(row) or args["instance"] not in row["grants"] \
+        if taken["op"] == "wake":       # turned on again since
+            continue
+        if args["epoch"] != row["epoch"] or args["instance"] not in row["grants"] \
                 or args["how"] == "free" and row["grants"][args["instance"]] != "free":
-            _refuse(row["host"], taken["id"], "not-allowed")
+            _refuse(host, taken["id"], "not-allowed")
         else:
             request = {"op": "run", **{k: args[k] for k in ("instance", "how", "command", "input", "timeout")}}
     answer = {"id": row["id"], "grants": row["grants"], "request": None}
@@ -289,7 +293,7 @@ def _refuse(host: str, ident: str, error: str) -> None:
 
 def answer(device: str, ident, payload: dict) -> None:
     """What the Mac says of a request it took. Conflict when nobody waits for it."""
-    _SPOOL.answer(_own(device)["host"], ident, payload)
+    _SPOOL.answer(_host(device), ident, payload)
 
 
 # -- one command -------------------------------------------------------------------------------------------------------
@@ -311,15 +315,17 @@ def _blob(value) -> bytes:
 
 def execute(name: str, mac: dict, how: str, command: str, text: str, timeout: int) -> ssh.Result:
     """Run `command` once there. Raises Refused when it did not run, Unknown when that is not known."""
-    row = next((r for r in _current().values() if r["id"] == mac["id"] and _epoch(r) == mac["epoch"]
-                and name in r["grants"]), None)
+    device, row = next(((d, r) for d, r in _current().items() if r["id"] == mac["id"] and r["epoch"] == mac["epoch"]
+                        and name in r["grants"]), (None, None))
     if row is None or how == "free" and row["grants"][name] != "free":
         raise Refused(f"{mac['name']} is no longer open to you for this: nothing was run")
-    check_there({**mac, "live": _live(row)})
-    said = _SPOOL.exchange({row["host"]: row}, "run",
+    check_there({**mac, "live": _live(device)})
+    host = _host(device)
+    said = _SPOOL.exchange({host: row}, "run",
                            {"instance": name, "how": how, "command": command, "input": text, "timeout": timeout,
-                            "epoch": mac["epoch"], "by": time.time() + PICKUP_S},
-                           time.monotonic() + timeout + 15)[row["host"]]
+                            "epoch": mac["epoch"]}, time.monotonic() + PICKUP_S + timeout + 15, pickup=PICKUP_S)[host]
+    if said.get("error") == "not-taken":
+        raise NotTaken(f"{mac['name']} did not take it (it may have just gone to sleep): nothing was run")
     if not said.get("ok"):
         if said.get("error") in _ERRORS:
             raise Refused(_ERRORS[said["error"]])
@@ -328,7 +334,7 @@ def execute(name: str, mac: dict, how: str, command: str, text: str, timeout: in
     out, err, code, stopped = _blob(r.get("out")), _blob(r.get("err")), r.get("exit"), r.get("stopped") or ""
     seconds = r.get("seconds")
     if len(out) + len(err) > OUTPUT_MAX or stopped and stopped not in STOPPED or type(seconds) not in (int, float) \
-            or not stopped and type(code) is not int:
+            or not 0 <= seconds < math.inf or abs(seconds) > 1e6 or not stopped and type(code) is not int:
         raise Unknown(GONE)
     return ssh.Result(None if stopped else code, out, err, float(seconds), stopped)
 
@@ -352,5 +358,5 @@ def runs(ident: str | None = None, name: str | None = None, limit: int = 100) ->
 
 
 def shown(device: str = "") -> list[dict]:
-    return [{"id": r["id"], "name": r["name"], "live": _live(r), "this": d == device, "grants": r["grants"],
+    return [{"id": r["id"], "name": r["name"], "live": _live(d), "this": d == device, "grants": r["grants"],
              "since": r["since"]} for d, r in _current().items()]

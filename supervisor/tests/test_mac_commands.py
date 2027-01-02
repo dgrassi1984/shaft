@@ -73,9 +73,6 @@ class Mac:
                         continue
                     done += 1
                     job = self.check(self.taken[-1], self.polls[-1])
-                    if job["op"] == "off":
-                        self.post("/answer", {"id": job["id"], "ok": True, "result": {}})
-                        return
                     if self.hold:
                         self.hold(job)
                     answer = self.error or self.run(job)
@@ -179,12 +176,14 @@ class PermissionTest(MacCase):
         self.assertEqual(json.loads(mac.post("/grants", {"grants": {NAME: "free", "ember": "free"}}).body)["grants"],
                          {NAME: "ask"})            # a narrowing never widens, not even from that Mac
 
-    def test_a_new_choice_takes_a_new_secret(self):
+    def test_a_new_choice_is_another_permission_even_with_an_old_secret(self):
+        """Bug: the permission was named after its secret, so an old one sent again revived the approvals given for it."""
         mac = Mac(self, {NAME: "ask"})
+        before = mac_commands.granted(NAME)[0]["epoch"]
         body = {"name": "Example Mac", "machine": THERE, "secret": mac.key, "grants": {NAME: "free"}}
-        self.error(mac.post("/on", body), 400, "bad_request")
-        again = json.loads(mac.post("/on", body | {"secret": secrets.token_hex(32)}).body)
+        again = json.loads(mac.post("/on", body).body)
         self.assertEqual((again["id"], again["grants"]), (mac.id, {NAME: "free"}))
+        self.assertNotEqual(mac_commands.granted(NAME)[0]["epoch"], before)
 
     def test_shafts_own_mac_never(self):
         self.error(Mac(self, {NAME: "ask"}, machine=HERE).on, 409, "this_mac")
@@ -232,9 +231,13 @@ class PermissionTest(MacCase):
 
     def test_a_broken_store_is_off(self):
         Mac(self, {NAME: "free"})
+        row = json.loads(mac_commands._store().read_text())
+        for lost in ("id", "name", "machine", "secret", "grants", "since", "epoch"):
+            mac_commands._store().write_text(json.dumps({d: {k: v for k, v in r.items() if k != lost}
+                                                         for d, r in row.items()}))
+            self.assertEqual((mac_commands.granted(NAME), self.shown()), ([], []), lost)
         mac_commands._store().write_text("{")
-        self.assertEqual(mac_commands.granted(NAME), [])
-        self.assertEqual(self.shown(), [])
+        self.assertEqual((mac_commands.granted(NAME), self.shown()), ([], []))
 
     def test_the_secret_is_never_shown(self):
         mac = Mac(self, {NAME: "free"})
@@ -295,7 +298,7 @@ class RunTest(MacCase):
             self.refused("not connected now", "action_approved", id=ident)
         self.assertEqual(outbox.get(NAME, ident)["state"], "approved")          # not used up
         mac.post("/on", {"name": "Example Mac", "machine": THERE, "secret": secrets.token_hex(32), "grants": {NAME: "ask"}})
-        self.refused("turned off and on again", "action_approved", id=ident)
+        self.refused("changed since the card", "action_approved", id=ident)
         self.assertEqual(mac.taken, [])
 
     def test_a_card_hides_nothing(self):
@@ -309,11 +312,39 @@ class RunTest(MacCase):
         mac = Mac(self, {NAME: "free"})
         self.refused("not connected now", command="true")           # never polled
         mac.poll()
-        with mock.patch.object(mac_commands, "PICKUP_S", -1):        # it comes back too late to be wanted
-            mac.serve()
-            threading.Timer(1.5, mac_commands.turn_off, [mac.id]).start()
-            self.refused("nothing was run", command="true")
-        self.assertEqual([json.loads(t["payload"])["op"] for t in mac.taken if "run" in t["payload"]], [])
+        with mock.patch.object(mac_commands, "PICKUP_S", 0.3):       # it went to sleep: nobody takes it
+            self.refused("did not take it", command="true")
+        self.assertIsNone(json.loads(mac.poll().body)["request"])    # it comes back too late to be wanted
+        self.assertEqual(mac_commands.runs(mac.id)[0]["state"], "failed")
+
+    def test_an_approval_the_mac_never_took_still_stands(self):
+        """Bug: a Mac counts as connected for 40 s after its last call; one that had just gone to sleep used up the
+        approval, and the instance was told the command may have run."""
+        mac = Mac(self, {NAME: "ask"})
+        mac.poll()
+        ident = self.ok(command="echo x >> ran").split()[1]
+        self.press(0)
+        with mock.patch.object(mac_commands, "PICKUP_S", 0.3):
+            self.refused("approval still stands", "action_approved", id=ident)
+        mac.serve()
+        self.ok("action_approved", id=ident)
+        mac.done()
+        self.assertEqual((self.far / "ran").read_text(), "x\n")
+        self.refused("already used", "action_approved", id=ident)
+
+    def test_a_command_outlives_the_macs_silence_and_its_permission(self):
+        """Bugs: a command of more than 40 s was lost when the Mac did not call meanwhile, and one that ended after the
+        permission was taken back could not say how."""
+        mac = Mac(self, {NAME: "free"})
+
+        def quiet(job):
+            mac_commands.turn_off(mac.id)
+            time.sleep(0.5)
+        mac.hold = quiet
+        mac.serve()
+        with mock.patch.object(mac_commands.hostspool, "LIVE_S", 0.4):
+            self.assertIn("exit 0", self.ok(command="echo hi"))
+        mac.done()
 
     def test_what_the_mac_refuses_or_stops_is_said(self):
         mac = Mac(self, {NAME: "free"})
@@ -333,6 +364,7 @@ class RunTest(MacCase):
     def test_an_answer_that_makes_no_sense_or_none_is_said_to_be_unknown(self):
         mac = Mac(self, {NAME: "free"})
         for bad in ({"ok": True, "result": {"exit": "0", "out": "", "err": "", "seconds": 1}},
+                    {"ok": True, "result": {"exit": 0, "out": "", "err": "", "seconds": 10 ** 400}},
                     {"ok": True, "result": {"exit": 0, "out": "%", "err": "", "seconds": 1}},
                     {"ok": False, "error": "other"}):
             mac.error = bad
@@ -351,12 +383,24 @@ class RunTest(MacCase):
             self.refused("refused after over-reach", command="true")
         self.assertEqual(len(mac.taken), 1)
 
+    def test_overreach_shows_no_card_and_keeps_an_approval(self):
+        mac = Mac(self, {NAME: "ask"})
+        mac.poll()
+        ident = self.ok(command="true").split()[1]
+        self.press(0)
+        with mock.patch.object(actions, "ACTION_INSTANCES", (NAME,)):
+            actions.begin(NAME, "mac_run", "irreversible", granted=True)
+            actions.overreach(NAME, actions.status(NAME)["history"][0]["id"])
+            self.refused("refused after over-reach", command="echo other")
+            self.refused("refused after over-reach", "action_approved", id=ident)
+        self.assertEqual((len(self.cards), outbox.get(NAME, ident)["state"]), (1, "approved"))
+
     def test_turned_off_elsewhere_the_mac_is_told_and_nothing_more_runs(self):
         mac = Mac(self, {NAME: "free"})
         mac.serve()
         self.assertEqual(self.api(f"/app/v1/mac-commands/{mac.id}/off", "POST", {}).status, 200)     # from the iPhone
-        mac.done()
-        self.assertEqual(json.loads(mac.taken[-1]["payload"])["op"], "off")
+        mac.done()          # its waiting poll ended at once
+        self.assertEqual(mac.taken, [])
         self.error(mac.poll(), 409, "off")
         self.refused("no other Mac", command="true")
         self.assertEqual(self.api(f"/app/v1/mac-commands/{mac.id}/off", "POST", {}).status, 200)

@@ -1450,6 +1450,32 @@ For hosts on the LAN, macOS may ask for Local Network permission on the SHAFT Ma
 macOS does not report this permission to SHAFT. File copies need a POSIX shell on the host. SHAFT waits at most 90 seconds for a command.
 The command may still be running on the host after SHAFT stops waiting.
 
+## Commands on another Mac
+
+An instance can run a shell command and read its output on another paired Mac that runs the SHAFT app without the
+supervisor. Commands are off by default. On that Mac, open the SHAFT app's **Settings → Commands**. Choose the
+instance and **Ask each time** or **Run freely**. Confirm with Touch ID or the Mac's login password to turn on access
+or widen a grant.
+
+In **Ask each time**, the card shows the Mac's name, the whole command, any standard input and the instance's reason
+if it supplied one. **Run** approves that request once. The instance uses the approval to run it. **Don't run**
+declines it. **Run freely** skips the card. Only the app on that Mac can widen its grants.
+If the Mac goes offline before the instance uses an approval, the instance can use it when the Mac returns,
+within six hours of approval.
+
+Use **Stop** on that Mac to stop a running command. Turn commands off in **Settings → Commands** there, from any
+paired device, or with `shaft macs off "Example Mac"` on the Mac that runs the supervisor. When the receiving app
+learns commands are off, it stops running commands. A program that detaches itself completely may keep running
+after a stop.
+
+`shaft macs log` shows recent attempts across Macs. The log includes the command, the instance, when it tried,
+whether it had approval or ran freely, and the outcome. Keep passwords and keys out of commands.
+
+The Mac must be on and awake with SHAFT open. Each command runs as the operator's macOS user, with access to that
+user's files, outside the instance sandbox. It has no interactive terminal. A command has up to 90 seconds to run
+and can return up to 2,000,000 bytes of output across stdout and stderr. The app allows up to four commands at once.
+The [app API](app-api.md#1865-commands-on-another-mac) lists the request limits.
+
 ## Meeting transcripts
 
 The broker offers `meeting_search`, `meeting_read`, and `meeting_propose_speaker` to instances with meeting

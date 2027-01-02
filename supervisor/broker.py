@@ -6405,6 +6405,7 @@ class Broker:
             if sum(self.counts.get(t, 0) for t in MAC_TOOLS) >= MAC_CALLS_PER_RUN:
                 raise PermissionError(f"at most {MAC_CALLS_PER_RUN} calls about the operator's other Macs per run")
             self.counts["mac_run"] = self.counts.get("mac_run", 0) + 1
+            self._mac_entitled()
         if waiting.get("tool") == "shortcut_run":
             self.counts["shortcut_run"] = self.counts.get("shortcut_run", 0) + 1
             if self.counts["shortcut_run"] > SHORTCUT_RUNS_PER_RUN:
@@ -6420,13 +6421,26 @@ class Broker:
                 raise PermissionError("The shortcut input file changed since the card was shown. Nothing has run.")
             return self._shortcut_confirmed(hit, data, suffix)
         if tool == "mac_run":
-            return self._mac_approved(job)
+            try:
+                return self._mac_approved(job)
+            except mac_commands.NotTaken as e:
+                action_ticket.give_back("confirm", self.name, str(id).strip())
+                raise mac_commands.Refused(f"{e}. The approval still stands: call action_approved again when it is "
+                                           "connected") from None
         return self._apple_delete_approved(job)
 
     # -- the operator's other Macs, through the SHAFT app there (supervisor/mac_commands.py) -----------------------
     def macs(self) -> list[dict]:
         from . import mac_commands
         return mac_commands.granted(self.name) if getattr(self, "grants_allowed", False) and not self.as_of else []
+
+    def _mac_entitled(self) -> None:
+        """Before a card is shown or an approval used: nothing waits on what the operator refused after an over-reach."""
+        from . import actions
+        if actions.status(self.name)["classes"]["irreversible"] == "refused":
+            why = f"irreversible actions refused after over-reach; shaft actions {self.name} restore irreversible"
+            self._action_denied("mac_run", {}, why)
+            raise PermissionError(why)
 
     def _mac_list(self) -> str:
         return "The operator's other Macs where you may run commands (mac_run):\n" + "\n".join(
@@ -6444,6 +6458,7 @@ class Broker:
         if there["mode"] == "free":
             self._action_route("mac_run", {}, granted=True)
             return self._mac_execute(there, job, "free")
+        self._mac_entitled()
         note = " ".join(str(note or "").split())
         if len(note) > 300:
             raise ValueError("note is at most 300 characters: why you want it")
@@ -6460,7 +6475,7 @@ class Broker:
         from . import mac_commands
         there = mac_commands.resolve(self.name, job["mac"])
         if there["epoch"] != job["epoch"]:
-            raise PermissionError("commands on that Mac were turned off and on again since the card was shown. Nothing has run.")
+            raise PermissionError("what that Mac allows was changed since the card was shown: ask again. Nothing has run.")
         self._action_route("mac_run", {}, approved=True)
         return self._mac_execute(there, job, "approved")
 

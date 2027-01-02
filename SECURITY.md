@@ -102,6 +102,10 @@ All Google credentials stay with the supervisor; the broker checks the grant on 
   Trial replays cannot run granted shortcuts. With ask-first on, the operator approves the shortcut and its input
   on a card. The instance redeems that approval once. The broker checks the grant and any input file digest again.
   [Shortcuts risks](docs/integrations.md#the-shortcuts-risks-you-accept).
+- **Commands on another Mac.** Only the paired SHAFT app on that Mac turns on or widens grants, per instance.
+  The supervisor signs each request and the app checks it against its current poll and local grant. Commands run
+  as the operator, outside the instance sandbox, and can reach that user's files. The supervisor's own Mac is
+  excluded. See [Commands on another Mac](docs/integrations.md#commands-on-another-mac).
 - **Notes from Claude.** Enable per instance with `shaft claude-notes`. `shaft mcp serve` runs over standard input
   and output as the operator. It accepts notes only for granted instances and exposes no conversation or memory
   content. The supervisor marks each note as coming from Claude and scrubs known secrets before delivery.

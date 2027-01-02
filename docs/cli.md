@@ -344,6 +344,11 @@ the host, then use `shaft ssh <name> test <host name>`.
 grant. `trust` also accepts `--key`. `shaft ssh <name> log [<host name>]` shows recent runs. `shaft ssh <name>` lists
 that instance's hosts, and `shaft ssh` lists every instance's hosts. See [SSH hosts](integrations.md#ssh-hosts-shaft-ssh).
 
+`shaft macs` lists the other Macs with command grants, their connection state and each instance's approval mode.
+`shaft macs log [Mac]` shows the latest 100 attempts across Macs or for one listed Mac.
+`shaft macs off <Mac>` turns off commands for every instance on that Mac. Use its name or id for `log` and `off`.
+Only the SHAFT app on the receiving Mac can turn commands on. See [Commands on another Mac](integrations.md#commands-on-another-mac).
+
 `shaft share` shows, grants, or revokes read-only shared folders: any number, each seen as `shared/<label>/`; `off`
 with a folder (its path or label) removes that one, `off` alone all of them. `shaft secret set` prompts for a host-bound
 key, or reads its value from stdin. The value is a non-empty line of printable ASCII. `--hosts` takes comma-separated

@@ -51,6 +51,10 @@ duplicate tests. The default gate timeout is 300 seconds.
 - Instances reach the document archive only through broker tools. Check section grants on every call through `archive_access.py`.
 - An instance reaches only the SSH hosts the operator grants, through the broker's SSH tools. It never holds the key.
   A new host asks on a card before every command or copy, and each approval can run that request once. The sandbox has no SSH of its own.
+- An instance runs commands on another Mac of the operator's only through the SHAFT app there. Only that Mac turns
+  it on, per instance, with a card each time or freely. The supervisor signs each request. The Mac checks the
+  signature, freshness, target Mac and grant before running it. SHAFT's own Mac is excluded. No device or instance
+  can widen the grant from elsewhere.
 
 ## Hard boundaries
 

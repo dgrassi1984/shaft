@@ -172,9 +172,8 @@ def _granted(a: dict) -> list[str]:
     if a.get("ssh"):
         lines.append("SSH on their hosts " + ", ".join(g["label"] for g in a["ssh"]) + ", where you may run commands with "
                      "ssh_run" + (" (they approve each one on a card unless the host is set to run freely)"))
-    from . import mac_commands
-    if macs := mac_commands.granted(a["instance"]):
-        lines.append("commands on their other Macs " + ", ".join(m["name"] for m in macs) + " with mac_run (they approve "
+    if a.get("macs"):
+        lines.append("commands on their other Macs " + ", ".join(m["name"] for m in a["macs"]) + " with mac_run (they approve "
                      "each one on a card unless that Mac is set to run freely)")
     if a["telegram"]:
         lines.append("a Telegram bot of your own, through which they can talk with you")
@@ -192,7 +191,7 @@ def opening_text(name: str) -> str:
             drive = (core.TEMPLATE / "drive.md").read_text()
         except OSError:
             drive = "(no drive.md: the default drive applies)"
-    granted = _granted(access(name))
+    granted = _granted(access(name) | {"macs": mac_commands.granted(name)})
     who = (f"Your operator is {operator}. They have" if operator else "Your operator (they have not told you their name "
            "yet) has")
     reach = ("They have granted you:\n" + "\n".join(f"- {g}" for g in granted) if granted else

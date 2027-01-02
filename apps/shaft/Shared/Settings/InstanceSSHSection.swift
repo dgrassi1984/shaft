@@ -414,7 +414,7 @@ private struct SSHTestResult: View {
 
 /// A value shown exactly as it is. A long one breaks at any character: left to itself the text system adds a hyphen
 /// where it breaks, which reads as part of a fingerprint or a key. Copied from its menu, without those break points.
-private struct SSHVerbatim: View {
+struct SSHVerbatim: View {
     let value: String
 
     init(_ value: String) { self.value = value }

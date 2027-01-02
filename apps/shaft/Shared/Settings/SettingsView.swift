@@ -9,7 +9,11 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     #if os(macOS)
     case permissions
     #endif
-    case meetings, instances, server, supervisor, serverKeys, device, location, remarkable, contacts
+    case meetings, instances, server, supervisor, serverKeys, device, location
+    #if os(macOS)
+    case commands
+    #endif
+    case remarkable, contacts
 
     #if os(macOS)
     case cowork
@@ -31,6 +35,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .supervisor: "settings.supervisor"
         case .device: "settings.device"
         case .location: "settings.location"
+        #if os(macOS)
+        case .commands: "settings.commands"
+        #endif
         case .remarkable: "settings.remarkable"
         case .contacts: "settings.contacts"
         case .serverKeys: "settings.server.keys"
@@ -61,6 +68,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: "Server keys"
         case .device: "This device"
         case .location: "Location"
+        #if os(macOS)
+        case .commands: "Commands"
+        #endif
         case .remarkable: "reMarkable"
         case .contacts: "Contacts"
         }
@@ -85,6 +95,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: String(localized: "Server keys")
         case .device: String(localized: "This device")
         case .location: String(localized: "Location")
+        #if os(macOS)
+        case .commands: String(localized: "Commands")
+        #endif
         case .remarkable: String(localized: "reMarkable")
         case .contacts: String(localized: "Contacts")
         }
@@ -108,6 +121,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: "key.fill"
         case .device: "laptopcomputer.and.iphone"
         case .location: "location.fill"
+        #if os(macOS)
+        case .commands: "terminal.fill"
+        #endif
         case .remarkable: "pencil.and.scribble"
         case .contacts: "person.crop.rectangle.stack.fill"
         }
@@ -132,6 +148,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: .yellow
         case .device: .indigo
         case .location: .blue
+        #if os(macOS)
+        case .commands: .gray
+        #endif
         case .remarkable: .teal
         case .contacts: .indigo
         }
@@ -164,6 +183,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: ["keys", "token", "env", "api key", "secret"]
         case .device: ["pairing", "unpair", "forget", "name", "demo", "leave"]
         case .location: ["share", "permission", "places", "gps"]
+        #if os(macOS)
+        case .commands: ["terminal", "shell", "command", "run", "remote"]
+        #endif
         case .remarkable: ["tablet", "pair", "documents", "handwriting"]
         case .contacts: ["invite", "pair", "mailbox", "compare", "block"]
         }
@@ -186,6 +208,7 @@ struct SettingsView: View {
     @AppStorage(SettingsPane.storageKey) private var rawPane = SettingsPane.general.rawValue
     @Environment(\.serverKeys) private var serverKeys
     @Environment(\.coworkSession) private var cowork
+    @Environment(MacCommandHost.self) private var macCommands: MacCommandHost?
     #else
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var pane: SettingsPane?
@@ -205,6 +228,7 @@ struct SettingsView: View {
             case .instances, .supervisor: !session.isDemo
             #if os(macOS)
             case .cowork: !session.isDemo && cowork != nil
+            case .commands: !session.isDemo && macCommands != nil
             #endif
             case .location, .remarkable: !session.isDemo
             case .serverKeys:
@@ -346,6 +370,10 @@ struct SettingsView: View {
                 #endif
             case .device: if let session { DevicePane(session: session) }
             case .location: if session?.isPaired == true, session?.isDemo == false { LocationSettingsPane() }
+            #if os(macOS)
+            case .commands:
+                if let macCommands, let store = session?.store { MacCommandsPane(host: macCommands, store: store) }
+            #endif
             case .remarkable:
                 if let store = session?.store {
                     RemarkableSettingsPane(client: store.client).id(ObjectIdentifier(store))

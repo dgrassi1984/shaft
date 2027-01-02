@@ -212,6 +212,14 @@ def take_back(app: str, name: str, draft_id: str) -> dict:
     return _settle(app, name, draft_id, change)
 
 
+def give_back(app: str, name: str, draft_id: str) -> None:
+    """The claimed request certainly did not start: its approval stands as it was."""
+    def change(row: dict) -> None:
+        if row["state"] == "used":
+            row.update(state="approved", used=None)
+    _settle(app, name, draft_id, change)
+
+
 def claim(app: str, name: str, draft_id, *, refused=outbox.Refused) -> dict:
     """The approved request, now `used`: whatever happens next, it is never run a second time. An allowed one takes a
     use of its allowance instead, for as long as that lasts."""
