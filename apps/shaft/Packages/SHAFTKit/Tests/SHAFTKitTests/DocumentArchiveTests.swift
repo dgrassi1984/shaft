@@ -94,7 +94,8 @@ struct DocumentArchiveTests {
         let fields = """
             \(rowFields("doc_example", "s1", title: "Plan", path: "plan.md", day: 2)),
             "leads":true, "waiting":[
-                {"id":"p1","at":"2026-12-03T10:00:00Z","why":"Both changed the same words.","reason":"conflict"},
+                {"id":"p1","at":"2026-12-03T10:00:00Z","why":"Both changed the same words.","reason":"conflict",
+                 "by":"moth","by_can_read":false},
                 {"id":"p2","at":"2026-12-03T10:00:00Z","why":"An earlier server sent this text."}
             ]
             """
@@ -113,6 +114,7 @@ struct DocumentArchiveTests {
         #expect(waiting.at > detail.document.at)
         #expect(waiting.why == "Both changed the same words.")
         #expect(detail.document.waiting.map(\.reason) == ["conflict", ""])
+        #expect(detail.document.waiting.map(\.byCanRead) == [false, true])
     }
 
     @Test func waitingComparisonDefaultsToFullAcceptableText() throws {

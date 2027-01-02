@@ -190,8 +190,10 @@ public struct ArchivedWaitingText: Decodable, Sendable, Equatable, Identifiable 
     public var by: String?
     public var why: String
     public var reason: String
+    /// False once its writer may no longer read the document.
+    public var byCanRead: Bool
 
-    private enum CodingKeys: String, CodingKey { case id, at, by, why, reason }
+    private enum CodingKeys: String, CodingKey { case id, at, by, why, reason, byCanRead }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -200,6 +202,7 @@ public struct ArchivedWaitingText: Decodable, Sendable, Equatable, Identifiable 
         by = try fields.decodeIfPresent(String.self, forKey: .by)
         why = try fields.decode(String.self, forKey: .why)
         reason = try fields.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        byCanRead = try fields.decodeIfPresent(Bool.self, forKey: .byCanRead) ?? true
     }
 }
 

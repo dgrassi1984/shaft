@@ -2515,12 +2515,14 @@ def _archive(req: Request) -> Response:
     return _json(200, {**found, "can_lead": True, "can_share": True, "can_label": True,
                        # those that see all of it, and every section made later
                        "readers": [{"instance": n, "level": mine["*"]} for n, mine in held.items() if "*" in mine],
-                       "documents": [{**_archived(d), **_led(led.get(d["id"], plain))} for d in found["documents"]],
+                       "documents": [{**_archived(d), **_led(led.get(d["id"], plain), d, held)} for d in found["documents"]],
                        "backup": {**found["backup"], "at": at and stamp(at)}})
 
 
-def _led(state: dict) -> dict:
-    return {**state, "waiting": [{**w, "at": stamp(w["at"])} for w in state["waiting"]]}
+def _led(state: dict, d: dict, held: dict) -> dict:
+    from .archive_access import may_read
+    return {**state, "waiting": [{**w, "at": stamp(w["at"]), "by_can_read": may_read(held, w["by"], d["instance"], d["section"])}
+                                 for w in state["waiting"]]}
 
 
 def _archive_waiting(req: Request) -> Response:
@@ -2576,12 +2578,12 @@ def _archive_export(req: Request) -> Response:
 
 
 def _archive_doc(req: Request) -> Response:
-    from . import archive, doc_lead
+    from . import archive, archive_access, doc_lead
     with _archive_refusals():
         d = archive.read(req.query.get("id", ""))
-        led = doc_lead.states().get(d["id"], {"leads": False, "waiting": []})
+        led = _led(doc_lead.states().get(d["id"], {"leads": False, "waiting": []}), d, archive_access.everyone())
     links = [{**one, "at": stamp(one["at"])} for one in d["links"]]
-    return _json(200, {**_archived(d), **_led(led), "links": links, "can_lead": True, "can_label": True, "threads": [_thread(t, d["sha"], d["text"]) for t in d["threads"]]})
+    return _json(200, {**_archived(d), **led, "links": links, "can_lead": True, "can_label": True, "threads": [_thread(t, d["sha"], d["text"]) for t in d["threads"]]})
 
 
 def _archive_versions(req: Request) -> Response:

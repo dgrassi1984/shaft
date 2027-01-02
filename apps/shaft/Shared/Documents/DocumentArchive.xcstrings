@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ can no longer see this document.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ non vede più questo documento."
+          }
+        }
+      }
+    },
     "%@ wrote this document and keeps its own file, including later changes to that file.": {
       "localizations": {
         "it": {

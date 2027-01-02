@@ -105,6 +105,11 @@ def everyone() -> dict[str, dict[str, str]]:
     return {name: mine for name in core.instance_names() if (mine := rights(name))}
 
 
+def may_read(held: dict[str, dict[str, str]], name: str, owner: str, section: str) -> bool:
+    """Whether the writer of a text still sees its document: its own it always does. `held`: everyone()."""
+    return name in ("", owner) or _level(held.get(name, {}), section) is not None
+
+
 def access(name: str) -> dict:
     """For the operator: {"all": level or None, "sections": [{id, title, level or None, keeps}]}. `keeps`: the folders whose
     new documents enter it by themselves, and are seen at once by whoever sees it."""

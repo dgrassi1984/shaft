@@ -2785,6 +2785,13 @@ class DocsTest(AppTest):
         archive_access.save("wisp", doc, mark, [{"old": "one", "new": "two"}])
         [waits] = self.get("/app/v1/archive")["documents"][0]["waiting"]
         self.assertEqual((waits["by"], self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")["by"]), ("wisp", "wisp"))
+        # A writer that lost the right is said on the card; of its own document it never does
+        sees = lambda owner: archive_access.may_read(archive_access.everyone(), "wisp", owner, there)
+        self.assertEqual((waits["by_can_read"], sees("moth")), (True, True))
+        archive_access.change_access("wisp", there, None)
+        self.assertEqual((sees("moth"), sees("wisp")), (False, True))
+        for shown in (self.get("/app/v1/archive")["documents"][0], self.get(f"/app/v1/archive/doc?id={doc}")):
+            self.assertEqual([w["by_can_read"] for w in shown["waiting"]], [sees(shown["instance"])])
         archive._path().write_bytes(b"broken" * 999)
         self.assertIsNone(self.get("/app/v1/access/wisp")["archive"])
 

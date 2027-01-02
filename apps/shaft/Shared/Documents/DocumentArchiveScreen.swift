@@ -630,7 +630,7 @@ struct ArchivedDocumentView: View {
         }
         .sheet(item: $waiting) { selected in
             ArchiveWaitingPreview(
-                id: id, waiting: selected.id, client: client, writing: $writing, writeProblem: $writeProblem,
+                id: id, waiting: selected.id, writerCanRead: selected.byCanRead, client: client, writing: $writing, writeProblem: $writeProblem,
                 accept: { sha, reload in change(.accept(waiting: selected.id), sha: sha, reload: reload) },
                 discard: { change(.discard(waiting: selected.id)) }
             )
@@ -773,9 +773,7 @@ struct ArchivedDocumentView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: Design.Space.s4) {
                             Text(text.at, format: .dateTime.day().month().year().hour().minute())
-                            if let by = text.by, !by.isEmpty {
-                                Text("Written by \(by)", tableName: "DocumentArchive")
-                            }
+                            WaitingTextWriter(by: text.by, canRead: text.byCanRead)
                             Text(waitingReason(text.reason, fallback: text.why)).foregroundStyle(Color.textSecondary)
                         }
                         Spacer()
@@ -906,9 +904,25 @@ struct ArchivedDocumentView: View {
     }
 }
 
+private struct WaitingTextWriter: View {
+    let by: String?
+    let canRead: Bool
+
+    var body: some View {
+        if let by, !by.isEmpty {
+            Text("Written by \(by)", tableName: "DocumentArchive")
+            if !canRead {
+                Text("\(by) can no longer see this document.", tableName: "DocumentArchive")
+                    .foregroundStyle(Color.textSecondary)
+            }
+        }
+    }
+}
+
 private struct ArchiveWaitingPreview: View {
     let id: String
     let waiting: String
+    let writerCanRead: Bool
     let client: APIClient
     @Binding var writing: Bool
     @Binding var writeProblem: String?
@@ -926,9 +940,7 @@ private struct ArchiveWaitingPreview: View {
             VStack(spacing: Design.Space.s8) {
                 LoadWarnings(read.failure) { await load() }
                 if let comparison {
-                    if let by = comparison.detail.by, !by.isEmpty {
-                        Text("Written by \(by)", tableName: "DocumentArchive")
-                    }
+                    WaitingTextWriter(by: comparison.detail.by, canRead: writerCanRead)
                     Text(waitingReason(comparison.detail.reason, fallback: comparison.detail.why))
                         .foregroundStyle(Color.textSecondary)
                         .padding(.horizontal, Design.Space.gutter)
