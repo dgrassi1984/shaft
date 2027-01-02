@@ -1412,14 +1412,14 @@ def _exporting():
 
 def clear_exports() -> None:
     """The copies in clear of an export that was killed, never of one going on."""
-    if _root().is_dir():
-        try:
+    try:
+        if _root().is_dir():
             with _exporting():
                 pass
-        except Busy:
-            pass
-        except (Unavailable, OSError) as e:     # never in the way of the web server's start or the backup
-            core.log(f"archive: {e}")
+    except Busy:
+        pass
+    except (Unavailable, OSError) as e:         # never in the way of the web server's start or the backup
+        core.log(f"archive: {e}")
 
 
 def _need_room(folder: Path, times: int) -> None:
