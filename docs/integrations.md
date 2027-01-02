@@ -1198,6 +1198,12 @@ completed item. Reopening prefers the most recently completed item, then open it
 require an id. Short ids are at least eight characters and case-insensitive. Completing a repeating item reports
 when its next occurrence is due. To mark groceries as bought, complete them with `done=true`.
 
+The operator can also complete a reminder from a paired iPhone widget. A page can give each item it publishes
+with `SHAFT.widget` a `reminder` id and use the reminder's title as its `text`. SHAFT checks the instance's
+list grants and matches the title before offering the tick. The operator's press completes the reminder in
+Apple Reminders. The server Mac needs an up-to-date SHAFT app for the reader's title check.
+See the [widget API](app-api.md#1081b-get-appv1widgetn).
+
 Use `YYYY-MM-DD` for a date without a time or `YYYY-MM-DDTHH:MM` for the Mac's local time. An offset is converted
 to the Mac's time zone. Priority is none, low, medium or high. Each change to items is one commit. Ambiguous or unknown
 items refuse the whole change. At most 30 change calls per run. A failed or timed-out change may have saved, so read

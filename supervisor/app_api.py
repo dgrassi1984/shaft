@@ -3082,7 +3082,7 @@ def artifact_state(n: str, method: str, query: dict, data: dict) -> dict:
 
 
 def _widget(req: Request, instance: str) -> Response:
-    from . import artifacts, docs, page_draw, web_md
+    from . import artifacts, docs, page_draw, web_md, widget_reminders
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query, keep_blank_values=True)
     if len(query) != 1 or not query.keys() <= {"slug", "path"} or len(next(iter(query.values()))) != 1:
         raise Refusal(400, "bad_request", "Send exactly one slug or path.")
@@ -3111,6 +3111,7 @@ def _widget(req: Request, instance: str) -> Response:
             raise Refusal(503, "not_drawn", f"The page could not be read: {e}.") from None
         except artifacts.Refused as e:
             raise Refusal(409, "refused", str(e)) from None
+        summary = widget_reminders.overlay(instance, summary)
     else:
         kind = "document"
         for again in (True, False):
@@ -3134,22 +3135,24 @@ def _widget_response(kind: str, title: str, summary: dict, mtime: float | None,
     items = summary.get("items")
     open_items = [item["text"] for item in items or [] if not item.get("done", False)]
     done_items = [item["text"] for item in items or [] if item.get("done", False)]
-    rev = summary.get("rev", "")
+    eligible = set(summary.get("tickable", ()))
+    tickable = [text for text in open_items[:12] if text in eligible]
     return _json(200, {"kind": kind, "title": title, "text": summary.get("text", ""), "items": open_items[:12],
                        "done_items": done_items[:12], "open": len(open_items) if items is not None else None,
                        "done": len(done_items) if items is not None else None,
                        "updated": stamp(mtime), "problem": problem, "reason": reason,
-                       "tickable": bool(rev), "rev": rev})
+                       "tickable": tickable, "rev": summary["rev"] if tickable else ""})
 
 
 def _widget_tick(req: Request, n: str) -> Response:
-    from . import artifacts, page_draw
+    from . import artifacts, page_draw, widget_reminders
     data = _body(req)
     slug, text, rev = _str(data, "slug"), _str(data, "text"), _str(data, "rev")
     if not artifacts.SLUG.fullmatch(slug):
         raise Refusal(400, "bad_request", "Invalid artifact slug.")
     try:
-        title, summary, mtime = artifacts.tick_widget(n, slug, text, rev)
+        tick = widget_reminders.tick if rev.startswith("r.") else artifacts.tick_widget
+        title, summary, mtime = tick(n, slug, text, rev)
     except page_draw.Changed as e:
         raise Refusal(409, "changed", str(e)) from None
     except (page_draw.NotTicked, artifacts.Refused, OSError) as e:

@@ -91,6 +91,7 @@ enum RemindersReader {
         var due: DateComponents??
         var priority: Int?
         var completed: Bool?
+        var expectedTitle: String?
         var list: String?
 
         init(_ raw: [String: Any]) throws {
@@ -112,6 +113,7 @@ enum RemindersReader {
                     guard let number = RemindersReader.priorities[word] else { throw Self.bad(key) }
                     priority = number
                 case ("completed", let flag as Bool): completed = flag
+                case ("expected_title", let text as String): expectedTitle = text
                 case ("list", let id as String): list = id
                 default: throw Self.bad(key)
                 }
@@ -196,10 +198,15 @@ enum RemindersReader {
                 }
                 let items = try raw.map(Fields.init)
                 guard items.allSatisfy({ $0.title != nil && $0.list == nil }) else { throw bad("every item needs a title") }
+                guard items.allSatisfy({ $0.expectedTitle == nil }) else { throw bad("expected_title requires an edit") }
                 self = .add(list: list, items: items, allowed: try allowed())
             case "reminders-edit":
                 guard let raw = request["set"] as? [String: Any], !raw.isEmpty else { throw bad("set is empty") }
-                self = .edit(ids: try ids(), set: try Fields(raw), allowed: try allowed())
+                let wanted = try ids(), fields = try Fields(raw)
+                if fields.expectedTitle != nil && (wanted.count != 1 || fields.completed != true) {
+                    throw bad("expected_title requires completing one reminder")
+                }
+                self = .edit(ids: wanted, set: fields, allowed: try allowed())
             case "reminders-remove": self = .remove(ids: try ids(), allowed: try allowed())
             case "reminders-new-list":
                 guard let title = (request["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -239,6 +246,9 @@ enum RemindersReader {
                 return ["items": made.map(describe)]
             case .edit(let ids, let fields, let allowed):
                 let items = try existing(ids, in: store, allowed: allowed)
+                if let title = fields.expectedTitle, items[0].title != title {
+                    throw Failure(code: "changed", message: "the reminder title changed")
+                }
                 let target = try fields.list.map { try writable($0, in: store, allowed: allowed) }
                 for item in items {
                     if let target, item.calendar != target { item.calendar = target }

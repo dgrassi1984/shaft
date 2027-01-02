@@ -178,6 +178,12 @@ READ_JS = """(async (mode, wanted) => {
         return JSON.stringify({rows: before, boxes, ...effects()});
     }
     const result = {published: host.widget, publication: host.published, boxes, items};
+    if (boxes && !host.published) {
+        const all = full(), counts = new Map();
+        for (const {label} of all) counts.set(label, (counts.get(label) || 0) + 1);
+        const labels = all.slice(0, 500).filter(r => !r.done && counts.get(r.label) === 1).map(r => r.label);
+        if (labels.length) result.tick_labels = labels;
+    }
     if (mode === 'verify') result.rows = full();
 
     const title = line(document.title).toLowerCase();
@@ -213,11 +219,7 @@ def tick(document: str, state: str, text: str) -> tuple[str, dict]:
 
 def _candidate(found: dict) -> str:
     """The first open item that a press can name: the page's own checkbox, its text not repeated."""
-    if not found["boxes"] or found["publication"]:
-        return ""
-    labels = [" ".join(item["text"].split()) for item in found["items"]]
-    counts = Counter(labels)
-    return next((label for item, label in zip(found["items"], labels) if not item["done"] and counts[label] == 1), "")
+    return next(iter(found.get("tick_labels", ())), "")
 
 
 def _trial(draw, document: str, state: str, label: str) -> bool | None:
@@ -377,6 +379,8 @@ def _checked_answer(found, mode: str) -> dict:
     }
     if mode == "verify":
         keys.add("rows")
+    if mode != "press" and "tick_labels" in found:
+        keys.add("tick_labels")
     if found.keys() != keys:
         raise NotDrawn("the page answered something else")
     valid = isinstance(found.get("boxes"), bool)
@@ -391,9 +395,11 @@ def _checked_answer(found, mode: str) -> dict:
             for edit in edits)
     else:
         items = found.get("items")
+        labels = found.get("tick_labels", [])
         valid = (valid and rows(items) and len(items) <= 500 and line(found.get("text"), 300)
                  and "published" in found and (found["published"] is None or line(found["published"], MAX_ANSWER))
-                 and isinstance(found.get("publication"), bool))
+                 and isinstance(found.get("publication"), bool) and isinstance(labels, list)
+                 and len(labels) <= len(items) and all(line(label, 200) and bool(label.strip()) for label in labels))
     if not valid:
         raise NotDrawn("the page answered something else")
     return found

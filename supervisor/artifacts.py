@@ -1401,7 +1401,12 @@ def _checked_summary(value) -> dict:
             done = item.get("done", False)
             if not line or not isinstance(done, bool):
                 raise Invalid("each item needs non-empty text and a boolean done")
-            items.append({"text": line, "done": True} if done else {"text": line})
+            row = {"text": line, "done": True} if done else {"text": line}
+            reminder = item.get("reminder")
+            if isinstance(reminder, str) and 8 <= len(reminder) <= 200 and not any(
+                    unicodedata.category(c) in ("Cc", "Cs") for c in reminder):
+                row["reminder"] = reminder
+            items.append(row)
         summary["items"] = items
     return summary
 
@@ -1472,7 +1477,7 @@ def _drawn_summary(found: dict, version: str, digest: str) -> dict:
         return summary
     summary = _checked_summary({"items": found["items"]} if found.get("items") else {"text": found.get("text", "")})
     if found.get("tickable") and found.get("published") is None:
-        summary["rev"] = _widget_rev(version, digest)
+        summary.update(rev=_widget_rev(version, digest), tickable=found["tick_labels"])
     return summary
 
 
@@ -1506,6 +1511,7 @@ def _draw_widget(name: str, s: str, version: str) -> dict:
         raise page_draw.NotDrawn(str(e)) from None
     if shown.get("source") != PAGE:
         result.pop("rev", None)
+        result.pop("tickable", None)
     if "rev" in result:
         _ticks[(name, s)] = shown["version"]
     _remember_draw(name, s, shown["version"], rev, result, untried=found.get("tickable", False) is None)

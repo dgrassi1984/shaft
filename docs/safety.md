@@ -430,6 +430,10 @@ Replays simulate creation. See [Reminders](integrations.md#reminders).
 `shaft apple-reminders` grants access to named lists or every list. The grant starts off and is checked on every
 broker call. The reader also checks the allowed list ids on item writes, including the destination of a move.
 The signed SHAFT app holds the macOS Reminders permission. Shared list content is untrusted data.
+The operator can complete a reminder through a paired widget request. The supervisor checks the instance's
+list grant and matches the reminder id and title. The signed reader checks the grant, writability and title
+again before completing it. A page can supply the id and title for the widget. Only a paired operator request
+can apply that tick.
 Ask-first deletion cards show the list name and every item title. The broker checks each item record before
 requesting deletion from the signed reader. The reader checks the list again and deletes the batch in one commit.
 Trial replays simulate writes and battery exams have no Apple Reminders access. The supervisor logs counts and

@@ -124,7 +124,7 @@ struct WidgetPageTests {
         f.server.setAnswer { _ in
             .json(200, #"""
             {"kind":"artifact","title":"Checklist","text":"","items":["Bread"],"done_items":["Milk"],
-             "open":1,"done":1,"problem":"","tickable":true,"rev":"new-rev"}
+             "open":1,"done":1,"problem":"","tickable":["Bread"],"rev":"new-rev"}
             """#)
         }
 
@@ -138,7 +138,7 @@ struct WidgetPageTests {
         #expect(request.json as? [String: String] == ["slug": "checklist", "text": "Milk", "rev": "old-rev"])
         var expected = WidgetPage(kind: .artifact, title: "Checklist", text: "", items: ["Bread"],
                                   doneItems: ["Milk"], open: 1, done: 1, updated: nil, problem: "")
-        expected.tickable = true
+        expected.tickable = ["Bread"]
         expected.rev = "new-rev"
         #expect(f.loader.keptPage(Self.artifact) == expected)
     }
@@ -224,7 +224,7 @@ struct WidgetPageTests {
 
         page.rev = "old-rev"
         #expect(!canTick())
-        page.tickable = true
+        page.tickable = ["Milk"]
         page.rev = ""
         #expect(!canTick())
         page.rev = "old-rev"
@@ -235,9 +235,8 @@ struct WidgetPageTests {
         #expect(!canTick(ref: nil))
         #expect(!canTick(failure: .notReachable))
         #expect(!WidgetPageContent.gone.canTick("Milk", for: Self.artifact))
-        page.doneItems.append("Milk")
-        #expect(!canTick())
-        page.doneItems = []
+        page.items.append("Bread")
+        #expect(!canTick("Bread"))
         page.items.append("Milk")
         #expect(!canTick())
     }
@@ -283,7 +282,7 @@ struct WidgetPageTests {
         #expect(page.items == ["Milk"])
         #expect(page.doneItems == [])
         #expect(page.reason == "")
-        #expect(!page.tickable)
+        #expect(page.tickable.isEmpty)
         #expect(page.rev == "")
     }
 
@@ -292,14 +291,14 @@ struct WidgetPageTests {
             .json(200, #"""
             {"kind":"artifact","title":"Shopping","text":"","items":["Milk"],
              "done_items":["Bread"],"open":1,"done":1,"updated":null,"problem":"","reason":"",
-             "tickable":true,"rev":"old-rev"}
+             "tickable":["Milk"],"rev":"old-rev"}
             """#)
         }
         defer { f.cleanUp() }
         let now = Date.now
         var expected = WidgetPage(kind: .artifact, title: "Shopping", text: "", items: ["Milk"],
                                   doneItems: ["Bread"], open: 1, done: 1, updated: nil, problem: "", reason: "")
-        expected.tickable = true
+        expected.tickable = ["Milk"]
         expected.rev = "old-rev"
         #expect(await f.loader.loadPage(Self.artifact, now: now) == .page(expected, fetchedAt: now, failure: nil))
         #expect(f.loader.keptPage(Self.artifact) == expected)

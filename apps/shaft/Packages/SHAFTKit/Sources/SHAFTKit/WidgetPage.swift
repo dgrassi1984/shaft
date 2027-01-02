@@ -74,7 +74,7 @@ public struct WidgetPage: Codable, Sendable, Equatable {
     public var updated: Date?
     public var problem: String
     public var reason: String
-    public var tickable = false
+    public var tickable: [String] = []
     public var rev = ""
     /// A tick from the widget was just refused. Set by WidgetLoader, never sent or kept with the page.
     public var tickFailed = false
@@ -111,7 +111,7 @@ public struct WidgetPage: Codable, Sendable, Equatable {
         updated = try c.decodeIfPresent(Date.self, forKey: .updated)
         problem = try c.decode(String.self, forKey: .problem)
         reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
-        tickable = try c.decodeIfPresent(Bool.self, forKey: .tickable) ?? false
+        tickable = try c.decodeIfPresent([String].self, forKey: .tickable) ?? []
         rev = try c.decodeIfPresent(String.self, forKey: .rev) ?? ""
     }
 }
@@ -132,8 +132,8 @@ public enum WidgetPageContent: Sendable, Equatable {
     public func canTick(_ text: String, for ref: WidgetPageRef?) -> Bool {
         guard let ref, case .artifact = ref.target,
               case .page(let page, _, failure: nil) = self,
-              page.tickable, !page.rev.isEmpty else { return false }
-        return page.items.filter { $0 == text }.count == 1 && !page.doneItems.contains(text)
+              !page.rev.isEmpty, page.tickable.contains(text) else { return false }
+        return page.items.filter { $0 == text }.count == 1
     }
 
     public func link(for ref: WidgetPageRef?) -> URL? {
