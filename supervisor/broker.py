@@ -5889,7 +5889,7 @@ class Broker:
     def archive_rights(self) -> dict[str, str]:
         """What this run may see of the document archive, read on every call. Nothing in an exam or a trial replay."""
         from . import archive_access
-        return archive_access.rights(self.name) if self.grants_allowed and not self.as_of else {}
+        return archive_access.rights(self.name) if getattr(self, "grants_allowed", False) and not self.as_of else {}
 
     def _archive_find(self, text="", section="", since="", cursor="") -> str:
         from . import archive_access

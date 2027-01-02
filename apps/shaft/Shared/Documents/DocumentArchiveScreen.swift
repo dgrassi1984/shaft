@@ -109,6 +109,7 @@ struct DocumentArchiveScreen: View {
             }
         }
         .sheetFrame(minWidth: 620, minHeight: 640)
+        .staysThroughQuit()
         .task { await refresh() }
         .task(id: preparingExport) {
             if preparingExport { await prepareExport() }
