@@ -7,7 +7,12 @@ import MarkdownUI
 enum ArchiveRoute: Hashable {
     case document(String)
     case citation(String)
+    /// The instance's own document, over the archive's page of it: only on a phone, where Back returns to that page.
+    case file(SidebarPin)
 }
+
+/// The instance's own document as a phone's archive pushes it: `open` shows another one, `close` goes back.
+typealias ArchiveFilePage = (_ pin: SidebarPin, _ open: @escaping (SidebarPin) -> Void, _ close: @escaping () -> Void) -> AnyView
 
 /// How a page of the archive shows another one where there is no navigation stack of the archive's own: beside the list
 /// (`.pane`), or over a phone's page (`.stack`). Nil in a sheet, whose stack does it.
@@ -51,15 +56,25 @@ struct ArchivePage: View {
     var closeArchive: (() -> Void)? = nil
     var canShare: Bool? = nil
     var pass = 0
+    /// Where there is one, an instance's document opens over this page and not in its place (`open`).
+    var file: ArchiveFilePage? = nil
+    @Environment(\.archivePages) private var pages
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         switch route {
         case .document(let id):
-            ArchivedDocumentView(id: id, client: client, open: open, changed: changed,
+            ArchivedDocumentView(id: id, client: client, open: openFile, changed: changed,
                                  closeArchive: closeArchive, canShare: canShare, pass: pass)
         case .citation(let link):
             ArchiveCitationView(link: link, client: client, pass: pass)
+        case .file(let pin):
+            file?(pin, openFile, { dismiss() })
         }
+    }
+
+    private func openFile(_ pin: SidebarPin) {
+        if file != nil, let pages { pages.follow(.file(pin)) } else { open(pin) }
     }
 }
 
@@ -77,12 +92,26 @@ struct ArchivePushes<Next: View>: ViewModifier {
 
 struct ArchivePushedPage: View {
     let page: ArchivePage
+    /// The list under it is off screen and asks no more: the page reads itself again as often as the list would.
+    @State private var pass = 0
 
     var body: some View {
-        page.modifier(ArchivePushes { route in
+        current.modifier(ArchivePushes { route in
             ArchivePushedPage(page: ArchivePage(route: route, client: page.client, open: page.open,
-                                                changed: page.changed, canShare: page.canShare))
+                                                changed: page.changed, canShare: page.canShare, file: page.file))
         })
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { break }
+                pass += 1
+            }
+        }
+    }
+
+    private var current: ArchivePage {
+        var current = page
+        current.pass = pass
+        return current
     }
 }
 
@@ -334,6 +363,7 @@ private struct ArchiveCitationView: View {
     @State private var pages: [String] = []
     @State private var markedPage: Int?
     @State private var read = ReadState()
+    @State private var generation = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -417,7 +447,10 @@ private struct ArchiveCitationView: View {
         #endif
     }
 
+    /// Retry and the page's own reading may overlap: only the one begun last counts.
     private func load() async {
+        generation += 1
+        let request = generation
         do {
             let result = try await client.archiveCitation(link)
             let rendered = await Task.detached(priority: .userInitiated) {
@@ -431,13 +464,13 @@ private struct ArchiveCitationView: View {
                 let index = pages.firstIndex { $0.contains("](\(CommentHighlight.scheme):citation)") }
                 return (pages, index)
             }.value
-            guard !Task.isCancelled else { return }
+            guard request == generation, !Task.isCancelled else { return }
             if pages != rendered.0 { pages = rendered.0 }
             if markedPage != rendered.1 { markedPage = rendered.1 }
             if citation != result { citation = result }
             read.succeed()
         } catch {
-            guard !Task.isCancelled else { return }
+            guard request == generation, !Task.isCancelled else { return }
             if APIError.from(error)?.status == 404 { citation = nil }
             read.fail(error)
         }

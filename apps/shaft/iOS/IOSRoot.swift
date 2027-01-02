@@ -230,6 +230,10 @@ struct ChatsLayout: View {
             openNotification(target)
             model.openChat = nil
         }
+        // A server without an archive: its row went from the sidebar, and its screen goes with it.
+        .onChange(of: store.loaded && !store.hasArchive, initial: true) { _, missing in
+            if missing, place == .archive { place = .chat }
+        }
         // Threads read: the default named by its thread, an ended thread given way.
         .onChange(of: store.threadStates) {
             if let settled = store.settle(selection) { selection = settled }
@@ -531,12 +535,13 @@ struct ChatsLayout: View {
 
     /// A pinned artifact or document where the chat shows (PinnedPage). A document's Reply quotes the passage in the
     /// instance's Main, which then shows.
-    private func pinnedPage(_ pin: SidebarPin) -> some View {
+    private func pinnedPage(_ pin: SidebarPin, open openPage: ((SidebarPin) -> Void)? = nil,
+                            close: (() -> Void)? = nil) -> some View {
         PinnedPage(pin: pin, reply: { text, path in
             if let ref = store.addDocumentQuote(text, path: path, instance: pin.instance, visible: nil) {
                 open(ChatSelection(pin.instance, ref))
             }
-        }, open: { show(.page($0)) }, close: {
+        }, open: openPage ?? { show(.page($0)) }, close: close ?? {
             // A delete that ends after another row was chosen leaves that one on screen.
             if place.shows(pin) { place = .chat }
         })
@@ -609,7 +614,12 @@ struct ChatsLayout: View {
     }
 
     private func archiveScreen(_ layout: ArchiveLayout) -> some View {
-        DocumentArchiveScreen(client: store.client, layout: layout, open: { show(.page($0)) })
+        // On the phone an instance's document is pushed over the archive, so that Back returns there and not to the chat.
+        DocumentArchiveScreen(client: store.client, layout: layout,
+                              file: layout == .stack ? { pin, open, close in
+                                  AnyView(pinnedPage(pin, open: open, close: close))
+                              } : nil,
+                              open: { show(.page($0)) })
             .id(ObjectIdentifier(store.client))
             .environment(store)
             .modifier(RecordingInset(recorder: recorder, place: $place))

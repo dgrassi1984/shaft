@@ -28,6 +28,7 @@ struct DocumentArchiveScreen: View {
     let client: APIClient
     let layout: ArchiveLayout
     let open: (SidebarPin) -> Void
+    let file: ArchiveFilePage?
 
     @Environment(\.pageChrome) private var pageChrome
     #if os(macOS)
@@ -81,8 +82,9 @@ struct DocumentArchiveScreen: View {
     }
 
     init(client: APIClient, layout: ArchiveLayout = .sheet, initialDocumentID: String? = nil,
-         open: @escaping (SidebarPin) -> Void) {
+         file: ArchiveFilePage? = nil, open: @escaping (SidebarPin) -> Void) {
         self.client = client
+        self.file = file
         self.layout = layout
         self.open = open
         _path = State(initialValue: initialDocumentID.map { [ArchiveRoute.document($0)] } ?? [])
@@ -173,7 +175,7 @@ struct DocumentArchiveScreen: View {
             listColumn
                 .modifier(ArchivePushes { route in
                     ArchivePushedPage(page: ArchivePage(route: route, client: client, open: open, changed: refresh,
-                                                        canShare: archive.map { $0.canShare == true }))
+                                                        canShare: archive.map { $0.canShare == true }, file: file))
                 })
                 .navigationTitle(Text("Archive", tableName: "DocumentArchive"))
                 .uxSearchable(text: $query, prompt: searchPrompt)
