@@ -17,10 +17,13 @@ struct ArchiveLevelPicker: View {
     let level: ArchiveLevel?
     let instance: String
     var wholeArchive = false
+    /// The section asked about, and how many documents it has now.
+    var section: (title: String, documents: Int?)?
     var keepsDocuments = false
     var covers: [ArchiveAccess.Coverage]?
     var everything = false
-    let choose: (ArchiveLevel?) -> Void
+    /// The level, and whether what enters by itself is part of it: only once the operator was asked.
+    let choose: (ArchiveLevel?, Bool) -> Void
 
     @State private var pending: ArchiveLevel?
 
@@ -45,12 +48,12 @@ struct ArchiveLevelPicker: View {
                             : Text("Give access to this section?", tableName: "DocumentArchive"),
                             isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
                             titleVisibility: .visible, presenting: pending) { level in
-            Button { choose(level) } label: { Text("Give Access", tableName: "DocumentArchive") }
+            Button { choose(level, covers != nil) } label: { Text("Give Access", tableName: "DocumentArchive") }
         } message: { next in
             let label = ArchiveLevel.label(next)
             let lines = [
                 String(localized: "\(instance): \(label)", table: "DocumentArchive"),
-                wholeArchive ? wholeArchiveScope : nil,
+                wholeArchive ? wholeArchiveScope : sectionScope,
                 (covers == nil && warnsAboutKeptDocuments(next))
                     ? String(localized: "New documents written by each section’s instance in its kept folders will be seen at once.",
                              table: "DocumentArchive") : nil
@@ -61,10 +64,10 @@ struct ArchiveLevelPicker: View {
 
     private func select(_ next: ArchiveLevel?) {
         guard pending == nil, next != level else { return }
-        if let next, wholeArchive ? (!everything || covers == nil || raisesLevel(next)) : warnsAboutKeptDocuments(next) {
+        if let next, raisesLevel(next) {
             pending = next
         } else {
-            choose(next)
+            choose(next, everything)
         }
     }
 
@@ -75,6 +78,16 @@ struct ArchiveLevelPicker: View {
     private func raisesLevel(_ next: ArchiveLevel) -> Bool {
         guard let level else { return true }
         return ArchiveLevel.allCases.drop(while: { $0 != level }).dropFirst().contains(next)
+    }
+
+    private var sectionScope: String? {
+        guard let section else { return nil }
+        guard let count = section.documents else {
+            return String(localized: "Everything in “\(section.title)”, and what is added to it later.", table: "DocumentArchive")
+        }
+        return count == 1
+            ? String(localized: "1 document in “\(section.title)”, and those added to it later.", table: "DocumentArchive")
+            : String(localized: "\(count) documents in “\(section.title)”, and those added to it later.", table: "DocumentArchive")
     }
 
     private var wholeArchiveScope: String {
@@ -119,14 +132,15 @@ struct ArchiveAccessRows: View {
                            instance: instance, wholeArchive: true,
                            keepsDocuments: archive.sections.contains { $0.keeps?.isEmpty == false },
                            covers: archive.covers, everything: archive.everything == true) {
-            setGrant(.archive(section: nil, level: $0, everything: archive.covers != nil))
+            setGrant(.archive(section: nil, level: $0, everything: $1))
         }
         ForEach(archive.sections) { section in
             VStack(alignment: .leading) {
                 let keepsDocuments = section.keeps?.isEmpty == false
                 ArchiveLevelPicker(title: section.title, level: section.level, instance: instance,
+                                   section: (section.title, section.documents),
                                    keepsDocuments: keepsDocuments) {
-                    setGrant(.archive(section: section.id, level: $0))
+                    setGrant(.archive(section: section.id, level: $0, everything: $1))
                 }
                 if let all = archive.all, section.private != true || archive.everything == true {
                     archiveWholeAccess(all)

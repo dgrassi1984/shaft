@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import re
 import signal
@@ -382,12 +383,13 @@ def _hold(name: str, why: str | None) -> None:
 
 def _pace() -> dict:
     """{"next": {who: when it may be asked again}, "last": {instance: when it asked}, "size": {instance: how many documents to
-    ask about, after an answer that said nothing}, "aside": {document and text: when its question, alone, got no answer}}."""
+    ask about, after an answer that said nothing}, "aside": {document and text: when its question, alone, got no answer}, "gap": {who: seconds between
+    its questions of late}}."""
     try:
         found = json.loads((archive._root() / "sorting-pace.json").read_text())
-        return {k: {n: int(t) for n, t in found[k].items()} for k in ("next", "last", "size", "aside")}
+        return {k: {n: int(t) for n, t in found.get(k, {}).items()} for k in ("next", "last", "size", "aside", "gap")}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {"next": {}, "last": {}, "size": {}, "aside": {}}
+        return {"next": {}, "last": {}, "size": {}, "aside": {}, "gap": {}}
 
 
 def _text(d: tuple[str, str, str]) -> str:
@@ -414,7 +416,10 @@ def _put_back(due: list[tuple[str, str, str]]) -> None:
 def _begin(name: str, route: tuple[str, str, str]) -> None:
     """Written down before the call, so that one that never ends counts too."""
     pace, now = _pace(), time.time()
-    pace["next"][route[0]] = now + (PAUSE_HERE_S if _here(route) else PAUSE_S)
+    who, pause = route[0], PAUSE_HERE_S if _here(route) else PAUSE_S
+    gap = max(PAUSE_FIRST_S, min(now - pace["next"].get(who, now) + pause, pause))
+    pace["gap"][who] = round(0.7 * pace["gap"].get(who, pause) + 0.3 * gap)           # steady, for who reads how long it takes
+    pace["next"][who] = now + pause
     pace["last"][name] = now
     _write("sorting-pace.json", pace)
 
@@ -529,14 +534,37 @@ def set_working(doc: str, on: bool) -> None:
                    "ON CONFLICT DO UPDATE SET working=excluded.working, fixed=1", (doc, int(on), archive._now()))
 
 
+def _minutes(name: str, due: int) -> tuple[str, float, float] | None:
+    """(the provider, how long these take at its pace, and at what the day's share pays for), about. None where they wait for
+    the operator, and nobody can tell."""
+    try:
+        route = _route(name)
+    except Wait:
+        return None
+    if core.paused(name) or DAILY_USD <= 0:
+        return None
+    here = _here(route)
+    calls = math.ceil(due / (HERE if here else BATCH))
+    paid = [] if here or planchannel.prefix(route[1]) else [usd for _, usd in ledger.spend(cloudllm.USAGE, _usage(name))[-20:] if usd]
+    return route[0], calls * _pace()["gap"].get(route[0], PAUSE_HERE_S if here else PAUSE_S) / 60, calls * sum(paid) / len(paid) / DAILY_USD * 24 * 60 if paid else 0
+
+
 def state() -> dict:
-    """{"waiting": how many are still to sort, "held": [{instance, why}] of those whose model cannot be asked now}."""
-    waiting, held, was = 0, [], _held()
+    """{"documents": how many there are, sorted or not, "waiting": how many are still to sort, "minutes": about how long that
+    takes, None where nobody can tell, "held": [{instance, why}] of those whose model cannot be asked now}."""
+    there, waiting, held, was, paces, longest, known = 0, 0, [], _held(), {}, 0, True
     with archive._db() as db:
         for name in core.instance_names():
+            there += db.execute("SELECT count(*) FROM binding b JOIN document d ON d.id=b.doc WHERE b.generation=? AND d.trashed IS NULL",
+                                (archive._generation_file(name),)).fetchone()[0]
             if not (due := len(_due(db, name))):
                 continue
             waiting += due
+            if took := _minutes(name, due):                      # one provider's take turns, two go on side by side
+                paces[took[0]] = paces.get(took[0], 0) + took[1]
+                longest = max(longest, took[2])
+            else:
+                known = False
             try:
                 _may(name)
                 why = was[name]["why"] if time.time() < was.get(name, {}).get("until", 0) else ""
@@ -544,4 +572,4 @@ def state() -> dict:
                 why = str(e)
             if why:
                 held.append({"instance": name, "why": why})
-    return {"waiting": waiting, "held": held}
+    return {"documents": there, "waiting": waiting, "minutes": round(max(longest, *paces.values())) if paces and known else None, "held": held}

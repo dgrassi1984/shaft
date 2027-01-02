@@ -559,6 +559,18 @@ public enum Anchoring {
                              start: range.location)
     }
 
+    /// An anchor made in a page drawn without its first heading, as it is in the whole document: the heading is among
+    /// the words before it again. `placed`: its `start` is known, not only the words around it.
+    public static func anchor(_ anchor: CommentAnchor, under heading: String, placed: Bool) -> CommentAnchor {
+        guard !heading.isEmpty else { return anchor }
+        var whole = anchor
+        let first = placed ? anchor.start <= anchor.prefix.utf16.count : anchor.prefix.unicodeScalars.count < 32
+        // In scalars, as the server counts: 32 characters can be many more, past where it looks.
+        if first { whole.prefix = String(String.UnicodeScalarView((heading + "\n" + anchor.prefix).unicodeScalars.suffix(32))) }
+        if placed { whole.start += heading.utf16.count + 1 }
+        return whole
+    }
+
     /// Where an anchor sits in `rendered` now: its `exact` text, preferring the occurrence with its prefix and suffix,
     /// then the one nearest `start`. Nil when the text is no longer in the document.
     public static func locate(_ anchor: CommentAnchor, in rendered: String) -> NSRange? {

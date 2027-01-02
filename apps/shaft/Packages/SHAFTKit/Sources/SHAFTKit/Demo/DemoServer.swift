@@ -376,7 +376,14 @@ private final class DemoState: @unchecked Sendable {
     private var archiveGrants: [String: [String: ArchiveLevel]] = [:]
     private var archiveEverything: Set<String> = []
     private var archiveOut: [String: [String: Set<String>]] = [:]
-    private var archiveTaken: Set<String> = ["ada"]
+    private var archiveTaken: Set<String> = ["ada", "tundra"]
+    private var archiveWorking: Set<String> = []
+    private var archiveLabels = [
+        "ada": [["kind": "topic", "name": "Fieldwork", "by": "@auto"],
+                ["kind": "tag", "name": "Garden", "by": "@auto"]],
+        "tundra": [["kind": "topic", "name": "Business", "by": "@auto"],
+                   ["kind": "tag", "name": "Planning", "by": "@auto"]]
+    ]
     private var archiveTrashed: [String: String] = [:]
     private let archivePaths = ["ada": "field-notes.md", "tundra": DemoData.businessPlanPath]
     private var archiveDocumentSection = "sec_notes"
@@ -1666,7 +1673,7 @@ private final class DemoState: @unchecked Sendable {
                     "waiting": waiting, "enters": archiveFolderEnters(name, ""),
                     "out": out, "left_out": archiveRules(name)]
         }
-        return ["on": true, "instances": rows]
+        return ["on": true, "instances": rows, "sorting": ["waiting": 0, "held": [] as [[String: String]]]]
     }
 
     private func setDemoArchiveAccess(_ name: String, json: [String: Any]) -> DemoResponse {
@@ -1703,7 +1710,11 @@ private final class DemoState: @unchecked Sendable {
             let text = notes ? DemoData.document : DemoData.businessPlanCurrent
             return ["id": archiveID(name), "section": notes ? archiveDocumentSection : "sec_tundra",
                     "title": documentTitle(name, path) ?? path, "instance": name, "path": path, "file": "there",
-                    "added": stamp, "at": stamp, "by": name, "sha": notes ? DemoData.documentSHA : DemoData.businessPlanSHA,
+                    "shown_title": notes ? (documentTitles["ada"] ?? "Garden field notes") : "Business plan",
+                    "about": notes ? "Observations from the garden and what to check on the next visit."
+                                   : "The operating plan, including hiring and the next release.",
+                    "working": archiveWorking.contains(name), "sorted": true, "labels": archiveLabels[name] ?? [],
+                    "added": stamp, "at": notes ? stamp : DemoData.stamp(now.addingTimeInterval(-86_400)), "by": name, "sha": notes ? DemoData.documentSHA : DemoData.businessPlanSHA,
                     "bytes": text.utf8.count, "versions": 1, "open_comments": 0,
                     "trashed": archiveTrashed[name].map { $0 as Any } ?? NSNull(),
                     "waiting": notes && archiveWaiting ? [waiting] : []]
@@ -1726,7 +1737,7 @@ private final class DemoState: @unchecked Sendable {
             let docs = archivePaths.sorted { $0.key < $1.key }.compactMap { name, path in
                 archiveTaken.contains(name) || archiveTrashed[name] != nil ? document(name, path: path) : nil
             }
-            return .json(["can_share": true, "can_leave_out": true, "readers": readers, "sections": sections,
+            return .json(["can_share": true, "can_leave_out": true, "can_sort": true, "readers": readers, "sections": sections,
                           "documents": docs, "folders": folders,
                           "backup": ["at": NSNull(), "kept": 0, "bytes": DemoData.document.utf8.count]])
         case ("GET", ["intake"]):
@@ -1775,6 +1786,41 @@ private final class DemoState: @unchecked Sendable {
                   archiveTaken.contains(name) || archiveTrashed[name] != nil else { return .unavailable }
             let text = name == "ada" ? DemoData.document : DemoData.businessPlanCurrent
             return .json(document(name, path: path).merging(["text": text, "threads": [], "can_lead": true]) { _, new in new })
+        case ("POST", ["working"]):
+            guard let name = archiveTaken.first(where: { archiveID($0) == json["id"] as? String }),
+                  let working = json["working"] as? Bool else { return .unavailable }
+            if working { archiveWorking.insert(name) } else { archiveWorking.remove(name) }
+            return .json(["said": "Done."])
+        case ("POST", ["label"]):
+            guard let name = archiveTaken.first(where: { archiveID($0) == json["id"] as? String }),
+                  let added = json["add"] as? [[String: String]], let removed = json["remove"] as? [[String: String]]
+            else { return .unavailable }
+            var labels = archiveLabels[name] ?? []
+            for label in removed {
+                labels.removeAll { $0["kind"] == label["kind"] && $0["name"] == label["name"] }
+            }
+            for var label in added {
+                if label["kind"] == "topic" { labels.removeAll { $0["kind"] == "topic" } }
+                label["by"] = "operator"
+                labels.append(label)
+            }
+            archiveLabels[name] = labels
+            return .json(["labels": labels])
+        case ("POST", ["label", "rename"]):
+            guard let kind = json["kind"] as? String, let label = json["name"] as? String else { return .unavailable }
+            var changed = 0
+            for name in Array(archiveLabels.keys) {
+                guard let labels = archiveLabels[name], labels.contains(where: {
+                    $0["kind"] == kind && $0["name"]?.caseInsensitiveCompare(label) == .orderedSame
+                }) else { continue }
+                archiveLabels[name] = labels.compactMap { row -> [String: String]? in
+                    guard row["kind"] == kind, row["name"]?.caseInsensitiveCompare(label) == .orderedSame else { return row }
+                    guard let next = json["to"] as? String else { return nil }
+                    return ["kind": kind, "name": next, "by": "operator"]
+                }
+                changed += 1
+            }
+            return .json(["changed": changed])
         case ("GET", ["waiting"]) where archiveWaiting && value("id") == id && value("waiting") == waiting["id"]:
             let text = DemoData.document
             let detail: [String: Any] = ["text": text + "\nCheck the soil first.", "now": text,
@@ -1857,6 +1903,9 @@ private final class DemoState: @unchecked Sendable {
                           "loses": before.filter { old in !after.contains { $0["instance"] == old["instance"] } },
                           "changes": after.filter { next in before.contains {
                               $0["instance"] == next["instance"] && $0["level"] != next["level"]
+                          } },
+                          "stays": after.filter { next in before.contains {
+                              $0["instance"] == next["instance"] && $0["level"] == next["level"]
                           } }])
         default:
             return .unavailable

@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 import threading
 import time
+import unicodedata
 from contextlib import closing
 from pathlib import Path
 from unittest import mock
@@ -119,6 +120,19 @@ class FillTest(Base):
         with mock.patch.object(intake, "_fill") as fill:
             intake.fill()
             fill.assert_not_called()
+
+    def test_a_name_that_makes_it_no_document_is_told(self):
+        """133 of 1,000 invented ones were missing and nothing said so."""
+        self.doc("fine\n")
+        base = self.file("plan.md").parent
+        for rel in ("attività.md", "a/b/c/d/deep.md", ".hidden/x.md"):
+            (base / rel).parent.mkdir(parents=True, exist_ok=True)
+            (base / rel).write_text("text\n")
+        (base / "caffè.md").mkdir()
+        (base / "link.md").symlink_to(base / "attività.md")
+        self.fill()
+        self.assertEqual({unicodedata.normalize("NFC", p): w for p, w in self.why().items()}, {"attività.md": "name", "a/b/c/d/deep.md": "name"})
+        self.assertEqual((self.state()["documents"], self.state()["archived"], self.state()["waiting"]), (3, 1, 0))
 
     def test_what_cannot_enter_is_told_with_why_and_enters_once_it_can(self):
         self.doc("x" * 300_000, "big.md")

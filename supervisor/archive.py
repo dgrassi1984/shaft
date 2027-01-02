@@ -2141,7 +2141,8 @@ def tick(children: dict, start, now: datetime | None = None) -> None:
 
 
 WHY_OUT = {"left_out": "you left it out", "deleted": "you deleted it for good", "trash": "its document is in the trash",
-           "big": "over 256 KB"}
+           "big": "over 256 KB",
+           "name": "its name has accents or symbols, or it is over four levels deep: it is no document until it is renamed or moved"}
 DOUBT = {"left_out": "one you left out", "deleted": "one you deleted for good", "trash": "one that is in the trash",
          "moved": "one of a section you chose, whose file is gone"}
 
@@ -2285,7 +2286,8 @@ def _access_command(action: str, args: list[str], off: bool, yes: bool, token: s
         print(aa.create_section(args[0]))
     elif action == "move":
         seen = aa.move_preview(*args)
-        for label, key in (("will see it", "gains"), ("will no longer see it", "loses"), ("will have another access", "changes")):
+        for label, key in (("will see it", "gains"), ("will no longer see it", "loses"), ("will have another access", "changes"),
+                           ("will still see it", "stays")):
             if seen[key]:
                 print(f"{label}: " + ", ".join(f"{r['instance']} ({r['level']})" for r in seen[key]))
         if seen["keeps_file"]:

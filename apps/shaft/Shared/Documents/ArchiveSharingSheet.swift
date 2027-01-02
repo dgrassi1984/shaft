@@ -21,6 +21,7 @@ struct ArchiveSharingSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var people: [Person]?
     @State private var sectionTitle: String?
+    @State private var documents: Int?
     @State private var keepsDocuments = false
     @State private var covers: [ArchiveAccess.Coverage]?
     @State private var read = ReadState()
@@ -48,9 +49,11 @@ struct ArchiveSharingSheet: View {
                         VStack(alignment: .leading) {
                             if person.available {
                                 ArchiveLevelPicker(title: person.id, level: person.level, instance: person.id,
-                                                   wholeArchive: target.section == nil, keepsDocuments: keepsDocuments,
+                                                   wholeArchive: target.section == nil,
+                                                   section: target.section.map { (sectionTitle ?? $0.title, documents) },
+                                                   keepsDocuments: keepsDocuments,
                                                    covers: covers, everything: person.everything) {
-                                    setLevel($0, for: person.id)
+                                    setLevel($0, everything: $1, for: person.id)
                                 }
                                 .disabled(!read.confirmed)
                             } else {
@@ -99,6 +102,9 @@ struct ArchiveSharingSheet: View {
                 return
             }
             sectionTitle = section?.title
+            documents = section.map { section in
+                listing.documents.count { $0.section == section.id && $0.trashed == nil }
+            }
             keepsDocuments = if let section {
                 section.instance.flatMap { listing.folders[$0] }?.isEmpty == false
             } else {
@@ -140,14 +146,14 @@ struct ArchiveSharingSheet: View {
         read.fail(String(localized: "This section is gone.", table: "DocumentArchive"))
     }
 
-    private func setLevel(_ level: ArchiveLevel?, for name: String) {
+    private func setLevel(_ level: ArchiveLevel?, everything: Bool, for name: String) {
         guard !saving, read.confirmed else { return }
         saving = true
         Task {
             defer { saving = false }
             do {
                 let fresh = try await client.grantAccess(name, .archive(section: target.section?.id, level: level,
-                                                                       everything: covers != nil))
+                                                                       everything: everything))
                 if let index = people?.firstIndex(where: { $0.id == name }) {
                     if let access = fresh.archive {
                         if let section = target.section {
@@ -188,6 +194,8 @@ struct ArchiveMoveSheet: View {
     @State private var preview: ArchiveMovePreview?
     @State private var updated = false
     @State private var working = false
+    /// The move itself is under way: a slow list can be left, this cannot.
+    @State private var moving = false
     @State private var problem: String?
 
     var body: some View {
@@ -197,13 +205,14 @@ struct ArchiveMoveSheet: View {
                     Text(problem).foregroundStyle(Color.warning)
                 }
                 if let preview {
-                    Text("Move “\(preview.title)” to “\(preview.to)”?", tableName: "DocumentArchive")
+                    Text("Move “\(document.shownTitle)” to “\(preview.to)”?", tableName: "DocumentArchive")
                         .font(.headline)
                     if updated {
                         Text("The document or its access changed. Review the move again.", tableName: "DocumentArchive")
                             .foregroundStyle(Color.warning)
                     }
                     readerRows(preview.gains, title: Text("Will see it", tableName: "DocumentArchive"))
+                    readerRows(preview.stays ?? [], title: Text("Will still see it", tableName: "DocumentArchive"))
                     readerRows(preview.loses, title: Text("Will no longer see it", tableName: "DocumentArchive"))
                     readerRows(preview.changes, title: Text("Access will change", tableName: "DocumentArchive"))
                     if preview.gains.isEmpty && preview.loses.isEmpty && preview.changes.isEmpty {
@@ -234,7 +243,7 @@ struct ArchiveMoveSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Text("Cancel", tableName: "DocumentArchive") }
-                        .disabled(working)
+                        .disabled(moving)
                 }
                 if let preview {
                     ToolbarItem(placement: .confirmationAction) {
@@ -245,7 +254,7 @@ struct ArchiveMoveSheet: View {
             }
         }
         .sheetFrame(minWidth: 480, minHeight: 420)
-        .interactiveDismissDisabled(working)
+        .interactiveDismissDisabled(moving)
         .task { loadSections() }
     }
 
@@ -272,6 +281,8 @@ struct ArchiveMoveSheet: View {
 
     private func confirm(_ shown: ArchiveMovePreview) {
         run(reloadOnMissing: true) {
+            moving = true
+            defer { moving = false }
             // If fetching the replacement fails, the stale preview is no longer actionable.
             preview = nil
             updated = false

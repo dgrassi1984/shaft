@@ -64,6 +64,14 @@ struct ArchiveIntakeSheet: View {
                 }
                 LoadWarnings(read.failure, retry: load)
                 if let intake {
+                    if let sorting = intake.sorting, sorting.waiting > 0 {
+                        Section {
+                            archiveSortingCount(sorting.waiting).foregroundStyle(Color.textSecondary)
+                            ForEach(sorting.held) { held in
+                                LabeledContent(held.instance) { Text(held.why) }
+                            }
+                        }
+                    }
                     ForEach(intake.instances) { instance in
                         Section {
                             instanceRow(instance)
@@ -156,7 +164,7 @@ struct ArchiveIntakeSheet: View {
                                 .foregroundStyle(Color.textSecondary)
                         }
                         Spacer()
-                        if entry.why == .doubt || excluded.contains(entry.path) {
+                        if entry.why == .doubt || entry.why == .leftOut || excluded.contains(entry.path) {
                             letIn(row.instance, kind: .document, path: entry.path)
                         }
                     }
@@ -191,6 +199,8 @@ struct ArchiveIntakeSheet: View {
         case .leftOut: Text("Left out", tableName: "DocumentArchive")
         case .deleted: Text("Deleted from the archive", tableName: "DocumentArchive")
         case .trash: Text("In the archive trash", tableName: "DocumentArchive")
+        case .name: Text("Its name has accents or symbols, or it is too many folders deep. Once the instance renames or moves it, it enters by itself.",
+                         tableName: "DocumentArchive")
         case .big: Text("Too big", tableName: "DocumentArchive")
         case .failed: entry.text.map { Text($0) } ?? Text("Couldn’t add it", tableName: "DocumentArchive")
         case .doubt:

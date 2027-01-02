@@ -66,6 +66,7 @@ struct DocumentArchiveTests {
         let doc = try #require(archive.documents.first)
         #expect(!archive.canLead)
         #expect(!archive.canLabel)
+        #expect(!archive.canSort)
         #expect(doc.labels.isEmpty)
         #expect(!doc.leads)
         #expect(doc.waiting.isEmpty)
@@ -115,6 +116,159 @@ struct DocumentArchiveTests {
         #expect(waiting.why == "Both changed the same words.")
         #expect(detail.document.waiting.map(\.reason) == ["conflict", ""])
         #expect(detail.document.waiting.map(\.byCanRead) == [false, true])
+    }
+
+    @Test func sortingMetadataDecodesWithOlderServerFallbacks() throws {
+        let old = try decode(ArchivedDocument.self, labelRow("old", labels: []))
+        #expect(old.shownTitle == old.title)
+        #expect(old.about == nil)
+        #expect(!old.working)
+        #expect(old.sorted)
+
+        let row = labelRow("new", labels: [("topic", "Garden")])
+        let doc = try decode(ArchivedDocument.self, """
+            \(row.dropLast()), "shown_title":"In the garden", "about":null, "working":true, "sorted":false}
+            """)
+        #expect(doc.shownTitle == "In the garden")
+        #expect(doc.about == nil)
+        #expect(doc.working)
+        #expect(!doc.sorted)
+        #expect(doc.topic == "Garden")
+        #expect(doc.labels.first?.knownKind == .topic)
+
+        let oldIntake = try decode(ArchiveIntake.self, #"{"on":true,"instances":[]}"#)
+        #expect(oldIntake.sorting == nil)
+        let intake = try decode(ArchiveIntake.self, """
+            {"on":true,"instances":[],"sorting":{"waiting":3,"held":[{"instance":"wisp","why":"Model is paused."}]}}
+            """)
+        #expect(intake.sorting?.waiting == 3)
+        #expect(intake.sorting?.held.map(\.instance) == ["wisp"])
+        #expect(intake.sorting?.held.map(\.why) == ["Model is paused."])
+    }
+
+    @Test func homeSeparatesTopicsOtherWorkingAndTrash() throws {
+        let archive = try browserArchive()
+        let browser = ArchiveBrowser(archive)
+        #expect(archive.canSort)
+        #expect(browser.recent.map(\.id) == ["about", "title", "server", "waiting", "other", "previous"])
+        #expect(browser.topics.compactMap(\.name) == ["Garden", "Work"])
+        #expect(browser.topics.map(\.count) == [3, 1])
+        #expect(browser.other.map(\.id) == ["other", "seventh"])
+        #expect(browser.documents(in: .folder("")).map(\.id) == ["waiting"])
+        #expect(browser.workingCount == 2)
+        #expect(browser.working.map(\.id) == ["ada", "wisp"])
+        #expect(browser.working.map { $0.documents.map(\.id) } == [["working-older"], ["working-newest"]])
+        #expect(browser.waiting == 1)
+        #expect(browser.trash.map(\.id) == ["trash"])
+        #expect(browser.titles["title"] == "Soil report")
+    }
+
+    /// The first hours: nothing has a topic yet, and a flat list was all there was to go by.
+    @Test func whatIsStillToBeSortedIsFoundByFolderUntilItHasATopic() throws {
+        func archive(_ sorted: String) throws -> DocumentArchive {
+            let rows = [("a", "field-notes/one.md"), ("b", "Field-Notes/deep/two.md"), ("c", "work/three.md"), ("d", "four.md"),
+                        ("e", "drafts/five.md")].map { id, path in
+                """
+                {"id":"\(id)","section":"s1","title":"File","instance":"wisp","path":"\(path)","file":"there",
+                 "at":"2026-12-0\(id == "a" ? 2 : 1)T12:00:00Z","added":"2026-11-01T10:00:00Z","by":"wisp","sha":"abc",
+                 "bytes":24,"versions":1,"open_comments":0,"working":\(id == "e"),\(id == "a" || id == "c" ? sorted : #""sorted":false"#)}
+                """
+            }
+            return try decode(DocumentArchive.self, """
+                {"documents":[\(rows.joined(separator: ","))],"sections":[],"folders":{},"backup":{"kept":0,"bytes":0},"can_sort":true}
+                """)
+        }
+        let first = ArchiveBrowser(try archive(#""sorted":false"#))
+        #expect(first.folders.map(\.name) == ["Field notes", "Work", nil])
+        #expect(first.folders.map(\.count) == [2, 1, 1])
+        #expect(first.documents(in: .folder("field-notes")).map(\.id) == ["a", "b"])
+        #expect(first.topics.isEmpty && first.other.isEmpty)
+        let later = ArchiveBrowser(try archive(#""sorted":true,"labels":[{"kind":"topic","name":"Garden","by":"shaft"}]"#))
+        #expect(later.folders.map(\.count) == [1, 1])
+        #expect(later.folders.map(\.id) == [.folder("field-notes"), .folder("")])
+        #expect(later.topics.map(\.count) == [2])
+    }
+
+    @Test func topicTagsAndChangeMonthGroups() throws {
+        let browser = ArchiveBrowser(try browserArchive())
+        let garden = ArchiveBrowser.Topic.named("garden")
+        let documents = browser.documents(in: garden)
+        #expect(documents.map(\.id) == ["about", "title", "previous"])
+        #expect(browser.tags(in: garden) == ["soil", "beds", "g1", "g2", "g3", "g4", "g5", "g6"])
+        let groups = ArchiveBrowser.months(Array(documents.reversed()), calendar: Self.browserCalendar)
+        #expect(groups.map { $0.documents.map(\.id) } == [["about", "title"], ["previous"]])
+        #expect(groups.map(\.id) == ["2026-12", "2026-11"].compactMap { ArchivePeriod($0)?.start })
+        let tagged = browser.months(in: garden, tag: "BEDS", calendar: Self.browserCalendar)
+        #expect(tagged.map { $0.documents.map(\.id) } == [["about"]])
+    }
+
+    @Test func combinesTopicInstancePeriodAndLabelFilters() throws {
+        let browser = ArchiveBrowser(try browserArchive())
+        var filters = ArchiveBrowser.Filters()
+        let now = try #require(ArchivePeriod("2026-12-19")?.start)
+        let calendar = Self.browserCalendar
+        filters.topic = .named("garden")
+        filters.instance = "wisp"
+        filters.period = .week
+        #expect(browser.filtered(filters, now: now, calendar: calendar).map(\.id) == ["about"])
+        filters.period = .month
+        #expect(browser.filtered(filters, now: now, calendar: calendar).map(\.id) == ["about", "title"])
+        filters.period = .year
+        #expect(browser.filtered(filters, now: now, calendar: calendar).map(\.id) == ["about", "title", "previous"])
+        filters.labels.tag = "Soil"
+        filters.period = .chosen(try #require(ArchivePeriod("2026-11")))
+        #expect(browser.filtered(filters, now: now, calendar: calendar).map(\.id) == ["previous"])
+        filters.topic = .other
+        #expect(browser.filtered(filters, now: now, calendar: calendar).isEmpty)
+    }
+
+    @Test func searchMergesMetadataAndPassagesWithWorkingNotesLast() throws {
+        let browser = ArchiveBrowser(try browserArchive())
+        let text = try decode(ArchiveFind.self, """
+            {"q":"soil","results":[{"id":"working-older","passages":[]},{"id":"server","passages":[
+             {"before":"Deep ","match":"soil","after":" here"}]},{"id":"about","passages":[]},{"id":"trash","passages":[]}]}
+            """)
+        let matches = browser.search(" SOIL ", text: text)
+        #expect(matches.documents.map(\.id) == ["about", "title", "server"])
+        #expect(matches.working.map(\.id) == ["working-newest", "working-older"])
+        #expect(matches.passages["server"]?.first?.match == "soil")
+        #expect(browser.search("notes.md", text: nil).documents.count == browser.documents.count)
+        #expect(browser.search(" ", text: text).documents.isEmpty)
+    }
+
+    private static var browserCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        calendar.firstWeekday = 2
+        return calendar
+    }
+
+    private func browserArchive() throws -> DocumentArchive {
+        func document(_ id: String, _ date: String, instance: String = "wisp", details: String = "") -> String {
+            """
+            {"id":"\(id)","section":"s1","title":"File","instance":"\(instance)","path":"notes.md","file":"there",
+             "at":"\(date)T12:00:00Z","added":"2026-11-01T10:00:00Z","by":"operator","sha":"abc",
+             "bytes":24,"versions":1,"open_comments":0\(details)}
+            """
+        }
+        let garden = #"[{"kind":"topic","name":"Garden","by":"operator"},{"kind":"tag","name":"soil","by":"operator"}"#
+        let tags = (1...8).map { #",{"kind":"tag","name":"g\#($0)","by":"operator"}"# }.joined()
+        let docs = [
+            document("previous", "2026-11-20", details: #","labels":\#(garden)]"#),
+            document("other", "2026-12-03"),
+            document("seventh", "2026-11-19"),
+            document("title", "2026-12-10", details: #","shown_title":"Soil report","labels":\#(garden + tags)]"#),
+            document("about", "2026-12-18", details: #","about":"Use new soil.","labels":\#(garden),{"kind":"tag","name":"beds","by":"operator"}]"#),
+            document("waiting", "2026-12-04", details: #","sorted":false"#),
+            document("server", "2026-12-06", details: #","labels":[{"kind":"topic","name":"Work","by":"operator"}]"#),
+            document("working-newest", "2026-12-21", details: #","working":true,"shown_title":"Soil log""#),
+            document("working-older", "2026-12-02", instance: "ada", details: #","working":true,"sorted":false"#),
+            document("trash", "2026-12-22", details: #","trashed":"2026-12-23T12:00:00Z","shown_title":"Soil""#)
+        ]
+        return try decode(DocumentArchive.self, """
+            {"documents":[\(docs.joined(separator: ","))],"sections":[],"folders":{},
+             "backup":{"kept":0,"bytes":0},"can_sort":true}
+            """)
     }
 
     @Test func waitingComparisonDefaultsToFullAcceptableText() throws {
@@ -247,7 +401,7 @@ struct DocumentArchiveTests {
         #expect(groups.map { $0.month.start } == ["2026-12", "2026-05", "2026"].compactMap { ArchivePeriod($0)?.start })
     }
 
-    @Test func sendsLabelFindAndCitationRoutes() async throws {
+    @Test func sendsFindLabelWorkingAndCitationRoutes() async throws {
         let server = StubServer { request in
             switch (request.method, request.path) {
             case ("GET", "/app/v1/archive/find"):
@@ -256,6 +410,8 @@ struct DocumentArchiveTests {
                 .json(200, #"{"labels":[{"kind":"tag","name":"Birds","by":"operator"}]}"#)
             case ("POST", "/app/v1/archive/label/rename"):
                 .json(200, #"{"changed":2}"#)
+            case ("POST", "/app/v1/archive/working"):
+                .json(200, #"{"said":"Done."}"#)
             case ("POST", "/app/v1/archive/link"):
                 .json(200, #"{"id":"lnk_example"}"#)
             case ("POST", "/app/v1/archive/link/remove"):
@@ -284,8 +440,9 @@ struct DocumentArchiveTests {
         #expect(citation.anchor == anchor)
         #expect(citation.version.id == 7)
         #expect(citation.now.exact == "b")
+        #expect(try await client.setArchiveWorking("doc_example", working: true).said == "Done.")
         let requests = server.requests
-        try #require(requests.count == 7)
+        try #require(requests.count == 8)
         #expect(requests[0].query("q") == "a & b")
         #expect(requests[1].json?["add"] as? [[String: String]] == [["kind": "tag", "name": "Birds"]])
         #expect(requests[1].json?["remove"] as? [[String: String]] == [])
@@ -299,6 +456,8 @@ struct DocumentArchiveTests {
         #expect((requests[4].json?["anchor"] as? [String: Any])?.count == 4)
         #expect(requests[5].json as? [String: String] == ["link": "lnk_example"])
         #expect(requests[6].query("link") == "lnk_example")
+        #expect(requests[7].json?["id"] as? String == "doc_example")
+        #expect(requests[7].json?["working"] as? Bool == true)
     }
 
     private func labelRow(_ id: String, labels: [(String, String)]) -> String {
@@ -540,7 +699,7 @@ struct DocumentArchiveTests {
                 return .json(200, """
                     {"title":"Field notes","section":"sec_reference","to":"Reference","token":"fresh",
                      "gains":[{"instance":"example","level":"propose"}],"loses":[],"changes":[],
-                     "keeps_file":"example-writer"}
+                     "stays":[{"instance":"other","level":"read"}],"keeps_file":"example-writer"}
                     """)
             }
             if request.json?["token"] as? String == "old" {
@@ -552,6 +711,8 @@ struct DocumentArchiveTests {
         let fresh = try #require(try await client.confirmArchiveMove("doc_example", preview: old))
         #expect(fresh.gains.first?.level == .propose)
         #expect(fresh.keepsFile == "example-writer")
+        #expect(fresh.stays?.map(\.instance) == ["other"])
+        #expect(old.stays == nil)
         #expect(server.requests.map(\.method) == ["POST", "GET"])
         #expect(server.requests.last?.query("section") == "sec_reference")
         #expect(server.requests.last?.query("id") == "doc_example")
@@ -678,6 +839,20 @@ struct DocumentArchiveTests {
         #expect(root.folderEnters("one"))
     }
 
+    @Test func fillingTellsWhatIsGoingOnUntilLittleIsLeft() throws {
+        func filling(archived: Int, entering: Int, sorting: Int, minutes: String = "90") throws -> ArchiveIntake.Filling? {
+            try decode(ArchiveIntake.self, """
+                {"on":true,"instances":[{"instance":"wisp","documents":2000,"archived":\(archived),"waiting":\(entering),
+                 "enters":true,"out":[],"left_out":[]}],"sorting":{"documents":\(archived),"waiting":\(sorting),"minutes":\(minutes),"held":[]}}
+                """).filling
+        }
+        #expect(try filling(archived: 0, entering: 3, sorting: 0) == .init(step: .entering, done: 0, total: 3, minutes: nil))
+        #expect(try filling(archived: 200, entering: 800, sorting: 200) == .init(step: .entering, done: 200, total: 1000, minutes: nil))
+        #expect(try filling(archived: 1000, entering: 1, sorting: 700) == .init(step: .sorting, done: 300, total: 1000, minutes: 90))
+        #expect(try filling(archived: 1000, entering: 0, sorting: 700, minutes: "null")?.minutes == nil)
+        #expect(try filling(archived: 1000, entering: 2, sorting: 20) == nil)
+    }
+
     @Test func intakeDecodesReasonsAndMutationCount() throws {
         let intake = try decode(ArchiveIntake.self, """
             {"on":true,"low_space":true,"trashed":1,"instances":[{"instance":"example","documents":4,"archived":0,"waiting":1,
@@ -685,7 +860,8 @@ struct DocumentArchiveTests {
                {"path":"one.md","title":"One","why":"future_reason","text":null},
                {"path":"two.md","title":"Two","why":"failed","text":"Could not read the file."},
                {"path":"three.md","title":"Three","why":"doubt","text":null,"of":"trash"},
-               {"path":"four.md","title":"Four","why":"doubt","text":null,"of":"moved"}]}]}
+               {"path":"four.md","title":"Four","why":"doubt","text":null,"of":"moved"},
+               {"path":"caffè.md","title":"caffè.md","why":"name","text":null}]}]}
             """)
         let instance = try #require(intake.instances.first)
         #expect(intake.on)
@@ -693,9 +869,9 @@ struct DocumentArchiveTests {
         #expect(!instance.enters)
         #expect(instance.waiting == 1)
         #expect(instance.leftOut.first?.kind == .folder)
-        #expect(instance.out.map(\.why) == [.unknown, .failed, .doubt, .doubt])
+        #expect(instance.out.map(\.why) == [.unknown, .failed, .doubt, .doubt, .name])
         #expect(instance.out[1].text == "Could not read the file.")
-        #expect(instance.out.suffix(2).map(\.of) == [.trash, .moved])
+        #expect(instance.out.filter { $0.why == .doubt }.map(\.of) == [.trash, .moved])
         #expect(intake.lowSpace == true)
     }
 

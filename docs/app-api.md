@@ -2192,12 +2192,12 @@ keeps its id, and comes out of the trash. `409 refused` for a file over 256 KB o
 how far the documents that enter by themselves are. `documents` is how many files the instance has, `archived` and
 `waiting` how many of them are in and still to enter. `enters`: its new documents do, where no folder says otherwise.
 `low_space`: less than 10 GB is free on the server's disk, and nothing enters by itself until there is more.
-`out`: `[{path, title, why, text, of}]`, those that stay out. `why` is `left_out`, `deleted` (for good), `trash`, `big`,
+`out`: `[{path, title, why, text, of}]`, those that stay out. `why` is `left_out`, `deleted` (for good), `trash`, `big`, `name` (a file whose name or depth makes it no document anywhere in SHAFT),
 `failed`, and `text` then says what went wrong, or `doubt`: under a new name it may be a document that is out, and `of` says
 how that one is (`left_out`, `deleted` or `trash`; `moved`: it is in the archive, outside the instance's own section, and its file is gone).
 The operator decides: letting that `document` in with `"out": false`
-ends the doubt, and leaving it out keeps it out. Beside `instances`, `"sorting": {"waiting": int, "held": [{instance, why}]}`:
-how many documents have no topic yet, and the instances whose model cannot be asked now, with the reason as readable text. `left_out`: `[{kind, path}]`, what the operator left out. `on` is false until
+ends the doubt, and leaving it out keeps it out. Beside `instances`, `"sorting": {"documents": int, "waiting": int, "minutes": int|null, "held": [{instance, why}]}`:
+how many documents there are, how many of them have no topic yet, about how long they take (null where nobody can tell), and the instances whose model cannot be asked now, with the reason as readable text. `left_out`: `[{kind, path}]`, what the operator left out. `on` is false until
 the first one enters.
 **`POST /app/v1/archive/intake`** `{"instance", "kind": "folder" or "document", "path", "out": bool, "trash": bool}` → the same with
 `trashed`: int. Leave a folder (`""` is the whole instance) or a document out, or let it in again. What is in stays there, or
@@ -2211,10 +2211,10 @@ left out as above, and what is in stays in.
 `{"id"}`. With `{"id", "delete": true}` it deletes an empty section and returns `{"said": str}`. A section with any
 documents, including in the trash, gets `409 refused` with a `message`.
 
-**`GET /app/v1/archive/move?id=<id>&section=<section id>`** → `{title, section, to, gains, loses, changes, keeps_file, token}`.
-`title` is the document's name and `section` and `to` are the destination's id and name. Each of `gains`, `loses`
-and `changes` lists `{instance, level}`, with the old level in `loses` and the new level in the other two. Show who gains
-or loses access or changes level. When `keeps_file` names the instance that wrote it, say that it keeps its file with
+**`GET /app/v1/archive/move?id=<id>&section=<section id>`** → `{title, section, to, gains, loses, changes, stays, keeps_file, token}`.
+`title` is the document's name and `section` and `to` are the destination's id and name. Each of `gains`, `loses`,
+`changes` and `stays` (sees it before and after, at the same level) lists `{instance, level}`, with the old level in
+`loses` and the new level in `gains` and `changes`. Show all four. When `keeps_file` names the instance that wrote it, say that it keeps its file with
 later changes. Otherwise `keeps_file` is null.
 
 **`POST /app/v1/archive/move`** with `{"id", "section", "token"}` moves the document and returns `{"said": str}`.
@@ -3521,7 +3521,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `calendar` | [{`account`, `calendar`, `name`, `write`: bool}] | calendars by id, with their title when granted |
 | `drive` | [{`account`, `reach`}] | `reach` `own` or `all` |
 | `docs` | [{`account`, `file`, `name`}] | Google Docs the instance may read and propose changes to. `file` is the Google document ID. |
-| `archive` | {`all`, `everything`, `covers`, `sections`: [{`id`, `title`, `level`, `keeps`, `private`}]} or null | Document archive grants (§10.15). `everything`: the grant of the whole archive also covers the `private` sections, which documents enter by themselves, and instances made later. `covers`: `[{instance, documents}]`, what it covers or would by now: show how many and which before giving it. `keeps` lists the kept folders whose new documents enter that section by themselves (`""` is all of `notes/docs/`), so whoever gets access sees them at once: say so before giving it. `all` and each `level` give the grant made for that scope, or null if none. The whole field is null while access cannot be read and absent on older servers. |
+| `archive` | {`all`, `everything`, `covers`, `sections`: [{`id`, `title`, `level`, `keeps`, `private`, `documents`}]} or null | Document archive grants (§10.15). `everything`: the grant of the whole archive also covers the `private` sections, which documents enter by themselves, and instances made later. `covers`: `[{instance, documents}]`, what it covers or would by now: show how many and which before giving it. `keeps` lists the kept folders whose new documents enter that section by themselves (`""` is all of `notes/docs/`), so whoever gets access sees them at once. Before raising a `level`, ask, and say who will see how many documents (`documents`) and that later ones are included; taking access away needs no question. `all` and each `level` give the grant made for that scope, or null if none. The whole field is null while access cannot be read and absent on older servers. |
 | `chat` | [{`account`, `send`: bool, `signed`: bool}] | Google Chat accounts; `send`: it may write drafts the operator sends as himself (`gchat_draft`); `signed`: posts open with the instance's signature |
 | `messengers` | [{`app`, `name`, `state`, `problem`: str or null, `all`: bool, `chats`: [{`id`, `name`}]}] | Signal and WhatsApp on the server's Mac. `app`: `signal` or `whatsapp`; `state`: `ready`, `absent` (not set up there), `needs-app`, `needs-disk-access`, `needs-keychain`, `timeout` or `failed`; `problem`: what to do, in words, null when ready; `all`: every conversation is granted; `chats`: the conversations granted one by one, as named then |
 | `meetings` | [{`account`}] (optional) | Accounts whose published meeting transcripts the instance may read. Omitted when there are no filed-account grants. |

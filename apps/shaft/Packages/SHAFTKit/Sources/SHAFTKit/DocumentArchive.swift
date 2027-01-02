@@ -55,7 +55,7 @@ public struct ArchiveIntake: Decodable, Sendable, Equatable {
     public struct Entry: Decodable, Sendable, Equatable, Identifiable {
         public enum Reason: String, Decodable, Sendable {
             case leftOut = "left_out"
-            case deleted, trash, big, failed, doubt, moved, unknown
+            case deleted, trash, big, name, failed, doubt, moved, unknown
 
             public init(from decoder: Decoder) throws {
                 let value = try decoder.singleValueContainer().decode(String.self)
@@ -83,6 +83,41 @@ public struct ArchiveIntake: Decodable, Sendable, Equatable {
         public var leftOut: [Rule]
     }
 
+    public struct Sorting: Decodable, Sendable, Equatable {
+        public struct Held: Decodable, Sendable, Equatable, Identifiable {
+            public var id: String { instance }
+            public var instance: String
+            public var why: String
+        }
+
+        public var documents: Int?
+        public var waiting: Int
+        /// About how long the rest takes, where the server can tell.
+        public var minutes: Int?
+        public var held: [Held]
+    }
+
+    /// The first filling, while there is enough of it left to be worth telling.
+    public struct Filling: Sendable, Equatable {
+        public enum Step: Sendable { case entering, sorting }
+
+        public let step: Step
+        public let done: Int
+        public let total: Int
+        public let minutes: Int?
+    }
+
+    public var filling: Filling? {
+        let archived = instances.reduce(0) { $0 + $1.archived }
+        let entering = instances.reduce(0) { $0 + $1.waiting }
+        if entering > 20 || (archived == 0 && entering > 0) {
+            return Filling(step: .entering, done: archived, total: archived + entering, minutes: nil)
+        }
+        guard let sorting, let total = sorting.documents, sorting.waiting > 20, sorting.waiting <= total else { return nil }
+        return Filling(step: .sorting, done: total - sorting.waiting, total: total, minutes: sorting.minutes)
+    }
+
+    public var sorting: Sorting?
     public var on: Bool
     public var lowSpace: Bool?
     public var instances: [Instance]
@@ -123,7 +158,11 @@ public struct DocumentArchive: Decodable, Sendable, Equatable {
     public var canLeaveOut: Bool?
     public var readers: [ArchiveReader]?
 
-    private enum CodingKeys: String, CodingKey { case documents, sections, folders, backup, canLead, canLabel, canShare, canLeaveOut, readers }
+    public var canSort: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case documents, sections, folders, backup, canLead, canLabel, canShare, canLeaveOut, canSort, readers
+    }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -133,6 +172,7 @@ public struct DocumentArchive: Decodable, Sendable, Equatable {
         backup = try fields.decode(Backup.self, forKey: .backup)
         canLead = try fields.decodeIfPresent(Bool.self, forKey: .canLead) ?? false
         canLabel = try fields.decodeIfPresent(Bool.self, forKey: .canLabel) ?? false
+        canSort = try fields.decodeIfPresent(Bool.self, forKey: .canSort) ?? false
         canShare = try fields.decodeIfPresent(Bool.self, forKey: .canShare)
         canLeaveOut = try fields.decodeIfPresent(Bool.self, forKey: .canLeaveOut)
         readers = try fields.decodeIfPresent([ArchiveReader].self, forKey: .readers)
@@ -182,6 +222,7 @@ public struct ArchiveAccess: Codable, Sendable, Equatable {
         public var level: ArchiveLevel?
         public var keeps: [String]?
         public var `private`: Bool?
+        public var documents: Int?
     }
 
     public struct Coverage: Codable, Sendable, Equatable {
@@ -202,6 +243,7 @@ public struct ArchiveMovePreview: Decodable, Sendable, Equatable {
     public var gains: [ArchiveReader]
     public var loses: [ArchiveReader]
     public var changes: [ArchiveReader]
+    public var stays: [ArchiveReader]?
     public var keepsFile: String?
     public var token: String
 }
@@ -210,6 +252,12 @@ public struct ArchivedDocument: Decodable, Sendable, Equatable, Identifiable {
     public var id: String
     public var section: String
     public var title: String
+    public var shownTitle: String
+    public var about: String?
+    public var working: Bool
+    public var sorted: Bool
+
+    public var topic: String? { labels.first { $0.knownKind == .topic }?.name }
     public var instance: String
     public var path: String
     public var file: String
@@ -229,7 +277,7 @@ public struct ArchivedDocument: Decodable, Sendable, Equatable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, section, title, instance, path, file, movedTo, problem, trashed, added, at, by, sha, bytes,
-             versions, openComments, leads, waiting, labels
+             versions, openComments, leads, waiting, labels, shownTitle, about, working, sorted
     }
 
     public init(from decoder: Decoder) throws {
@@ -237,6 +285,10 @@ public struct ArchivedDocument: Decodable, Sendable, Equatable, Identifiable {
         id = try fields.decode(String.self, forKey: .id)
         section = try fields.decode(String.self, forKey: .section)
         title = try fields.decode(String.self, forKey: .title)
+        shownTitle = try fields.decodeIfPresent(String.self, forKey: .shownTitle) ?? title
+        about = try fields.decodeIfPresent(String.self, forKey: .about)
+        working = try fields.decodeIfPresent(Bool.self, forKey: .working) ?? false
+        sorted = try fields.decodeIfPresent(Bool.self, forKey: .sorted) ?? true
         instance = try fields.decode(String.self, forKey: .instance)
         path = try fields.decode(String.self, forKey: .path)
         file = try fields.decode(String.self, forKey: .file)
@@ -400,6 +452,14 @@ extension APIClient {
         }
     }
 
+    public func setArchiveWorking(_ id: String, working: Bool) async throws -> SaidResponse {
+        struct Body: Encodable {
+            let id: String
+            let working: Bool
+        }
+        return try await post("/app/v1/archive/working", json: Body(id: id, working: working))
+    }
+
     public func downloadArchive(to destination: URL) async throws {
         try await download("/app/v1/archive/export", to: destination, timeout: 600)
     }
@@ -460,7 +520,7 @@ extension APIClient {
 }
 
 public enum ArchiveLabelKind: String, Codable, Sendable, CaseIterable {
-    case collection, tag, person, date
+    case collection, tag, person, date, topic
 }
 
 public struct ArchiveLabel: Decodable, Sendable, Equatable {
@@ -486,6 +546,7 @@ public struct ArchiveLink: Decodable, Sendable, Equatable, Identifiable {
     public var way: String
     public var document: String
     public var title: String?
+    public var shownTitle: String?
     public var deleted: Bool
     public var trashed: Bool
     public var by: String
@@ -517,11 +578,13 @@ public struct ArchiveCitation: Decodable, Sendable, Equatable {
     public struct Source: Decodable, Sendable, Equatable {
         public var id: String
         public var title: String
+        public var shownTitle: String?
     }
 
     public struct Document: Decodable, Sendable, Equatable {
         public var id: String
         public var title: String
+        public var shownTitle: String?
         public var trashed: Bool
     }
 
@@ -617,7 +680,7 @@ extension ArchivedDocument {
 
     public func matchesArchiveQuery(_ query: String) -> Bool {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return term.isEmpty || title.localizedStandardContains(term) || path.localizedStandardContains(term)
+        return term.isEmpty || shownTitle.localizedStandardContains(term) || path.localizedStandardContains(term)
     }
 }
 

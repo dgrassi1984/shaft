@@ -68,7 +68,7 @@ class SortTest(Base):
                                                          ("person", "Ada", "@auto"), ("date", "2026-05", "@auto")})
         self.assertTrue(self.of("wisp")["log.md"]["working"])
         self.assertIsNone(self.topic("log.md"))
-        self.assertEqual(sort.state(), {"waiting": 0, "held": []})
+        self.assertEqual(sort.state(), {"documents": 2, "waiting": 0, "minutes": None, "held": []})
         sort.run()
         self.assertEqual(len(self.asked), 1)                       # and none of it twice
 
@@ -358,6 +358,21 @@ class PaceTest(Base):
         sort.run()
         self.assertEqual(len(self.asked), 3)                         # a pause is never added to another
 
+    def test_how_long_it_takes_follows_the_pace_it_goes_at(self):
+        self.models["moth"] = ""
+        self.enter(mock.patch.object(sort, "MANY", 10))
+        self.enter(mock.patch.object(sort, "BATCH", 1))
+        self.assertIsNone(sort.state()["minutes"])                   # moth's wait for the operator
+        self.models["moth"] = "openrouter/a"
+        slow = sort.state()
+        self.assertEqual(slow["minutes"], slow["waiting"] * sort.PAUSE_S / 60)
+        for _ in range(9):
+            sort.run()
+            self.now += sort.PAUSE_FIRST_S
+        fast = sort.state()
+        self.assertLess(fast["minutes"], fast["waiting"] * sort.PAUSE_S / 60 / 3)
+        self.assertGreaterEqual(fast["minutes"], fast["waiting"] * sort.PAUSE_FIRST_S / 60)
+
     def test_an_instance_that_begins_while_the_question_is_put_together_goes_first(self):
         self.enter(mock.patch.object(sort, "MANY", 10))
         sort.run()
@@ -497,6 +512,20 @@ class PaceTest(Base):
             ASK("wisp", sort._route("wisp"), "x")
         self.assertEqual(opened.call_count, 1)
         self.assertFalse(sort.cloudllm.send_once.get())
+
+    def test_it_says_about_how_long_the_rest_takes(self):
+        self.enter(mock.patch.object(sort.cloudllm, "USAGE", self.base / "usage.jsonl"))
+        self.refusing("none", None)
+        self.models["moth"] = self.models["wisp"]
+        self.assertTrue(self.due("moth"))
+        calls = {name: -(-len(self.due(name)) // sort.BATCH) for name in ("wisp", "moth")}
+        self.assertEqual(sort.state()["minutes"], sum(calls.values()) * sort.PAUSE_S // 60)       # they take turns at a provider
+        for name in calls:
+            sort.cloudllm._record(f"{name}@archive", "openrouter/a", 1, 1, 0.5, 0.0, "stop", None)            # two such calls a day
+        self.assertEqual(sort.state()["minutes"], max(calls.values()) * 12 * 60)                  # each has a day's share of its own
+        self.assertEqual(sort.state()["documents"], len(self.of("wisp")) + len(self.of("moth")))
+        with mock.patch.object(core, "paused", lambda name: name == "moth"):                      # nobody knows until when
+            self.assertIsNone(sort.state()["minutes"])
 
     def test_another_text_begins_its_tries_anew(self):
         """Also of one set aside: its new text was never asked about."""
