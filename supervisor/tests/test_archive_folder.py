@@ -285,6 +285,17 @@ class FolderArchiveTest(Base):
             with self.assertRaises(archive.Busy):
                 archive.export(self.base / "second")
 
+    def test_a_copy_that_cannot_be_removed_stops_neither_the_web_server_nor_the_backup(self):
+        self.source()
+        (archive._root() / "download").mkdir()
+        with mock.patch.object(shutil, "rmtree", side_effect=PermissionError("no")):
+            archive.clear_exports()
+            archive.backup(datetime(2027, 1, 1))
+            with self.assertRaisesRegex(archive.Unavailable, "could not be removed"):
+                archive.export(self.base / "next")
+            self.assertTrue(any("could not be removed" in str(c) for c in core.log.call_args_list))
+        self.assertTrue(list(archive._backups().iterdir()))
+
     def test_an_export_without_room_is_refused_before_it_writes(self):
         self.source()
         before = tree(self.base)

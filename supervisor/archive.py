@@ -1397,18 +1397,29 @@ def _exporting():
             left.unlink(missing_ok=True)
 
     with _locked("export", fcntl.LOCK_EX, 0, "another export of the archive is going on: try again when it is over"):
-        clear()
+        try:
+            clear()
+        except OSError as e:
+            raise Unavailable(f"what an earlier export left could not be removed ({e}).") from e
         try:
             yield
         finally:
-            clear()
+            try:
+                clear()
+            except OSError as e:                # the export itself went well, or has its own error to tell
+                core.log(f"archive: the export's own copies could not be removed: {e}")
 
 
 def clear_exports() -> None:
     """The copies in clear of an export that was killed, never of one going on."""
     if _root().is_dir():
-        with suppress(Busy), _exporting():
+        try:
+            with _exporting():
+                pass
+        except Busy:
             pass
+        except (Unavailable, OSError) as e:     # never in the way of the web server's start or the backup
+            core.log(f"archive: {e}")
 
 
 def _need_room(folder: Path, times: int) -> None:
@@ -1419,7 +1430,8 @@ def _need_room(folder: Path, times: int) -> None:
             "SELECT COUNT(*), COALESCE(SUM(b.bytes), 0) FROM document d JOIN blob b ON b.sha=(SELECT sha FROM revision "
             "WHERE doc=d.id AND sha IS NOT NULL ORDER BY n DESC LIMIT 1)").fetchone()
         said, = db.execute("SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) FROM comment").fetchone()
-    need = times * (size + last + 2 * said + 8192 * (files + docs_))           # whole blocks, and the manifest's rows
+    # A comment is escaped twice in the manifest; each file takes whole blocks, and a row of the manifest.
+    need = times * (size + last + 8 * said + (4096 + os.statvfs(folder).f_frsize) * (files + docs_))
     own, wanted = _root().stat().st_dev, {}
     for place, more in ((_root(), _path().stat().st_size if _path().exists() else 0), (folder, need)):
         dev = place.stat().st_dev
@@ -1490,11 +1502,12 @@ def export_zip():
                 for entry in (folder, *sorted(folder.rglob("*"))):
                     zipped.write(entry, entry.relative_to(root))
             shutil.rmtree(folder)
+            length = path.stat().st_size
             file = path.open("rb")
         except (OSError, sqlite3.Error) as e:
             raise Unavailable(f"the archive's ZIP could not be prepared ({e}).") from e
         with file:
-            yield path.name, file, path.stat().st_size
+            yield path.name, file, length
 
 
 def _insert_rows(db, rows: dict, text=None) -> None:
