@@ -2823,6 +2823,9 @@ class DocsTest(AppTest):
         self.assertEqual((waits["reason"], one["cut"], one["can_accept"], one["taken"], len(one["text"])),
                          ("long", True, False, None, docs.MAX_BYTES))
         self.error(act({"action": "accept", "waiting": waits["id"], "sha": one["sha"]}), 409, "refused")
+        with mock.patch.object(docs, "read", side_effect=docs.Refused("too big to show")):      # it can be discarded all the same
+            one = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
+            self.assertEqual((one["can_accept"], one["now"], one["taken"]), (False, "", None))
         post({"id": doc, "action": "discard", "waiting": waits["id"]})
         self.assertEqual((self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"], path.read_text()), ("hers too\n",) * 2)
         writer = doc_lead.Writer("wisp")

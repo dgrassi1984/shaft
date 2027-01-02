@@ -2,6 +2,7 @@
 SHAFT is killed, no text is lost and the operator's is never undone."""
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from unittest import mock
@@ -639,6 +640,24 @@ class LeadTest(Base):
                 self.assertLess(time.monotonic() - began, 15)
                 self.assertEqual(self.now()[0], "his " + start + "\n")
                 doc_lead.discard("wisp", p["id"])
+
+    def test_no_single_step_of_a_comparison_is_long(self):
+        """Bug guarded: one step between two looks at the clock took minutes: a line of spaces after a fence, marks left
+        open, many new notes. And counting the lines of a version had no limit at all."""
+        notes = "".join(f"[^{i}]\n\n[^{i}]: note {i}\n\n" for i in range(9000))
+        marks = docs.REF * 80_000
+        for base, theirs, mine in (("a\n", "a\n[^n]\n~~~" + " " * 200_000 + "`\n", "b\na\n"), ("a\n", "a\n[^n]\n" + "~" * 200_000 + "`\n", "b\na\n"),
+                                   (f"a {marks}\n", f"b {marks}\n", f"a {marks} c\n"), ("top\n", "top\n" + notes, "TOP\n")):
+            with self.subTest(theirs[:12]):
+                began = time.monotonic()
+                with contextlib.suppress(docs.TooMuch):
+                    docs.merge3(base, theirs, mine, began + 1)
+                self.assertLess(time.monotonic() - began, 5)
+        old, new = ("".join(f"same {i}\n{w} {i}\n" for i in range(9000)) for w in ("old", "new"))
+        with mock.patch.object(doc_history, "COUNT_S", 0.2):
+            began = time.monotonic()
+            self.assertEqual(doc_history._counts(old, new), (9000, 9000))
+            self.assertLess(time.monotonic() - began, 3)
 
     def test_words_taken_away_do_not_come_back_where_lines_repeat(self):
         """Bug guarded: carried into a text that had it already, an added piece was there twice and went away once."""

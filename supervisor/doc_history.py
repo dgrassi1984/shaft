@@ -14,10 +14,14 @@ import hashlib
 import json
 import re
 import shutil
+import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from . import core, docs
 from .deck_history import _index, _write
+
+COUNT_S = 1        # telling which lines a version changed may take this long
 
 MAX_VERSIONS = 100                 # a document
 MAX_BYTES = 20_000_000             # a document, its versions' text together
@@ -63,9 +67,13 @@ def _text(folder, row: dict | None) -> str | None:
 
 
 def _counts(old: str | None, new: str | None) -> tuple[int, int]:
-    """Lines added and removed."""
-    ops = difflib.SequenceMatcher(None, (old or "").splitlines(), (new or "").splitlines()).get_opcodes()
-    changed = [o for o in ops if o[0] != "equal"]
+    """Lines added and removed. Where telling takes long, those that one text has more of: a version never waits for it."""
+    a, b = (old or "").splitlines(), (new or "").splitlines()
+    try:
+        changed = [o for o in docs.changes(a, b, time.monotonic() + COUNT_S) if o[0] != "equal"]
+    except docs.TooMuch:
+        there, here = Counter(a), Counter(b)
+        return (here - there).total(), (there - here).total()
     return sum(o[4] - o[3] for o in changed), sum(o[2] - o[1] for o in changed)
 
 

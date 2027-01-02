@@ -35,7 +35,8 @@ from .web_pages import Html, clean
 OPEN, CLOSE = "\ue000", "\ue001"          # placeholder brackets: private-use characters, removed from the input first
 SCHEMES = ("http://", "https://", "mailto:")
 
-_FENCE = re.compile(r"^( {0,3})(`{3,}|~{3,})\s*([^`\s]*)[^`]*$")
+# Possessive (*+): it never goes back over a long line to try another split, which took minutes
+_FENCE = re.compile(r"^( {0,3})(`{3,}+|~{3,}+)\s*+([^`\s]*+)[^`]*$")
 _HR = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 _HEAD = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 _QUOTE = re.compile(r"^ {0,3}> ?")

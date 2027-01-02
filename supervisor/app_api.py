@@ -2530,10 +2530,13 @@ def _archive_waiting(req: Request) -> Response:
         one = next((p for p in doc_lead.proposals(name) if p["id"] == pid and p["doc"] == req.query["id"]), None)
         if one is None:
             raise Refusal(404, "not_found", "That text no longer waits for you.")
-        text, sha = docs.read(name, rel)
-        data = doc_lead.proposal_text(name, pid)
+        data, readable = doc_lead.proposal_text(name, pid), True
         try:
-            merged = None if doc_lead._unfit(data) else doc_lead.taken(name, one, data.decode(), text)[0]
+            text, sha = docs.read(name, rel)
+        except docs.Refused:                                     # its file grew too long, say: the text can still be discarded
+            text, sha, readable = None, "", False
+        try:
+            merged = None if not readable or doc_lead._unfit(data) else doc_lead.taken(name, one, data.decode(), text)[0]
         except docs.TooMuch:                                     # read or discarded only
             merged = None
         if merged is not None and doc_lead._unfit(merged.encode()):      # the two together are too long, say

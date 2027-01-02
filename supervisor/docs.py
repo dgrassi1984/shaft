@@ -82,8 +82,8 @@ class TooMuch(Exception):
     """Two texts that would take too long to compare."""
 
 
-def in_time(until: float) -> None:
-    if time.monotonic() > until:
+def in_time(until: float | None) -> None:
+    if until is not None and time.monotonic() > until:
         raise TooMuch
 
 
@@ -120,10 +120,11 @@ def merge3(base: str, theirs: str, mine: str, until: float | None = None) -> tup
     merged = _merge_parts(base.splitlines(keepends=True), theirs.splitlines(keepends=True),
                           mine.splitlines(keepends=True), dropped, by_line=True, their_new=set(their_new), until=until)
     # A note goes with its last reference: the operator deleted the text it was on.
+    was, now = (theirs.casefold(), merged.casefold()) if their_new else ("", "")
     for label, note in their_new.items():
+        in_time(until)
         ref = f"{REF}{label}{REF_END}"
-        cited = any(f"[^{label}]" in other.casefold() for other in added if other != note)
-        if ref in theirs.casefold() and ref not in merged.casefold() and not cited:
+        if ref in was and ref not in now and not any(f"[^{label}]" in other.casefold() for other in added if other != note):
             added.remove(note)
             dropped.append(note.strip())
     merged, *dropped = (_REF.sub(r"[^\1]", text) for text in (merged, *dropped))
@@ -136,7 +137,7 @@ def merge3(base: str, theirs: str, mine: str, until: float | None = None) -> tup
 # A footnote reference while two texts are merged: one token, and never the same characters in a code block.
 MAX_PAIRS = 8_000_000
 REF, REF_END = "\ue002", "\ue003"
-_REF = re.compile(f"{REF}([^{REF_END}]*){REF_END}")
+_REF = re.compile(f"{REF}([^{REF}{REF_END}]*){REF_END}")
 _TOKEN = re.compile(rf"{_REF.pattern.replace('(', '(?:')}|\s+|\w+|[^\w\s]")
 
 
