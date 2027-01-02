@@ -476,6 +476,11 @@ with a card, whatever the control is called, because the page's script can send 
 and going back stay free. An action that uses the account is refused if the page holds another password, a card or a
 code. Where the page has no form, the card says that its script sends the password and does not say where.
 
+Some sites never load another page after the sign-in, so their tab keeps asking: nothing the browser can see proves that
+the page's script let go of the password. Instances are told to open the site again in a new tab once they are signed in.
+It usually has the login, through the site's cookies, but not the old page's scripts or what they held. A site that saved the
+password in the browser's own storage, or passes it from the old tab while that is open, could still use it in the new one.
+
 A later sign-in can run without a card only when both hosts are already allowed, the form has one password field, the
 visible text and the accessible name both say sign-in, the page sells nothing, and the addresses of the page and of the
 form are plainly where one signs in (`/login`, `/account/sign-in`; the page may also be the site's first one). Every
