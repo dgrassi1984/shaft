@@ -4,16 +4,18 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import mock
 from urllib.parse import quote
 
-from supervisor import apns, app_api, artifacts, browser, docexport, docs, page_draw, web_md
+from supervisor import apns, app_api, artifacts, browser, core, docexport, docs, messages_reader, page_draw, web_md, widget_reminders
 from supervisor.tests import test_app_api
 
 
 class WidgetTest(test_app_api.AppTest):
     endpoint = "/app/v1/widget/wisp"
     widget_url = endpoint + "?slug=wish"
+    tick_url = endpoint + "/tick"
     state_url = "/app/v1/artifacts/wisp/state?slug=wish"
 
     def setUp(self):
@@ -30,6 +32,38 @@ class WidgetTest(test_app_api.AppTest):
         self.addCleanup(artifacts._drawn.clear)
         self.addCleanup(artifacts._cache.clear)
         apns.refresh_widgets.reset_mock()
+        self.reminder_lists = [{"id": "l1", "writable": True}, {"id": "l2", "writable": True}]
+        self.reminders = [self.reminder(), self.reminder("ijklmnop-2", "Bread", "l2")]
+        self.reader = self.enterContext(mock.patch.object(messages_reader, "call", side_effect=self.read_reminders))
+
+    @staticmethod
+    def reminder(identifier="abcdefgh-1", title="Milk", list_id="l1", completed=False):
+        return {"id": identifier, "title": title, "list": list_id, "completed": completed}
+
+    def read_reminders(self, op, data=None, **options):
+        if op == "reminders-lists":
+            return json.dumps({"lists": self.reminder_lists})
+        if op == "reminders-items":
+            return json.dumps({"items": [r for r in self.reminders
+                                         if r["list"] in data["lists"] and r["completed"] == data["done"]]})
+        self.assertEqual(op, "reminders-edit")
+        self.assertFalse(options["retry"])
+        row, = [r for r in self.reminders if r["id"] in data["ids"]]
+        self.assertEqual(data["set"], {"completed": True, "expected_title": row["title"]})
+        self.assertTrue(data["allowed"] is None or row["list"] in data["allowed"])
+        row["completed"] = True
+        return json.dumps({"items": [row]})
+
+    def grant_reminders(self, *ids):
+        core.set_apple_reminders_grants("wisp", [{"list": key, "name": key} for key in ids])
+
+    def reminder_summary(self, *items):
+        summary = {"items": [{"text": title, "reminder": identifier} for title, identifier in items]}
+        self.file.write_text(json.dumps(summary))
+        return summary
+
+    def edit_calls(self):
+        return [call for call in self.reader.call_args_list if call.args[0] == "reminders-edit"]
 
     def publish(self, summary, *, remove=False):
         data = {"slug": "wish", "op": "remove" if remove else "set", "key": "shaft.widget"}
@@ -41,13 +75,287 @@ class WidgetTest(test_app_api.AppTest):
         return self.get(self.state_url, method="POST",
                         data={"slug": "wish", "op": "set", "key": "checked", "json": json.dumps(value)})
 
+    def tick_data(self):
+        drawn = {"items": [{"text": "Milk", "done": False}], "tickable": True, "tick_labels": ["Milk"]}
+        with mock.patch.object(page_draw, "read", return_value=drawn):
+            widget = self.get(self.widget_url)
+        self.assertEqual(widget["tickable"], ["Milk"])
+        self.assertEqual(widget["items"], ["Milk"])
+        return {"slug": "wish", "text": "Milk", "rev": widget["rev"]}
+
+    def test_reminder_widget_uses_granted_writable_lists(self):
+        self.reminder_summary(("Milk", "ABCDEFGH"), ("Bread", "ijklmnop-2"))
+        widget = self.get(self.widget_url)
+        self.assertEqual((widget["items"], widget["tickable"], widget["rev"]), (["Milk", "Bread"], [], ""))
+        self.reader.assert_not_called()
+        self.grant_reminders("l1")
+        widget = self.get(self.widget_url)
+        self.assertEqual(widget["tickable"], ["Milk"])
+        self.assertTrue(widget["rev"].startswith("r."))
+        self.assertEqual([call.args[1] for call in self.reader.call_args_list if call.args[0] == "reminders-items"],
+                         [{"lists": ["l1"], "done": False}, {"lists": ["l1"], "done": True}])
+        self.grant_reminders("*")
+        self.reader.reset_mock()
+        self.assertEqual(self.get(self.widget_url)["tickable"], ["Milk", "Bread"])
+        self.assertEqual([call.args[1] for call in self.reader.call_args_list if call.args[0] == "reminders-items"],
+                         [{"lists": ["l1", "l2"], "done": False}])
+        self.reminder_lists[0]["writable"] = False
+        self.assertEqual(self.get(self.widget_url)["tickable"], ["Bread"])
+        self.grant_reminders()
+        self.reader.reset_mock()
+        data = {"slug": "wish", "text": "Milk", "rev": widget["rev"]}
+        self.error(self.api(self.tick_url, "POST", data), 409, "changed")
+        self.reader.assert_not_called()
+
+    def test_missing_renamed_and_ambiguous_reminders_refuse_the_tick(self):
+        self.grant_reminders("*")
+        self.reminder_summary(("Milk", "abcdefgh"), ("Bread", "ijklmnop-2"))
+        data = {"slug": "wish", "text": "Milk", "rev": self.get(self.widget_url)["rev"]}
+        for rows in ([self.reminder(title="Bread")], [], [self.reminder(), self.reminder("abcdefgh-3")]):
+            with self.subTest(rows=rows):
+                self.reminders = [*rows, self.reminder("ijklmnop-2", "Bread", "l2")]
+                got = self.get(self.widget_url)
+                self.assertEqual((got["items"], got["tickable"]), (["Milk", "Bread"], ["Bread"]))
+                self.error(self.api(self.tick_url, "POST", data), 409, "changed")
+        self.assertEqual(self.edit_calls(), [])
+
+    def test_reminder_tick_uses_the_current_publication_and_paired_bearer(self):
+        self.grant_reminders("*")
+        milk = self.reminder_summary(("Milk", "abcdefgh"))
+        bread = self.reminder_summary(("Bread", "abcdefgh"))
+        self.file.unlink()
+        with mock.patch.object(page_draw, "read", return_value={"published": json.dumps(milk)}) as draw:
+            data = {"slug": "wish", "text": "Milk", "rev": self.get(self.widget_url)["rev"]}
+            self.assertEqual(self.api(self.tick_url, "POST", data, bearer=False).status, 401)
+            draw.return_value = {"published": json.dumps(bread)}
+            index = self.page / "index.html"
+            index.write_text(index.read_text() + "<!-- the list changed -->")
+            self.reader.reset_mock()
+            self.error(self.api(self.tick_url, "POST", data), 409, "changed")
+        self.reader.assert_not_called()
+
+    def test_reminder_tick_uses_full_ids_and_keeps_the_revision_for_the_next_tick(self):
+        self.grant_reminders("*")
+        self.reminder_summary(("Milk", "abcdefgh"), ("Bread", "ijklmnop"))
+        widget = self.get(self.widget_url)
+        for text, done, eligible in (("Milk", ["Milk"], ["Bread"]), ("Bread", ["Milk", "Bread"], [])):
+            got = self.get(self.tick_url, method="POST", data={"slug": "wish", "text": text, "rev": widget["rev"]})
+            self.assertEqual((got["done_items"], got["tickable"], got["rev"]),
+                             (done, eligible, widget["rev"] if eligible else ""))
+        self.assertEqual([call.args[1]["ids"] for call in self.edit_calls()], [["abcdefgh-1"], ["ijklmnop-2"]])
+        self.assertEqual(apns.refresh_widgets.call_count, 2)
+
+    def test_reminder_completed_elsewhere_is_done_and_post_is_successful(self):
+        self.grant_reminders("l1")
+        self.reminder_summary(("Milk", "abcdefgh"))
+        data = {"slug": "wish", "text": "Milk", "rev": self.get(self.widget_url)["rev"]}
+        self.reminders[0]["completed"] = True
+        done = self.get(self.widget_url)
+        self.assertEqual((done["items"], done["done_items"], done["tickable"], done["rev"]), ([], ["Milk"], [], ""))
+        self.assertEqual(self.get(self.tick_url, method="POST", data=data), done)
+        self.assertEqual(self.edit_calls(), [])
+        apns.refresh_widgets.assert_called_once_with()
+
+    def test_reminder_tick_marks_the_item_done_even_if_it_is_still_open_after_edit(self):
+        self.grant_reminders("l1")
+        self.reminder_summary(("Milk", "abcdefgh"))
+        data = {"slug": "wish", "text": "Milk", "rev": self.get(self.widget_url)["rev"]}
+
+        def repeating(op, request, **options):
+            if op == "reminders-edit":
+                self.assertFalse(options["retry"])
+                return json.dumps({"items": [self.reminders[0]]})
+            return self.read_reminders(op, request, **options)
+
+        self.reader.side_effect = repeating
+        done = self.get(self.tick_url, method="POST", data=data)
+        self.assertEqual((done["items"], done["done_items"], done["tickable"]), ([], ["Milk"], []))
+        self.assertEqual(len(self.edit_calls()), 1)
+
+    def test_a_repeating_reminder_is_not_ticked_from_the_widget(self):
+        self.grant_reminders("*")
+        self.reminder_summary(("Milk", "abcdefgh"), ("Bread", "ijklmnop-2"))
+        rev = self.get(self.widget_url)["rev"]
+        self.reminders[0]["repeats"] = True
+        got = self.get(self.widget_url)
+        self.assertEqual((got["items"], got["tickable"]), (["Milk", "Bread"], ["Bread"]))
+        self.error(self.api(self.tick_url, "POST", {"slug": "wish", "text": "Milk", "rev": rev}), 409, "changed")
+        self.assertEqual(self.edit_calls(), [])
+
+    def test_titles_that_differ_only_in_case_are_not_ticked(self):
+        self.grant_reminders("*")
+        self.reminder_summary(("Milk", "abcdefgh"), ("milk", "abcdefgh"), ("Bread", "ijklmnop-2"))
+        got = self.get(self.widget_url)
+        self.assertEqual(got["tickable"], ["Bread"])
+        self.error(self.api(self.tick_url, "POST", {"slug": "wish", "text": "Milk", "rev": got["rev"]}), 409, "changed")
+        self.assertEqual(self.edit_calls(), [])
+
+    def test_reminder_reader_permission_failure_and_write_failure(self):
+        self.grant_reminders("l1")
+        self.reminder_summary(("Milk", "abcdefgh"))
+        data = {"slug": "wish", "text": "Milk", "rev": self.get(self.widget_url)["rev"]}
+        self.reader.side_effect = messages_reader.ReaderError("reminders-denied", "Denied")
+        self.assertEqual(self.get(self.widget_url)["items"], ["Milk"])
+        self.assertEqual(self.get(self.widget_url)["tickable"], [])
+        self.error(self.api(self.tick_url, "POST", data), 503, "not_drawn")
+
+        def refused(op, request, **options):
+            if op == "reminders-edit":
+                raise messages_reader.ReaderError("timeout", "The write outcome is unknown")
+            return self.read_reminders(op, request, **options)
+
+        self.reader.side_effect = refused
+        self.error(self.api(self.tick_url, "POST", data), 409, "not_ticked")
+        self.assertEqual(len(self.edit_calls()), 1)
+        apns.refresh_widgets.assert_not_called()
+
+    def test_slow_reader_does_not_hold_get_or_post_open_or_close_the_reader(self):
+        self.grant_reminders("l1")
+        self.reminder_summary(("Milk", "abcdefgh"))
+        data = {"slug": "wish", "text": "Milk", "rev": self.get(self.widget_url)["rev"]}
+        with mock.patch.object(widget_reminders, "READ_S", 0.05), mock.patch.object(messages_reader, "close") as close:
+            for method in ("GET", "POST"):
+                release = Event()
+
+                def slow(op, request, **options):
+                    self.assertTrue(release.wait(2))
+                    return self.read_reminders(op, request, **options)
+
+                self.reader.reset_mock()
+                self.reader.side_effect = slow
+                try:
+                    if method == "GET":
+                        got = self.get(self.widget_url)
+                        self.assertEqual((got["items"], got["tickable"], got["rev"]), (["Milk"], [], ""))
+                    self.error(self.api(self.tick_url, "POST", data), 503, "not_drawn")
+                    self.reader.assert_called_once()
+                    close.assert_not_called()
+                finally:
+                    release.set()
+                    self.assertTrue(widget_reminders._reading.acquire(timeout=2))
+                    widget_reminders._reading.release()
+
+    def test_reminder_fields_ignore_malformed_values_and_plain_summaries_skip_the_reader(self):
+        self.grant_reminders("*")
+        for value in (None, {}, [], True, 12345678, "abcdefg", "x" * 201, "abcdefgh\x00", "abcdefgh\x85", "abcdefgh\ud800"):
+            with self.subTest(value=value):
+                response = self.publish({"items": [{"text": "Milk", "reminder": value}]})
+                self.assertEqual(response.status, 200, response.body)
+                self.assertEqual(json.loads(self.file.read_text()), {"items": [{"text": "Milk"}]})
+                self.assertEqual(self.get(self.widget_url)["tickable"], [])
+        self.reader.assert_not_called()
+
+    def test_reminder_titles_use_collapsed_truncated_text_and_duplicate_text_is_ineligible(self):
+        self.grant_reminders("*")
+        long = "Bread " + "x" * 194
+        self.reminders[1]["title"] = "bread\n\t" + "x" * 210
+        self.reminder_summary(("Milk", "abcdefgh"), *[(f"Milk {i}", None) for i in range(11)],
+                              ("Milk", None), (long, "ijklmnop"))
+        got = self.get(self.widget_url)
+        self.assertEqual((got["open"], got["items"][0], got["tickable"], got["rev"]), (14, "Milk", [], ""))
+        self.reminder_summary((long, "ijklmnop"), ("Milk", "abcdefgh"), ("Milk", "ijklmnop"))
+        got = self.get(self.widget_url)
+        self.assertEqual(got["tickable"], [long])
+        self.error(self.api(self.tick_url, "POST", {"slug": "wish", "text": "Milk", "rev": got["rev"]}), 409, "changed")
+
+    def test_checkbox_tickable_labels_only_include_the_visible_open_items(self):
+        rows = [{"text": "Milk", "done": False}, *[{"text": f"Bread {i}", "done": False} for i in range(12)],
+                {"text": "Milk", "done": True}]
+        drawn = page_draw._checked_answer({"items": rows, "published": None, "publication": False, "boxes": True,
+                                           "text": "", "tick_labels": [item["text"] for item in rows[1:-1]]}, "read")
+        drawn["tickable"] = True
+        with mock.patch.object(page_draw, "read", return_value=drawn):
+            got = self.get(self.widget_url)
+        self.assertEqual(got["tickable"], [f"Bread {i}" for i in range(11)])
+        self.assertEqual((got["open"], got["done"], len(got["items"])), (13, 1, 12))
+
+    def test_tick_commits_all_edits_once_and_returns_the_current_widget(self):
+        path = self.page / "state.json"
+        path.write_text('{"old":true}')
+        data = self.tick_data()
+        drawn = {"items": [{"text": "Milk", "done": True}], "tickable": False}
+        saved = '{"checked":true,"count":1}'
+        replace = artifacts._replace_json
+
+        def replace_once(fd, slug, leaf, value, **kwargs):
+            self.assertEqual(path.read_text(), '{"old":true}')
+            replace(fd, slug, leaf, value, **kwargs)
+
+        with mock.patch.object(page_draw, "tick", return_value=(saved, drawn)) as tick, \
+                mock.patch.object(artifacts, "_replace_json", side_effect=replace_once) as write:
+            answer = self.get(self.tick_url, method="POST", data=data)
+        write.assert_called_once()
+        self.assertEqual(write.call_args.args[2:], ("state.json", saved.encode()))
+        self.assertEqual(tick.call_args.args[1:], ('{"old":true}', "Milk"))
+        self.assertEqual(path.read_text(), saved)
+        self.assertEqual((answer["items"], answer["done_items"], answer["tickable"], answer["rev"]),
+                         ([], ["Milk"], [], ""))
+        self.assertEqual(answer, self.get(self.widget_url))
+        apns.refresh_widgets.assert_called_once_with()
+        self.assertFalse(self.file.exists())
+
+    def test_tick_rejects_stale_page_or_state_before_press(self):
+        data = self.tick_data()
+        with mock.patch.object(page_draw, "tick") as tick:
+            self.index.write_text("<title>Shopping</title>")
+            self.error(self.api(self.tick_url, "POST", data), 409, "changed")
+            data = self.tick_data()
+            self.save_checked(False)
+            self.error(self.api(self.tick_url, "POST", data), 409, "changed")
+        tick.assert_not_called()
+
+    def test_tick_rechecks_state_under_the_writer_lock(self):
+        data = self.tick_data()
+
+        def concurrent_save(*_):
+            self.save_checked(False)
+            apns.refresh_widgets.reset_mock()
+            return '{"checked":true}', {"items": [{"text": "Milk", "done": True}]}
+
+        with mock.patch.object(page_draw, "tick", side_effect=concurrent_save):
+            self.error(self.api(self.tick_url, "POST", data), 409, "changed")
+        self.assertEqual((self.page / "state.json").read_text(), '{"checked":false}')
+        apns.refresh_widgets.assert_not_called()
+
+    def test_tick_gives_way_to_a_state_the_instance_writes_without_the_lock(self):
+        data = self.tick_data()
+        real = artifacts.os.fsync
+
+        def instance_writes(fd):
+            real(fd)
+            (self.page / "state.json").write_text('{"checked":false,"mine":1}')
+
+        answer = ('{"checked":true}', {"items": [{"text": "Milk", "done": True}]})
+        with mock.patch.object(page_draw, "tick", return_value=answer), \
+                mock.patch.object(artifacts.os, "fsync", side_effect=instance_writes):
+            self.error(self.api(self.tick_url, "POST", data), 409, "changed")
+        self.assertEqual((self.page / "state.json").read_text(), '{"checked":false,"mine":1}')
+        self.assertEqual(sorted(p.name for p in self.page.glob(".*.tmp")), [])
+
+    def test_tick_refusals_do_not_write_or_refresh(self):
+        data = self.tick_data()
+        cases = [(page_draw.Changed, 409, "changed"), (page_draw.NotTicked, 409, "not_ticked"),
+                 (page_draw.NoBrowser, 503, "not_drawn"), (page_draw.Busy, 503, "not_drawn"),
+                 (page_draw.NotDrawn, 503, "not_drawn")]
+        for refusal, status, code in cases:
+            with self.subTest(code=code), mock.patch.object(page_draw, "tick", side_effect=refusal("Milk")):
+                self.error(self.api(self.tick_url, "POST", data), status, code)
+        self.assertFalse((self.page / "state.json").exists())
+        self.assertFalse(self.file.exists())
+        apns.refresh_widgets.assert_not_called()
+
+    def test_tick_requires_a_paired_bearer_and_string_fields(self):
+        data = self.tick_data()
+        self.error(self.api(self.tick_url, "POST", data, bearer=False), 401, "unpaired")
+        self.error(self.api(self.tick_url, "POST", {**data, "text": []}), 400, "bad_request")
+
     @mock.patch.object(page_draw, "read", return_value={"items": [{"text": "Milk", "done": False},
                                                                   {"text": "Bread", "done": True}]})
     def test_page_without_widget_file_shows_the_drawn_list(self, read):
         self.assertEqual(self.get(self.widget_url),
                          {"kind": "artifact", "title": "Wishlist", "text": "", "items": ["Milk"],
                           "done_items": ["Bread"], "open": 1, "done": 1,
-                          "updated": app_api.stamp(self.index.stat().st_mtime), "problem": "", "reason": ""})
+                          "updated": app_api.stamp(self.index.stat().st_mtime), "problem": "", "reason": "", "tickable": [], "rev": ""})
         read.assert_called_once()
         self.assertEqual(read.call_args.args[1], "{}")
         self.assertFalse(self.file.exists())
@@ -57,7 +365,7 @@ class WidgetTest(test_app_api.AppTest):
         self.assertEqual(self.get(self.widget_url),
                          {"kind": "artifact", "title": "Wishlist", "text": "Milk and Bread.", "items": [],
                           "done_items": [], "open": None, "done": None,
-                          "updated": app_api.stamp(self.index.stat().st_mtime), "problem": "", "reason": ""})
+                          "updated": app_api.stamp(self.index.stat().st_mtime), "problem": "", "reason": "", "tickable": [], "rev": ""})
 
     @mock.patch.object(page_draw, "read")
     def test_page_publication_wins_when_valid(self, read):
@@ -65,10 +373,12 @@ class WidgetTest(test_app_api.AppTest):
             with self.subTest(published=published):
                 artifacts._drawn.clear()
                 read.return_value = {"published": published, "text": "Milk"}
-                self.assertEqual(self.get(self.widget_url)["text"], expected)
+                got = self.get(self.widget_url)
+                self.assertEqual((got["text"], got["tickable"], got["rev"]), (expected, [], ""))
 
     def test_empty_page_and_document_and_page_without_a_browser(self):
-        self.assertEqual(self.get(self.widget_url)["reason"], "no_browser")
+        got = self.get(self.widget_url)
+        self.assertEqual((got["reason"], got["tickable"], got["rev"]), ("no_browser", [], ""))
         with mock.patch.object(page_draw, "read", return_value={"text": "", "items": []}):
             self.assertEqual(self.get(self.widget_url)["reason"], "empty")
         (self.root / "docs" / "shop.md").write_text("")
@@ -206,7 +516,7 @@ class WidgetTest(test_app_api.AppTest):
         self.assertEqual(self.get(self.endpoint + "?slug=wish"),
                          {"kind": "artifact", "title": "Wishlist", "text": "Shopping today", "items": ["Milk"],
                           "done_items": ["Bread"], "open": 1, "done": 1,
-                          "updated": app_api.stamp(self.file.stat().st_mtime), "problem": "", "reason": ""})
+                          "updated": app_api.stamp(self.file.stat().st_mtime), "problem": "", "reason": "", "tickable": [], "rev": ""})
         after = artifacts.summary("wisp", "wish")
         self.assertEqual((after["version"], after["mtime"]), (before["version"], before["mtime"]))
         apns.refresh_widgets.reset_mock()
@@ -279,7 +589,7 @@ class WidgetTest(test_app_api.AppTest):
                          {"kind": "document", "title": "Groceries", "text": "",
                           "items": ["Milk", *[f"Item {i}" for i in range(11)]],
                           "done_items": ["Bread", *[f"Bread {i}" for i in range(11)]], "open": 16, "done": 16,
-                          "updated": app_api.stamp(doc.stat().st_mtime), "problem": "", "reason": ""})
+                          "updated": app_api.stamp(doc.stat().st_mtime), "problem": "", "reason": "", "tickable": [], "rev": ""})
 
     def test_artifact_rename_and_delete_refresh_the_widget(self):
         self.get("/app/v1/artifacts/wisp/rename", method="POST", data={"slug": "wish", "title": "Groceries"})
@@ -317,7 +627,7 @@ class WidgetTest(test_app_api.AppTest):
                 before = artifacts.summary("wisp", slug)
                 self.assertEqual(self.get(url), {"kind": "artifact", "title": title, "text": "", "items": [],
                                                  "done_items": [], "open": None, "done": None, "updated": None,
-                                                 "problem": "", "reason": "no_summary"})
+                                                 "problem": "", "reason": "no_summary", "tickable": [], "rev": ""})
                 path = self.page.parent / slug / "widget.json"
                 path.write_text('{"text":"Milk"}')
                 os.utime(path, (before["mtime"] + 60, before["mtime"] + 60))

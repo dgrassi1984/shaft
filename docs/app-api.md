@@ -2380,6 +2380,10 @@ The response has `kind` (`artifact` or `document`), `title` (the operator's name
 (counts across the whole summary list, both null when there is no list). It also has `updated` (the source's
 modification time, or null), `problem` (empty when all is well), and `reason`. For a summary read from a drawn
 page, `updated` is the later modification time of the page and its saved state.
+`tickable` lists the texts of the open items in this response that can be ticked. When the list is empty, `rev`
+is the empty string. For HTML checkboxes, a trial press must have worked. Each eligible text must occur once
+across all open and finished rows, including those outside the response. The revision contains the page version
+and saved state digest. Struck-through lists and documents have no widget ticks.
 `reason` is `"empty"` for a page or Markdown source with no content to show, `"no_browser"` when the page needs
 to be read and shared headless Chromium is missing, and `"no_summary"` for a deck or Word artifact without a
 widget file. It is `""` when there is summary content or a `problem`.
@@ -2395,13 +2399,23 @@ version and time alone.
 
 The file is one JSON object of at most 64 KB. `text` is optional and has at most 300 characters. `items` is an
 optional list of at most 500 entries. Each entry has non-empty `text` of at most 200 characters and optional
-boolean `done` (default false). Whitespace runs become single spaces and the ends are trimmed. Unknown keys
+boolean `done` (default false). Whitespace runs become single spaces and the ends are trimmed. An optional
+`reminder` names an Apple Reminder by its id or a case-insensitive prefix of at least eight characters.
+The server ignores values other than strings of 8 to 200 characters without control characters. Unknown keys
 are ignored. `views` is reserved. A bad summary sent to the state endpoint gives `400 bad_request`. A bad file on
 disk gives a `problem` and no summary text or items.
 
+For a summary with reminder ids, the server reads open reminders in the instance's granted lists. It also reads
+recently completed reminders when an id has no open match. It checks the id and compares the title after
+collapsing whitespace, cutting it to 200 characters, and ignoring case. A unique open summary text can be
+ticked if it matches one open reminder in a writable list. A matching completed reminder is shown as done.
+Missing, renamed, and ambiguous reminders retain the published state. If access is off or the reader fails
+or exceeds the three-second wait, the server shows the published summary with no tickable items. A reminder
+revision starts with `r.` and hashes the published items before applying live completion state.
+
 For `index.html`, the server reads the assembled page if `widget.json` is absent or older than the page or its
 saved state. It runs the page in shared headless Chromium (`shaft browser install`) in a temporary sandbox with
-no network. The page sees a copy of its saved state. Writes made during this read are discarded. The server
+no network. The page sees a copy of its saved state. Reads and trial presses leave the saved state as it was. The server
 uses a valid `SHAFT.widget` publication first. Otherwise it looks for visible
 checklist or table rows, stacked checkbox labels, or a list with struck-through items. If there are no such
 items, it uses the page's text. The derived summary takes up to 500 items of 200 characters each or 300
@@ -2409,13 +2423,44 @@ characters of text. What it reads takes the place of a stale widget file in the 
 was. Without the shared browser a stale widget file is still used.
 
 The server waits for the page to stop changing. A page that still shows little but a loading line after 3.5
-seconds counts as not drawn. The server allows 6 seconds for a draw, including waiting for the browser's turn. A successful read can be
-reused for up to 25 minutes while the page version and saved state stay the same. A failed one is not tried again
+seconds counts as not drawn. The server allows 6 seconds for a draw, including waiting for the browser's turn
+and trying a press on a fresh copy. A trial works when the press saves state, and the page opened again with that
+state shows the item done, or no longer shows it, with all other items unchanged. The finished item can move or change
+its words. Once a trial worked, the same version of the page is not tried again. No trial runs while another page waits
+for the browser. If the trial fails or there is no time for it, the read still succeeds with `tickable: []`. A
+successful read can be reused for up to 25 minutes (5 when there was no time for the trial) while the page version and
+saved state stay the same. A failed one is not tried again
 for 5 minutes, unless one of them changes.
 
 Documents and Markdown artifacts without a widget file use their task items or the first paragraph, up to 300
 characters of plain text. Their `updated` is the Markdown file's modification time. A Markdown artifact over 256 KB
 gives a `problem` instead. A document that cannot be read whole, even on a second try, gives `409 refused`.
+
+### 10.8.1c `POST /app/v1/widget/<n>/tick`
+
+Send `{"slug", "text", "rev"}` with the usual app bearer. Use a text from `tickable` and the revision from the widget
+response. For a checkbox tick, the server presses the matching checkbox in the page sandbox and reopens the page to verify the result.
+It waits up to 1.2 seconds for the page's first save, then until none came for half a second, 2 seconds at most.
+It saves all state edits together, subject to the limits in §10.8.1, and requests a widget refresh. The response
+has the same fields as the widget GET for that slug.
+
+`409 changed` means the page, state or widget source changed, or the text no longer names exactly one open item.
+The name must also be distinct from every finished item's name. `409 not_ticked` means the press could not be kept.
+A press that proposes a message, publishes a widget summary, or changes another item's result is refused. No
+proposal is sent. `503 not_drawn` means the browser was busy or missing, or the page could not be read.
+Invalid fields give `400 bad_request`. A failed tick leaves the saved state as it was.
+
+For a reminder revision, the server reads the current summary and checks its revision and the unique item text.
+It reads the instance's current Apple Reminders grants and matches the id and title again. An already completed
+match succeeds. For an open match, the signed reader checks the list grant, writability and title before
+completing the reminder by its full id. Use an up-to-date SHAFT app on the server Mac for this title check.
+The server sends the change once and requests a widget refresh on success. The response shows the item as
+done even if the reader still returns it as open. A repeating reminder is never in `tickable`: it keeps its id for the
+next time, so a tap sent twice would complete that too. Titles that differ only in case count as the same text.
+Other items can still be ticked with the same revision while the publication stays the same.
+
+A changed publication, duplicate text or missing match gives `409 changed`. A reader failure during the
+lookup gives `503 not_drawn`. A failed write or an unknown write outcome gives `409 not_ticked`.
 
 ### 10.8.2 `POST|GET /app/v1/artifacts/<n>/word`
 

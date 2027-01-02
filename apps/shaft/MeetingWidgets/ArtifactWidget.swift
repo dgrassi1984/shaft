@@ -34,6 +34,34 @@ struct ChooseArtifactIntent: WidgetConfigurationIntent {
     var artifact: ArtifactEntity?
 }
 
+struct TickArtifactItemIntent: AppIntent {
+    static let title: LocalizedStringResource = LocalizedStringResource("Tick Artifact Item", table: "ArtifactWidget")
+    static let isDiscoverable = false
+    static let supportedModes: IntentModes = .background
+
+    @Parameter(title: LocalizedStringResource("Instance", table: "ArtifactWidget")) var instance: String
+    @Parameter(title: LocalizedStringResource("Artifact", table: "ArtifactWidget")) var slug: String
+    @Parameter(title: LocalizedStringResource("Item", table: "ArtifactWidget")) var text: String
+    @Parameter(title: LocalizedStringResource("Revision", table: "ArtifactWidget")) var rev: String
+
+    init() {}
+
+    init(instance: String, slug: String, text: String, rev: String) {
+        self.instance = instance
+        self.slug = slug
+        self.text = text
+        self.rev = rev
+    }
+
+    func perform() async throws -> some IntentResult {
+        if let ref = WidgetPageRef(id: "\(instance)/\(slug)"), case .artifact = ref.target {
+            // WidgetKit reloads the timeline after the intent, including when a tick fails: the loader keeps the failure for it.
+            try? await WidgetLoader.forExtension().tickItem(ref, text: text, rev: rev)
+        }
+        return .result()
+    }
+}
+
 struct ArtifactProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> ArtifactEntry {
         ArtifactEntry(date: .now, content: .notChosen)
@@ -55,6 +83,7 @@ struct ArtifactProvider: AppIntentTimelineProvider {
         }
         let minutes: Double = switch entry.content {
         case .page(_, _, failure: .some(_)), .unavailable: 15
+        case .page(let page, _, _) where page.tickFailed: 5
         default: 30
         }
         return Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(minutes * 60)))

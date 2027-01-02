@@ -48,6 +48,13 @@ struct RemindersReaderTests {
         #expect(refusal("reminders-anything", [:]) == "bad-request")
     }
 
+    @Test func aTitleCheckRequiresCompletingOneReminder() {
+        let fields: [String: Any] = ["completed": true, "expected_title": "Milk"]
+        #expect(refusal("reminders-edit", ["ids": ["a"], "set": fields, "allowed": ["l"]]) == nil)
+        #expect(refusal("reminders-edit", ["ids": ["a", "b"], "set": fields, "allowed": ["l"]]) == "bad-request")
+        #expect(refusal("reminders-edit", ["ids": ["a"], "set": ["expected_title": "Milk"], "allowed": ["l"]]) == "bad-request")
+    }
+
     @Test(arguments: [("2026-02-30", nil), ("2026-13-01", nil), ("tomorrow", nil), ("2026-12-30", "25:00"), ("2026-12-30", "9")]
         as [(String, String?)])
     func notADate(_ date: String, _ time: String?) {

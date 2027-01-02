@@ -117,6 +117,134 @@ struct WidgetPageTests {
         #expect(await f.loader.loadPage(Self.artifact) == .gone)
     }
 
+    @Test func tickPostsTheShownItemAndKeepsTheReturnedPage() async throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        _ = await f.loader.loadPage(Self.artifact)
+        f.server.setAnswer { _ in
+            .json(200, #"""
+            {"kind":"artifact","title":"Checklist","text":"","items":["Bread"],"done_items":["Milk"],
+             "open":1,"done":1,"problem":"","tickable":["Bread"],"rev":"new-rev"}
+            """#)
+        }
+
+        try await f.loader.tickItem(Self.artifact, text: "Milk", rev: "old-rev")
+
+        #expect(f.server.requests.map(\.method) == ["GET", "POST"])
+        let request = try #require(f.server.requests.last)
+        #expect(request.path == Self.route + "/tick")
+        #expect(request.url.query == nil)
+        #expect(request.header("Authorization") == f.server.credential.bearer)
+        #expect(request.json as? [String: String] == ["slug": "checklist", "text": "Milk", "rev": "old-rev"])
+        var expected = WidgetPage(kind: .artifact, title: "Checklist", text: "", items: ["Bread"],
+                                  doneItems: ["Milk"], open: 1, done: 1, updated: nil, problem: "")
+        expected.tickable = ["Bread"]
+        expected.rev = "new-rev"
+        #expect(f.loader.keptPage(Self.artifact) == expected)
+    }
+
+    @Test(arguments: ["changed", "not_ticked", "not_drawn"])
+    func refusedTickKeepsThePageAndSaysSo(code: String) async throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        _ = await f.loader.loadPage(Self.artifact)
+        let before = f.loader.keptPage(Self.artifact)
+        let status = code == "not_drawn" ? 503 : 409
+        f.server.setAnswer { _ in .json(status, #"{"error":{"code":"\#(code)","message":"Tick failed."}}"#) }
+
+        let error = await #expect(throws: APIError.self) {
+            try await f.loader.tickItem(Self.artifact, text: "Milk", rev: "old-rev")
+        }
+        #expect(error?.status == status)
+        #expect(error?.code == code)
+        #expect(f.loader.keptPage(Self.artifact) == before)
+
+        f.server.setAnswer { _ in Self.response() }
+        func says(at now: Date) async -> Bool? {
+            guard case .page(let page, _, failure: nil) = await f.loader.loadPage(Self.artifact, now: now) else { return nil }
+            return page.tickFailed
+        }
+        #expect(await says(at: .now) == true)
+        #expect(await says(at: .now.addingTimeInterval(120)) == false)
+        f.server.setAnswer { _ in
+            .json(200, #"{"kind":"artifact","title":"Done","text":"","items":["Bread"],"done_items":["Milk"],"open":1,"done":1,"updated":null,"problem":""}"#)
+        }
+        #expect(await says(at: .now) == false)          // it was kept after all
+    }
+
+    @Test func unreachableTickKeepsThePage() async throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        _ = await f.loader.loadPage(Self.artifact)
+        let before = f.loader.keptPage(Self.artifact)
+        f.server.setAnswer { _ in throw StubServer.NetworkDown() }
+
+        await #expect(throws: APIError.self) {
+            try await f.loader.tickItem(Self.artifact, text: "Milk", rev: "old-rev")
+        }
+        #expect(f.loader.keptPage(Self.artifact) == before)
+    }
+
+    @Test func aTickAnswerDoesNotCoverAPageAskedForLater() async throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        let asked = Date.now
+        _ = await f.loader.loadPage(Self.artifact, now: asked.addingTimeInterval(5))
+        let newer = f.loader.keptPage(Self.artifact)
+        f.server.setAnswer { _ in
+            .json(200, #"{"kind":"artifact","title":"Older","text":"","items":[],"open":0,"done":1,"updated":null,"problem":""}"#)
+        }
+        try await f.loader.tickItem(Self.artifact, text: "Milk", rev: "old-rev", now: asked)
+        #expect(f.loader.keptPage(Self.artifact) == newer)
+    }
+
+    @Test func lostTickReplyDoesNotResendEvenIfPairingChanges() async throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        let other = StubServer { _ in Self.response() }
+        let replacement = other.credential
+        let store = f.store
+        _ = await f.loader.loadPage(Self.artifact)
+        let before = try Data(contentsOf: f.file)
+        f.server.setAnswer { _ in
+            try store.save(replacement)
+            throw URLError(.networkConnectionLost)
+        }
+
+        await #expect(throws: APIError.self) {
+            try await f.loader.tickItem(Self.artifact, text: "Milk", rev: "old-rev")
+        }
+        #expect(f.server.requests.map(\.method) == ["GET", "POST"])
+        #expect(other.requests.isEmpty)
+        #expect(try Data(contentsOf: f.file) == before)
+    }
+
+    @Test func onlyFreshUniqueOpenArtifactItemsCanBeTicked() {
+        var page = Self.page
+        let now = Date.now
+        func canTick(_ text: String = "Milk", ref: WidgetPageRef? = Self.artifact, failure: WidgetPageFailure? = nil) -> Bool {
+            WidgetPageContent.page(page, fetchedAt: now, failure: failure).canTick(text, for: ref)
+        }
+
+        page.rev = "old-rev"
+        #expect(!canTick())
+        page.tickable = ["Milk"]
+        page.rev = ""
+        #expect(!canTick())
+        page.rev = "old-rev"
+        page.doneItems = ["Bread"]
+        #expect(canTick())
+        #expect(!canTick("Bread"))
+        #expect(!canTick(ref: Self.document))
+        #expect(!canTick(ref: nil))
+        #expect(!canTick(failure: .notReachable))
+        #expect(!WidgetPageContent.gone.canTick("Milk", for: Self.artifact))
+        page.items.append("Bread")
+        #expect(!canTick("Bread"))
+        page.items.append("Milk")
+        #expect(!canTick())
+    }
+
     @Test func serverFailuresShowTheReasonWithOrWithoutAKeptPage() async {
         let f = Fixture()
         defer { f.cleanUp() }
@@ -148,7 +276,7 @@ struct WidgetPageTests {
         #expect(await f.loader.loadPage(Self.document) == .unavailable(.notReachable))
     }
 
-    @Test func oldServerJSONDecodesWithEmptyDoneItemsAndReason() async throws {
+    @Test func oldServerJSONDecodesWithDefaults() async throws {
         let f = Fixture { _ in
             .json(200, #"{"kind":"artifact","title":"Shopping","text":"","items":["Milk"],"open":1,"done":2,"updated":null,"problem":""}"#)
         }
@@ -158,19 +286,24 @@ struct WidgetPageTests {
         #expect(page.items == ["Milk"])
         #expect(page.doneItems == [])
         #expect(page.reason == "")
+        #expect(page.tickable.isEmpty)
+        #expect(page.rev == "")
     }
 
-    @Test func newServerJSONDecodesDoneItemsAndReasonAndRoundTripsOnDisk() async throws {
+    @Test func newServerJSONDecodesAndRoundTripsOnDisk() async throws {
         let f = Fixture { _ in
             .json(200, #"""
             {"kind":"artifact","title":"Shopping","text":"","items":["Milk"],
-             "done_items":["Bread"],"open":1,"done":1,"updated":null,"problem":"","reason":""}
+             "done_items":["Bread"],"open":1,"done":1,"updated":null,"problem":"","reason":"",
+             "tickable":["Milk"],"rev":"old-rev"}
             """#)
         }
         defer { f.cleanUp() }
         let now = Date.now
-        let expected = WidgetPage(kind: .artifact, title: "Shopping", text: "", items: ["Milk"],
+        var expected = WidgetPage(kind: .artifact, title: "Shopping", text: "", items: ["Milk"],
                                   doneItems: ["Bread"], open: 1, done: 1, updated: nil, problem: "", reason: "")
+        expected.tickable = ["Milk"]
+        expected.rev = "old-rev"
         #expect(await f.loader.loadPage(Self.artifact, now: now) == .page(expected, fetchedAt: now, failure: nil))
         #expect(f.loader.keptPage(Self.artifact) == expected)
 
@@ -204,7 +337,7 @@ struct WidgetPageTests {
         #expect(f.loader.keptPage(Self.artifact) == expected)
     }
 
-    @Test func oldKeptFileWithoutDoneItemsOrReasonStillShowsItsPage() async throws {
+    @Test func oldKeptFileWithoutNewFieldsStillShowsItsPage() async throws {
         let f = Fixture { _ in throw StubServer.NetworkDown() }
         defer { f.cleanUp() }
         let credential = f.server.credential

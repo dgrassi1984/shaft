@@ -5,7 +5,8 @@ Much of a page is there only once its scripts have run on data.json and its save
 headless Chromium (browser.py), and what it then shows is read: what it gives SHAFT.widget, or its checkboxes, or its
 text. The page is untrusted code: it runs in a sandbox of its own (sandbox.page_profile) with no network, nothing of the
 operator's home or of the instance to read, and a folder that is deleted after. SHAFT.state answers from a copy: what the
-page saves while it is read is dropped. What comes back is checked as a published summary is.
+page saves while it is read or trial-ticked is dropped. An operator's tick returns staged state only after the
+page opens again with exactly that item done.
 """
 from __future__ import annotations
 
@@ -20,14 +21,16 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
-from . import browser, sandbox
+from . import artifacts, browser, sandbox
 from .core import HOME
 
 DEADLINE_S = 6.0        # with the wait for another page's turn: the app gives its request 10 seconds
 MAX_ANSWER = 1 << 20     # of the browser: what READ_JS gives is far less, but the page could make it anything
 _turn = threading.Lock()                  # one browser at a time
+_queue: list[None] = []                   # one entry for each read or tick that waits for it
 PREFIX = "shaft-page-draw-"               # a read's folder, in the per-user temp folder
 OWNER = "owner"                           # the file in it that its server keeps locked
 
@@ -44,18 +47,43 @@ class NoBrowser(NotDrawn):
     """There is no shared Chromium on this Mac (shaft browser install)."""
 
 
-# Before the page: the app's reply handler for SHAFT.state and SHAFT.widget (artifacts.STATE_JS), on a copy of the
-# state. A dialog would hold the page for ever.
+class Changed(Exception):
+    """The requested open row is missing or ambiguous."""
+
+
+class NotTicked(Exception):
+    """The press could not be kept."""
+
+
+# The host answers on a copy. Only writes made after the press starts can be kept.
 HOST_JS = """(text => {
-    const state = JSON.parse(text), said = {};
+    const state = Object.assign(Object.create(null), JSON.parse(text));
+    let widget = null, published = false, proposed = false, edits = null;
     const ask = async m => {
-        if (m.op !== 'get' && m.key === 'shaft.widget') said.widget = m.op === 'set' ? m.json : null;
-        else if (m.op === 'set') state[m.key] = JSON.parse(m.json);
-        else if (m.op === 'remove') delete state[m.key];
+        if (m.op !== 'get' && m.key === 'shaft.widget') {
+            published = true;
+            widget = m.op === 'set' ? m.json : null;
+        } else if (m.op === 'set' || m.op === 'remove') {
+            if (edits) edits.push([m.key, m.op, m.op === 'set' ? m.json : null]);
+            if (m.op === 'set') state[m.key] = JSON.parse(m.json);
+            else delete state[m.key];
+        }
         return {json: JSON.stringify(state)};
     };
-    Object.defineProperty(window, 'webkit', {value: {messageHandlers: {shaftState: {postMessage: ask}}}});
-    Object.defineProperty(window, 'shaftSaid', {value: said});
+    const propose = async () => { proposed = true; throw new Error('The widget cannot send a message'); };
+    Object.defineProperty(window, 'webkit', {value: {messageHandlers: {
+        shaftState: {postMessage: ask}, shaftPropose: {postMessage: propose}
+    }}});
+    Object.defineProperty(window, 'shaftSaid', {value: Object.freeze({
+        get widget() { return widget; },
+        get published() { return published; },
+        begin() {
+            if (edits === null) { edits = []; proposed = false; }
+            const effects = () => ({published, proposed, edits: edits.map(edit => [...edit])});
+            effects.count = () => edits.length;
+            return effects;
+        }
+    })});
     window.alert = () => {};
     window.confirm = () => false;
     window.prompt = () => null;
@@ -63,7 +91,7 @@ HOST_JS = """(text => {
 
 # After it: wait until the page stops changing, then read it. Only what is on show counts. A checkbox is a list's when it
 # is in a list or a table, or has others like it above or below: one alone, or some in a line, are the page's filters.
-READ_JS = """(async () => {
+READ_JS = """(async (mode, wanted) => {
     const quiet = most => new Promise(done => {
         const end = () => { watch.disconnect(); done(); };
         const watch = new MutationObserver(() => { clearTimeout(still); still = setTimeout(end, 300); });
@@ -117,13 +145,46 @@ READ_JS = """(async () => {
         if (!shown(around) && !shown(row || around)) continue;
         const text = words(around) || line(box.getAttribute('aria-label'));
         const done = box.matches('input') ? box.checked : box.getAttribute('aria-checked') === 'true';
-        if (text && (row || stacked(around))) rows.push({text, done});
+        if (text && (row || stacked(around))) rows.push({text, done, box});
     }
-    if (!rows.length) {                                     // a list whose finished items are struck through
+    const boxes = rows.length > 0;
+    if (!boxes) {                                          // a list whose finished items are struck through
         const all = [...document.querySelectorAll('li,[role=listitem]')].filter(e => shown(e) && words(e));
         const lists = new Set(all.filter(struck).map(e => e.parentElement));
         rows = all.filter(e => lists.has(e.parentElement)).map(e => ({text: words(e), done: struck(e)}));
     }
+
+    const host = window.shaftSaid;
+    const items = rows.slice(0, 500).map(r => ({text: cut(r.text, 200), done: r.done}));
+    const full = () => rows.map(({text, done}) => ({
+        text, done, label: cut(text, 200).replace(/[\\s\\u0085\\u001c-\\u001f]+/g, ' ').trim()
+    }));
+    if (mode === 'press') {
+        const before = full();
+        const matches = before.map((r, i) => r.label === wanted ? i : -1).filter(i => i >= 0);
+        const effects = host.begin();
+        const row = matches.length === 1 ? rows[matches[0]] : null;
+        if (row && !row.done && typeof row.box?.click === 'function' && !host.published) {
+            row.box.click();
+            const pressed = performance.now(), since = t => performance.now() - t;
+            let count = 0, last = null;
+            await quiet(2000);
+            // A page may save a moment later: wait for its first save, then until no other comes
+            while (since(pressed) < 2000 && (last === null ? since(pressed) < 1200 : since(last) < 500)) {
+                if (effects.count() !== count) { count = effects.count(); last = performance.now(); }
+                await new Promise(next => setTimeout(next, 50));
+            }
+        }
+        return JSON.stringify({rows: before, boxes, ...effects()});
+    }
+    const result = {published: host.widget, publication: host.published, boxes, items};
+    if (boxes && !host.published) {
+        const all = full(), counts = new Map();
+        for (const {label} of all) counts.set(label, (counts.get(label) || 0) + 1);
+        const labels = all.slice(0, 500).filter(r => !r.done && counts.get(r.label) === 1).map(r => r.label);
+        if (labels.length) result.tick_labels = labels;
+    }
+    if (mode === 'verify') result.rows = full();
 
     const title = line(document.title).toLowerCase();
     const lines = text => text.split('\\n').map(line).filter(Boolean);
@@ -134,26 +195,92 @@ READ_JS = """(async () => {
     const plain = document.body ? lines(document.body.innerText) : [];
     const text = (plain.length ? plain : whole).filter(l => !names.includes(l.toLowerCase()) && /[\\p{L}\\p{N}]/u.test(l))
         .reduce((a, b) => a ? a + (/[.!?:;,…]$/.test(a) ? ' ' : ' · ') + b : b, '');
-    return JSON.stringify({published: window.shaftSaid.widget ?? null, text: cut(text, 300),
-        items: rows.slice(0, 500).map(r => ({text: cut(r.text, 200), done: r.done}))});
-})()"""
+    return JSON.stringify({...result, text: cut(text, 300)});
+})"""
 
 
-def read(document: str, state: str) -> dict:
-    """{published: the JSON text the page gave SHAFT.widget or None, items: [{text, done}], text} for the assembled page
-    with its saved `state` (JSON text). Raise NotDrawn."""
+def read(document: str, state: str, ticks: bool = False) -> dict:
+    """The assembled page's publication, text, items and `tickable`: whether a press on an open item is kept, None when
+    there was no time to try. `ticks`: this page's code has kept one before, so none is tried. Raise NotDrawn."""
+    with _browser() as draw:
+        found = draw(document, state)
+        label = _candidate(found)
+        found["tickable"] = bool(label) and (ticks or _trial(draw, document, state, label))
+        return found
+
+
+def tick(document: str, state: str, text: str) -> tuple[str, dict]:
+    """Stage and verify a tick. Return the new state and the widget read from it."""
+    with _browser() as draw:
+        kept, found = _press(draw, document, state, text)
+        found["tickable"] = bool(_candidate(found))
+        return kept, found
+
+
+def _candidate(found: dict) -> str:
+    """The first open item that a press can name: the page's own checkbox, its text not repeated."""
+    return next(iter(found.get("tick_labels", ())), "")
+
+
+def _trial(draw, document: str, state: str, label: str) -> bool | None:
+    if _queue:                  # another widget waits for its page: that comes first
+        return None
+    try:
+        _press(draw, document, state, label)
+    except NotDrawn:
+        return None
+    except (Changed, NotTicked):
+        return False
+    return True
+
+
+def _press(draw, document: str, state: str, text: str) -> tuple[str, dict]:
+    before = draw(document, state, "press", text)
+    rows = before["rows"]
+    matches = [i for i, row in enumerate(rows) if row["label"] == text]
+    if len(matches) != 1 or rows[matches[0]]["done"]:
+        raise Changed("The open item is missing or has the same text as another item.")
+    if not before["boxes"] or before["published"] or before["proposed"] or not before["edits"]:
+        raise NotTicked("The press did not save state on its own.")
+    try:
+        kept = artifacts._pressed_state(state, before["edits"])
+    except artifacts.Invalid as e:
+        raise NotTicked(str(e)) from None
+    if kept == state:
+        raise NotTicked("The press did not change saved state.")
+    after = draw(document, kept, "verify")
+    others = rows[:matches[0]] + rows[matches[0] + 1:]
+    # The finished row can move, say when it was done, or go away: a page may hide what is done. So a page that deletes
+    # the item counts as done too, as it would when the operator presses its checkbox. No other row may change.
+    def count(some: list[dict]) -> Counter:
+        return Counter((row["text"], row["done"]) for row in some)
+    new, lost = count(after["rows"]) - count(others), count(others) - count(after["rows"])
+    if lost or after["publication"] or (after["rows"] and not after["boxes"]):
+        raise NotTicked("The press changed more than the item.")
+    if new.total() > 1 or any(not done for _, done in new):
+        raise NotTicked("The saved state did not tick the item.")
+    return kept, after
+
+
+@contextlib.contextmanager
+def _browser():
     ends = time.monotonic() + DEADLINE_S
     chromium = browser.headless()
     if chromium is None:
         raise NoBrowser("no shared Chromium")
-    if not _turn.acquire(timeout=DEADLINE_S):
+    _queue.append(None)
+    try:
+        mine = _turn.acquire(timeout=max(0.0, ends - time.monotonic()))
+    finally:
+        _queue.pop()
+    if not mine:
         raise Busy("other pages were being read")
     try:
-        # The browser's last processes may still write as the folder goes
         with tempfile.TemporaryDirectory(prefix=PREFIX, ignore_cleanup_errors=True) as tmp, \
                 open(Path(tmp) / OWNER, "w") as owner:
             fcntl.flock(owner, fcntl.LOCK_EX)
-            return _read(Path(tmp).resolve(), chromium, document, state, ends)
+            with _running(Path(tmp).resolve(), chromium, ends) as draw:
+                yield draw
     except OSError as e:
         raise NotDrawn(f"the browser did not run ({e})") from None
     finally:
@@ -173,7 +300,8 @@ def clear_left() -> None:
             shutil.rmtree(folder, ignore_errors=True)
 
 
-def _read(folder: Path, chromium: Path, document: str, state: str, ends: float) -> dict:
+@contextlib.contextmanager
+def _running(folder: Path, chromium: Path, ends: float):
     profile = folder / "page.sb"
     profile.write_text(sandbox.page_profile(folder, HOME))
     # --remote-debugging-pipe talks on descriptors 3 and 4. Chromium's own sandbox cannot start inside this one.
@@ -192,17 +320,29 @@ def _read(folder: Path, chromium: Path, document: str, state: str, ends: float) 
     timer = threading.Timer(max(0.0, ends - time.monotonic()), stop)     # every read and write below then ends
     timer.daemon = True
     timer.start()
+    call = _Pipe(proc).call
+
+    def draw(document: str, state: str, mode: str = "read", text: str = "") -> dict:
+        if time.monotonic() >= ends:
+            raise NotDrawn("the page took too long")
+        try:
+            target = call("Target.createTarget", url="about:blank")["targetId"]
+            session = call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+            frame = call("Page.getFrameTree", session)["frameTree"]["frame"]["id"]
+            _run(call, session, f"{HOST_JS}({json.dumps(state)})")
+            call("Page.setDocumentContent", session, frameId=frame, html=document)
+            found = json.loads(_run(call, session, f"{READ_JS}({json.dumps(mode)}, {json.dumps(text)})"))
+            call("Target.closeTarget", targetId=target)
+            found = _checked_answer(found, mode)
+            if time.monotonic() >= ends:
+                raise NotDrawn("the page took too long")
+            return found
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
+            late = time.monotonic() >= ends
+            raise NotDrawn("the page took too long" if late else f"the browser answered {type(e).__name__}: {e}") from None
+
     try:
-        call = _Pipe(proc).call
-        target = call("Target.createTarget", url="about:blank")["targetId"]
-        session = call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
-        frame = call("Page.getFrameTree", session)["frameTree"]["frame"]["id"]
-        _run(call, session, f"{HOST_JS}({json.dumps(state)})")
-        call("Page.setDocumentContent", session, frameId=frame, html=document)
-        found = json.loads(_run(call, session, READ_JS))
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        late = time.monotonic() >= ends
-        raise NotDrawn("the page took too long" if late else f"the browser answered {type(e).__name__}: {e}") from None
+        yield draw
     finally:
         timer.cancel()
         stop()
@@ -211,10 +351,56 @@ def _read(folder: Path, chromium: Path, document: str, state: str, ends: float) 
         for pipe in (proc.stdin, proc.stdout):
             with contextlib.suppress(OSError):
                 pipe.close()
-    if isinstance(found, dict) and found.get("loading") is True:
+
+
+def _checked_answer(found, mode: str) -> dict:
+    def line(value, limit: int) -> bool:
+        if not isinstance(value, str) or len(value) > limit:
+            return False
+        try:
+            value.encode()
+        except UnicodeEncodeError:
+            return False
+        return True
+
+    def rows(value, *, full: bool = False) -> bool:
+        keys = {"text", "done", "label"} if full else {"text", "done"}
+        return isinstance(value, list) and all(
+            isinstance(row, dict) and row.keys() == keys and line(row["text"], MAX_ANSWER if full else 200)
+            and bool(row["text"].strip()) and isinstance(row["done"], bool)
+            and (not full or (line(row["label"], 200) and bool(row["label"].strip()))) for row in value)
+
+    if not isinstance(found, dict):
+        raise NotDrawn("the page answered something else")
+    if found.keys() == {"loading"} and found["loading"] is True:
         raise NotDrawn("the page was still loading")
-    if not (isinstance(found, dict) and isinstance(found.get("items"), list) and isinstance(found.get("text"), str)
-            and isinstance(found.get("published"), str | None)):
+    keys = {"boxes", "rows", "published", "proposed", "edits"} if mode == "press" else {
+        "boxes", "items", "published", "publication", "text"
+    }
+    if mode == "verify":
+        keys.add("rows")
+    if mode != "press" and "tick_labels" in found:
+        keys.add("tick_labels")
+    if found.keys() != keys:
+        raise NotDrawn("the page answered something else")
+    valid = isinstance(found.get("boxes"), bool)
+    if mode != "read":
+        valid = valid and rows(found.get("rows"), full=True)
+    if mode == "press":
+        edits = found.get("edits")
+        valid = valid and isinstance(found.get("published"), bool) and isinstance(found.get("proposed"), bool)
+        valid = valid and isinstance(edits, list) and all(
+            isinstance(edit, list) and len(edit) == 3 and isinstance(edit[0], str)
+            and ((edit[1] == "set" and isinstance(edit[2], str)) or (edit[1] == "remove" and edit[2] is None))
+            for edit in edits)
+    else:
+        items = found.get("items")
+        labels = found.get("tick_labels", [])
+        valid = (valid and rows(items) and len(items) <= 500 and line(found.get("text"), 300)
+                 and "published" in found and (found["published"] is None or line(found["published"], MAX_ANSWER))
+                 and isinstance(found.get("publication"), bool) and isinstance(labels, list)
+                 and len(labels) <= len(items) and all(line(label, 200) and bool(label.strip()) for label in labels))
+    if not valid:
         raise NotDrawn("the page answered something else")
     return found
 
@@ -255,4 +441,6 @@ class _Pipe:
             if not self.rest:
                 raise OSError("the browser stopped")
         end, self.rest = self.rest.split(b"\0", 1)
+        if size + len(end) > MAX_ANSWER:
+            raise OSError("the answer is too long")
         return b"".join(parts) + end

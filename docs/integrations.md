@@ -973,8 +973,9 @@ An instance can launch a browser in `run` and in scheduled jobs, whose sandboxes
 own broker). The agent's own sandbox, which its plugins inherit, carries the broker token and reaches the model ports,
 so it cannot read `.browsers/` and a launch there fails. A plugin browses through `broker.call("run", …)`.
 
-The supervisor also uses the shared headless Chromium to read artifact pages for iPhone widgets. Each read runs
-in a temporary sandbox with no network and uses a copy of the page's saved state. See app API §10.8.1b.
+The supervisor also uses the shared headless Chromium to read and tick artifact pages for iPhone widgets.
+Both run in a temporary sandbox with no network on copies of the page and its saved state. An operator's tick
+keeps its state changes only after the server verifies them. See app API §10.8.1b–c.
 
 Playwright sends localhost and the LAN through the proxy too, which refuses them, and every host lands in the egress
 log. Chromium runs without its own sandbox: ours is the wall around it. Playwright's fake keychain keeps it away from
@@ -1196,6 +1197,12 @@ Titles match regardless of case or repeated spaces. Changes by title prefer open
 completed item. Reopening prefers the most recently completed item, then open items. Two matching open items
 require an id. Short ids are at least eight characters and case-insensitive. Completing a repeating item reports
 when its next occurrence is due. To mark groceries as bought, complete them with `done=true`.
+
+The operator can also complete a reminder from a paired iPhone widget. A page can give each item it publishes
+with `SHAFT.widget` a `reminder` id and use the reminder's title as its `text`. SHAFT checks the instance's
+list grants and matches the title before offering the tick. The operator's press completes the reminder in
+Apple Reminders. The server Mac needs an up-to-date SHAFT app for the reader's title check.
+See the [widget API](app-api.md#1081b-get-appv1widgetn).
 
 Use `YYYY-MM-DD` for a date without a time or `YYYY-MM-DDTHH:MM` for the Mac's local time. An offset is converted
 to the Mac's time zone. Priority is none, low, medium or high. Each change to items is one commit. Ambiguous or unknown

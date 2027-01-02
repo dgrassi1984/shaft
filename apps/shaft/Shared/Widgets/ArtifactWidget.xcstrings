@@ -189,6 +189,26 @@
         }
       }
     },
+    "Instance": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Istanza"
+          }
+        }
+      }
+    },
+    "Item": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voce"
+          }
+        }
+      }
+    },
     "Its summary can't be read. Tap to open.": {
       "localizations": {
         "it": {
@@ -249,6 +269,16 @@
         }
       }
     },
+    "Not ticked. Tap to open.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non spuntata. Tocca per aprire."
+          }
+        }
+      }
+    },
     "Page not readable": {
       "localizations": {
         "it": {
@@ -265,6 +295,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Aggiornato: %@"
+          }
+        }
+      }
+    },
+    "Revision": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisione"
           }
         }
       }
@@ -295,6 +335,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Questa pagina non ha testo da mostrare qui."
+          }
+        }
+      }
+    },
+    "Tick Artifact Item": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Completa voce dell’artefatto"
           }
         }
       }
