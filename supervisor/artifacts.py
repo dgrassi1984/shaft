@@ -34,7 +34,8 @@ page.
 A page can publish an iPhone widget summary with `await SHAFT.widget(summary)`. The reserved state key
 `shaft.widget` writes or removes widget.json and leaves state.json alone. The instance can write widget.json with
 its file tools. It has optional text and task items. The `views` key is reserved. The file is outside the page's
-version and time. The widget reads it without running the page.
+version and time. Without one, or when the page changed after it, the widget's server reads what the page shows
+(`widget`, page_draw.py).
 
 A page can propose a message to the instance with `await SHAFT.propose(text)` (PROPOSE_JS), from a button. It never
 sends: the host shows the exact text in a sheet of its own, outside the page, and only the operator's Send delivers it
@@ -54,6 +55,7 @@ import secrets
 import shutil
 import stat as stat_mod
 import threading
+import time
 import unicodedata
 import weakref
 from collections import OrderedDict
@@ -1427,22 +1429,86 @@ def _read_widget(fd: int) -> tuple[dict | None, float | None, str]:
         return None, mtime, str(e)
 
 
-def widget(name: str, s: str, *, markdown: bool = False) -> tuple[dict, float | None, str]:
-    """The published summary, or one from a Markdown page when there is no widget.json."""
-    from . import docs, web_md
+_drawn: OrderedDict[tuple[str, str], tuple[str, str, float, dict, bool]] = OrderedDict()   # by (instance, slug)
+_drawn_lock = threading.Lock()
+DRAWN_COUNT = 32
+DRAWN_S = 25 * 60                         # less than a widget's 30 minutes: a page may say "today"
+
+
+def _draw_widget(name: str, s: str, version: str) -> tuple[dict, bool]:
+    """What the page shows, as a summary, and whether it is the page's own (SHAFT.widget). Read again only when the
+    page or its saved state changed, or after DRAWN_S. Raise page_draw.NotDrawn."""
+    from . import page_draw
+    kept = state(name, s)
+    rev = state_digest(kept)
+    with _drawn_lock:
+        hit = _drawn.get((name, s))
+    if hit and hit[:2] == (version, rev) and time.monotonic() - hit[2] < DRAWN_S:
+        return hit[3], hit[4]
+    shown = page(name, s)
+    found = page_draw.read(shown["html"], kept)
+    summary, own = None, False
+    if found.get("published") is not None:
+        with contextlib.suppress(Invalid):
+            summary, own = _widget_summary(found["published"]), True
+    if summary is None:
+        summary = _widget_summary(json.dumps({"items": found["items"]} if found.get("items")
+                                             else {"text": found.get("text", "")}))
+    with _drawn_lock:
+        _drawn[(name, s)] = (shown["version"], rev, time.monotonic(), summary, own)
+        _drawn.move_to_end((name, s))
+        while len(_drawn) > DRAWN_COUNT:
+            _drawn.popitem(last=False)
+    return summary, own
+
+
+def widget_reads(name: str, s: str) -> bool:
+    """Whether a widget shows what this page draws, so that a change of its saved state is worth a refresh."""
+    with _drawn_lock:
+        return (name, s) in _drawn
+
+
+def widget(name: str, s: str, found: dict) -> tuple[dict, float | None, str, str]:
+    """What the iPhone widget shows of the artifact `found` (`summary`): the summary, its time, a problem, and when there
+    is nothing to show the reason (app API §10.8.1b). The published summary comes first. An index.html page without one,
+    or changed since it was published, is read as it shows itself (page_draw.py): one left from before the change would
+    be wrong, but only what the page itself publishes takes its place. Raise page_draw.NotDrawn when the page has no
+    other summary and could not be read."""
+    from . import docs, page_draw, web_md
+    source = found.get("source")
     try:
         fd = _dir_fd(name, slug(s))
     except (OSError, UnsafePath) as e:
-        return {}, None, f"Cannot open the artifact folder ({e})"
+        return {}, None, f"Cannot open the artifact folder ({e})", ""
     try:
         summary, mtime, problem = _read_widget(fd)
-        if summary is None and not problem and markdown:
+        if problem:
+            return {}, mtime, problem, ""
+        if source == TEXT and summary is None:
             raw, mtime, problem = _widget_file(fd, TEXT, docs.MAX_BYTES)     # as a document: rendered on each request
             if raw is not None:
                 summary = web_md.widget_summary(raw.decode(errors="replace"))
-        return summary or {}, mtime, problem
+        changed = found["mtime"]
+        with contextlib.suppress(OSError):
+            changed = max(changed, os.stat(STATE, dir_fd=fd, follow_symlinks=False).st_mtime)
     finally:
         os.close(fd)
+    reason = ""
+    if source == PAGE and (summary is None or mtime < changed):
+        try:
+            drawn, own = _draw_widget(name, s, found["version"])
+        except page_draw.NoBrowser:
+            reason = "no_browser"
+        except (page_draw.NotDrawn, Refused):
+            if summary is None:
+                raise
+        else:
+            if own or summary is None:
+                summary, mtime = drawn, changed
+    summary = summary or {}
+    if problem or summary.get("text") or "items" in summary:
+        return summary, mtime, problem, ""
+    return summary, mtime, "", reason or ("empty" if source in (PAGE, TEXT) else "no_summary")
 
 
 def set_widget(name: str, s: str, value_json=None, *, remove: bool = False) -> tuple[str, bool]:

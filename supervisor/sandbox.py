@@ -252,6 +252,13 @@ def run_profile(instance_root: Path, home: Path, shared=None, egress_port: int =
     return _command_profile(root, home, writable, shared, [egress_port] if egress_port else [], env_root)
 
 
+def page_profile(folder: Path, home: Path) -> str:
+    """For the browser that reads one artifact page (page_draw.py): its own temp folder and the shared Chromium, nothing
+    else of the operator's or of any instance, and no network at all."""
+    folder = Path(folder).resolve()
+    return _command_profile(folder, home, f"(subpath {_q(folder)})", None, [], None)
+
+
 def _job_writes(root: Path, state_dir: Path) -> str:
     """What a scheduled job may write: its own state folder (.jobs/<plugin>/), .tmp/ and its browser profile."""
     from .browser import PROFILE
