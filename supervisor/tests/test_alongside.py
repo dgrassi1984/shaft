@@ -298,6 +298,42 @@ class GoesOnTest(RunningCycleCase):
         t.join(30)
         self.assertEqual(self.settles, [False])
 
+    def test_a_typed_reply_made_ready_borrows_the_instance_and_the_cycle_is_settled_and_measured_as_always(self):
+        t = self.cycle()
+        self.assertTrue(until(lambda: len(self.lines()) > 3))
+        with alongside.prepare("kiln"):
+            self.assertTrue(until(lambda: alongside.active("kiln")))
+            self.assertEqual(runner.replying("kiln"), [])
+            self.assertFalse(runner.reply_running("kiln"))               # it holds no restart
+            with runner.run_lock("kiln", wait=False, kind="api-warm:typed:x"):
+                (self.root / "end").write_text("")
+                time.sleep(1.5)
+                self.assertTrue(t.is_alive())                            # it ended meanwhile: its settle waits
+                self.assertEqual(self.settles, [])
+        t.join(30)
+        self.assertNotIn("signalled", self.lines())
+        self.assertEqual((self.result["code"], self.settles), (0, [False]))
+
+    def test_a_preparation_the_cycle_cannot_go_beside_changes_nothing_for_it(self):
+        """Bug guarded (Codex review): a handoff that failed went on to the pause meant for a real reply."""
+        t = self.cycle()
+        self.assertTrue(until(lambda: len(self.lines()) > 3))
+        with mock.patch.object(alongside.Alongside, "show", return_value=False), alongside.prepare("kiln"):
+            before = len(self.lines())
+            self.assertTrue(until(lambda: len(self.lines()) > before + 8))
+            self.assertFalse(alongside.active("kiln"))
+        (self.root / "end").write_text("")
+        t.join(30)
+        self.assertNotIn("signalled", self.lines())
+        self.assertEqual(self.settles, [False])
+
+    def test_a_sleep_never_gives_way_to_a_preparation(self):
+        held = mock.Mock()
+        with alongside.prepare("kiln"):
+            self.assertFalse(alongside.Alongside("kiln", held, live=False).enter(self.root, preparation=True))
+            self.assertFalse(alongside.Alongside("kiln", held).enter(self.root))      # nor is it talk
+        held.release.assert_not_called()
+
 
 class LocalModelTest(RunningCycleCase):
     server = "127.0.0.1:8780"
@@ -538,6 +574,19 @@ class SettleBesideTest(unittest.TestCase):
                 mock.patch("supervisor.redact.secret_values", return_value={"hunter2-hunter2": "KEY"}):
             self.assertTrue(runner._settle("kiln", self.root, "api", before, [], [], defer_code=True))
         self.assertNotIn("hunter2", journal.read_text())
+
+    def test_a_preparation_in_a_cycles_place_leaves_the_personality_to_it(self):
+        """Bug guarded (Codex review): a trait the cycle wrote before it ended went to a judge in the preparation's settle."""
+        from supervisor import metrics
+        traits = self.root / "self/personality.md"
+        traits.parent.mkdir(exist_ok=True)
+        for borrowed in (False, True):
+            with self.subTest(borrowed=borrowed), mock.patch.object(runner, "judge_ok", return_value=True), \
+                    mock.patch.object(metrics, "check_personality") as judged, mock.patch.object(metrics, "write_stats"):
+                before = {**runner._snapshot(self.root), "borrowed": borrowed}
+                traits.write_text(f"## Core\n- calm\n\n## Learned\n- tidy {borrowed}\n")
+                self.assertTrue(runner._settle("kiln", self.root, "api", before, [], []))
+                self.assertEqual(judged.called, not borrowed)
 
     def test_secrets_are_looked_for_from_where_the_cycle_began(self):
         """The reply's commit carries what the cycle wrote before the reply started."""

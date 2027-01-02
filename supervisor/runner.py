@@ -262,7 +262,8 @@ def _take_run_lock(name: str, wait: bool, kind: str = ""):
         except BlockingIOError:
             f.close()
             raise Busy(name) from None
-        if _replies_here.get(name) or not (_measuring_elsewhere(name) or alongside.elsewhere(name)
+        if _replies_here.get(name) or not (_measuring_elsewhere(name)
+                                           or alongside.elsewhere(name) and not alongside.preparing_here(name)
                                            or alongside.reserved_elsewhere(name)):
             break
         fcntl.flock(f, fcntl.LOCK_UN)
@@ -1826,6 +1827,8 @@ def _run_writing(name: str, root: Path, kind: str, agent_args: list[str], intera
                             raise _NotBegun
                         paused = _pause(name, root, kind, proc, held, run, broker, until=ends, preparing=preparing)
                         ends = ends + paused if ends is not None else None
+                    elif along is not None and alongside.preparing(name):
+                        along.enter(root, preparation=True)       # or not: it goes on, and the preparation gives up
             finally:
                 if take_back:
                     take_back()
@@ -2418,8 +2421,10 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
                              f"(lost {tried['L']}, won {tried['W']}, tied {tried['T']} replayed cycles). It is on "
                              f"probation and will be reverted on any drop in my judged success.")
     pers = _personality(root)
-    # Beside a cycle (alongside.py) it is the cycle's settle that judges it: a spoken turn never waits for a judge.
-    if pers and pers != before["personality"] and not alongside.elsewhere(name) and judge_ok():
+    # Beside a cycle (alongside.py) it is the cycle's settle that judges it: a spoken turn never waits for a judge. Nor
+    # does a typed reply made ready while a cycle lent it the instance, which may have ended meanwhile: that settles next.
+    if (pers and pers != before["personality"] and not before.get("borrowed") and not alongside.elsewhere(name)
+            and judge_ok()):
         try:
             with core.timed_phase("personality check"):
                 metrics.check_personality(name)
@@ -3012,14 +3017,19 @@ class Turn:
         self._begin_held(stack)
         reply.served()
 
-    def try_begin_warm(self, talk_id: str, waits=lambda: False) -> None:
+    def try_begin_warm(self, talk_id: str, waits=lambda: False, yields=lambda: False) -> None:
         """Take an idle instance for a warm-up, without registering a Reply that would pause a cycle. `waits()`: whether
-        to go on waiting for a busy one (a conversation the operator is having aloud already pauses its cycle)."""
+        to go on waiting for a busy one (a conversation the operator is having aloud already pauses its cycle, and
+        api.beside_cycle has it go on beside a typed preparation). `yields()`: whether a real reply came meanwhile, which
+        then has the instance instead."""
         while True:
             stack = ExitStack()
             try:
                 stack.enter_context(run_lock(self.name, wait=False, kind=f"api-warm:{talk_id}"))
-                break
+                if not yields():
+                    break
+                stack.close()
+                raise Busy(self.name)
             except Busy:
                 stack.close()
                 if not waits():
@@ -3309,7 +3319,8 @@ class Warm:
                         return Warm.ALREADY
                     key = "typed:" + self.talk_id if self.typed else self.talk_id
                     self.turn.try_begin_warm(key, lambda: not self.wanted and not self.closed
-                                             and not cancelled() and not self.typed and on_wait is not None and on_wait())
+                                             and not cancelled() and on_wait is not None and on_wait(),
+                                             yields=lambda: self.typed and (self.wanted > 0 or bool(replying(self.name))))
                 else:
                     self.turn.begin(on_wait)
             except Busy:
@@ -3322,6 +3333,7 @@ class Warm:
             self.turn.ok = False                    # until its request_done came and nobody stopped it
             try:
                 if warming and self.typed:
+                    self.turn.before["borrowed"] = alongside.preparing_here(self.name)   # from a cycle (_settle_now)
                     talk = (self.turn.before.get("code") or {}).get("shaft/talk.py")
                     if not isinstance(talk, bytes) or TYPED_PREPARE not in talk:
                         self.turn.release()

@@ -22,7 +22,7 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from supervisor import api, core, kill, runner
+from supervisor import alongside, api, core, kill, runner
 from supervisor.kill import Proc
 from supervisor.tests import test_api as base
 from supervisor.tests import test_voice_api as voice_api
@@ -858,6 +858,88 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
             self.assertIn("busy", self.typed_prepare()["why"])
         self.assertFalse(self.launched)
         self.assertFalse(self.handler.holds.ids())
+
+    @contextlib.contextmanager
+    def cycle(self, goes_beside=True):
+        """A cycle holding the instance, which goes beside a conversation and comes back as runner._run's loop has it."""
+        held = runner._Held(self.name, "live")
+        held.acquire(wait=False)
+        along, over, went = alongside.Alongside(self.name, held), threading.Event(), []
+
+        def loop():
+            while not over.wait(0.02):
+                if along.on:
+                    along.come_back()
+                elif goes_beside and alongside.preparing(self.name) and along.enter(self.root, preparation=True):
+                    went.append(runner.replying(self.name))
+        t = threading.Thread(target=loop)
+        t.start()
+        try:
+            with mock.patch.object(runner, "model_server", return_value=None), \
+                    mock.patch.object(runner, "knows_beside", return_value=True), \
+                    mock.patch.object(api, "PREPARE_BESIDE", True), \
+                    mock.patch.object(api, "memory_short", return_value=False), mock.patch.object(alongside, "log"):
+                yield went
+        finally:
+            over.set()
+            t.join(10)
+            along.leave()
+            held.release()
+
+    def test_a_typed_reply_is_prepared_beside_a_cycle_which_then_has_the_instance_back(self):
+        """Before: a message written while the instance worked on its own always started cold."""
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        with self.cycle() as went:
+            self.assertEqual(self.typed_prepare(), {"warming": True})
+            self.assertEqual(went, [[]])                # no reply was registered: nothing else was told to make way
+            self.assertFalse(alongside.preparing(self.name))
+            self.assertIs(self.settled.call_args.args[3]["borrowed"], True)
+            self.assertTrue(wait_for(lambda: not alongside.active(self.name)))
+            self.assertRegex(runner.busy_with(self.name), "^live since")
+            self.assertIn("already", self.typed_prepare()["why"])       # still up: the cycle is left alone
+            self.assertEqual(len(went), 1)
+        s = next(iter(api.Handler.voice.sessions.values()))
+        self.assertEqual((s.requests, s.alive()), (1, True))
+
+    def test_a_cycle_is_left_alone_when_a_preparation_may_not_go_beside_it(self):
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        with self.cycle() as went:
+            for where, name, value in ((api, "PREPARE_BESIDE", False), (api, "CYCLES_BESIDE_TYPED", False),
+                                       (api, "memory_short", lambda: True), (runner, "knows_beside", lambda n: False),
+                                       (runner, "model_server", lambda n: "127.0.0.1:8780"),
+                                       (api, "busy_with", lambda n: "sleep since 12:00")):
+                with self.subTest(name), mock.patch.object(where, name, value):
+                    self.assertIn("busy", self.typed_prepare()["why"])
+            self.assertEqual(went, [])
+        self.assertFalse(self.launched)
+
+    def test_a_preparation_gives_up_on_a_cycle_that_does_not_let_go(self):
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        with self.cycle(goes_beside=False), mock.patch.object(api, "PREPARE_BESIDE_WAIT_S", 0.3):
+            self.assertIn("busy", self.typed_prepare()["why"])
+            self.assertFalse(alongside.preparing(self.name))
+            self.assertRegex(runner.busy_with(self.name), "^live since")
+        self.assertFalse(self.launched)
+
+    def test_the_settle_of_a_preparation_knows_whether_a_cycle_lent_the_instance(self):
+        """Bug guarded (pre-gate review): with no cycle there, a trait changed by others went unjudged."""
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        self.typed_prepare()
+        self.assertTrue(wait_for(lambda: self.settled.called))
+        self.assertIs(self.settled.call_args.args[3]["borrowed"], False)
+
+    def test_a_real_reply_that_comes_while_the_cycle_lets_go_has_the_instance(self):
+        """Bug guarded (Codex review): the preparation took the lock the reply was waiting for, and started its process."""
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        enter = alongside.Alongside.enter
+        with self.cycle(), contextlib.ExitStack() as came:
+            def let_go(along, *a, **k):
+                if went := enter(along, *a, **k):
+                    came.enter_context(runner.Reply(self.name, "api"))
+                return went
+            with mock.patch.object(alongside.Alongside, "enter", let_go):
+                self.assertIn("busy", self.typed_prepare()["why"])
+        self.assertFalse(self.launched)
 
     def test_repeated_typed_prepare_refreshes_idle_without_another_request_or_a_talk(self):
         self.code["shaft/talk.py"] += runner.TYPED_PREPARE
