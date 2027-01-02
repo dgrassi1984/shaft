@@ -716,7 +716,6 @@ private struct InstanceAccessSection: View {
     @Environment(LocationSharing.self) private var locationSharing: LocationSharing?
     @State private var folderPath = ""
     @State private var pendingWritableFolder: AccessResponse.SharedFolder?
-    @State private var folderChangeError: String?
     @State private var tailnetHost = ""
     @State private var openMessengers: Set<String> = []
     @State private var appleRemindersGrantVersion = 0
@@ -1251,14 +1250,6 @@ private struct InstanceAccessSection: View {
     private func foldersSection(_ folders: [AccessResponse.SharedFolder]) -> some View {
         let canChooseMode = access?.foldersWritable == true
         return Section {
-            if let folderChangeError {
-                Text(folderChangeError)
-                    .font(.footnote)
-                    .foregroundStyle(Color.warning)
-                    .lineLimit(nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
             sharedFolders(folders, canChooseMode: canChooseMode)
         } header: {
             Text("Shared folders")
@@ -1532,9 +1523,7 @@ private struct InstanceAccessSection: View {
     private func setGrants(_ grants: [AccessGrant], reloadOnFailure: Bool = false, onSuccess: (() -> Void)? = nil) {
         guard !saving, !grants.isEmpty else { return }
         let changesAppleReminders = grants.contains { $0.grant == "apple_reminders" }
-        let changesFolders = grants.allSatisfy { $0.grant == "folder" }
         if changesAppleReminders { appleRemindersGrantVersion += 1 }
-        if changesFolders { folderChangeError = nil }
         saving = true
         revision += 1
         changeError = nil
@@ -1550,12 +1539,7 @@ private struct InstanceAccessSection: View {
                 }
                 onSuccess?()
             } catch {
-                let message = APIError.from(error)?.message ?? error.localizedDescription
-                if changesFolders {
-                    folderChangeError = message
-                } else {
-                    changeError = message
-                }
+                changeError = APIError.from(error)?.message ?? error.localizedDescription
                 if reloadOnFailure {
                     revision += 1
                     await load()
