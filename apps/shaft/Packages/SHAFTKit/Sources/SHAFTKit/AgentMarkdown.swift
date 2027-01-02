@@ -12,6 +12,20 @@ public enum AgentMarkdown {
         return String(source[end...])
     }
 
+    /// The source without a first heading that only repeats the title already drawn above it; otherwise as it is.
+    /// The heading's own line break stays, so that a rule under it is not taken for front matter.
+    public static func withoutTitle(_ source: String, title: String) -> String {
+        let body = documentBody(source)
+        guard let start = body.firstIndex(where: { !$0.isWhitespace }) else { return source }
+        let end = body[start...].firstIndex(where: \.isNewline) ?? body.endIndex
+        let heading = body[start..<end]
+        guard heading.hasPrefix("# ") else { return source }
+        func words(_ text: String) -> [Substring] { text.split(whereSeparator: \.isWhitespace) }
+        guard words(RenderedText.plain(String(heading))).joined(separator: " ")
+            .caseInsensitiveCompare(words(title).joined(separator: " ")) == .orderedSame else { return source }
+        return String(body[end...])
+    }
+
     /// The info string of a fenced block holding an action's values (the server's `action_ticket.block`). It wraps
     /// instead of scrolling sideways: no part of what the operator approves is off screen without a sign.
     public static let literalBlock = "literal"

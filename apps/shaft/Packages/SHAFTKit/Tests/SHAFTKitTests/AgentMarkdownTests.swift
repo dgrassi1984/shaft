@@ -4,6 +4,18 @@ import Testing
 @testable import SHAFTKit
 
 struct AgentMarkdownTests {
+    /// A page that shows a document's title above its text said it twice.
+    @Test func aFirstHeadingThatRepeatsTheTitleIsLeftOut() {
+        func rest(_ source: String, _ title: String = "Roof quotes") -> String { AgentMarkdown.withoutTitle(source, title: title) }
+        #expect(rest("# Roof quotes\n\nText") == "\n\nText")
+        #expect(rest("---\na: b\n---\n\n# **roof**  Quotes #\r\nText") == "\r\nText")
+        #expect(rest("# Roof quotes") == "")
+        #expect(AgentMarkdown.documentBody(rest("# Roof quotes\n---\nText\n---\nMore")) == "\n---\nText\n---\nMore")
+        for kept in ["# Roof quotes 2026\n\nText", "## Roof quotes\n\nText", "Roof quotes\n\nText", "", "---\na: b\n---\nText"] {
+            #expect(rest(kept) == kept)
+        }
+    }
+
     /// What the operator approves reaches the renderer as the server wrote it.
     @Test func aLiteralBlockIsNeverRewritten() {
         let block = "````literal\n• one · two · three\n1. x\n2. y\n| a | b |\n|---|---|\nsee[^1]\n\n[^1]: note\n```\n[a](https://example.org)\n````"

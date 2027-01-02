@@ -269,7 +269,7 @@ struct ArchivedDocumentView: View {
     @ViewBuilder
     private func archiveText(_ detail: ArchivedDocumentDetail) -> some View {
         if detail.canLabel {
-            ArchiveSelectionPage(text: detail.text, sha: detail.document.sha, pages: pages) { anchor, sha in
+            ArchiveSelectionPage(text: AgentMarkdown.withoutTitle(detail.text, title: detail.document.shownTitle), sha: detail.document.sha, pages: pages) { anchor, sha in
                 guard !writing else { return }
                 writeProblem = nil
                 linking = .citation(anchor: anchor, sha: sha)
@@ -331,10 +331,6 @@ struct ArchivedDocumentView: View {
         return archiveMenu {
             if doc.trashed == nil, canSort {
                 Button { changingTopic = true } label: { Text("Change Topic…", tableName: "DocumentArchive") }
-                Button { changeWorking(!doc.working) } label: {
-                    if doc.working { Text("Not a Working Note", tableName: "DocumentArchive") }
-                    else { Text("Move to Working Notes", tableName: "DocumentArchive") }
-                }
             }
             if doc.file == "there" {
                 Button { opening = true } label: { Text("Open Document", tableName: "DocumentArchive") }
@@ -349,28 +345,34 @@ struct ArchivedDocumentView: View {
             Button { history = true } label: {
                 Label { Text("Versions", tableName: "DocumentArchive") } icon: { Image(systemName: "clock.arrow.circlepath") }
             }
-            Button { Task { await load() } } label: { Text("Refresh", tableName: "DocumentArchive") }
             Divider()
             if canShare {
                 if let section = sections[doc.section] {
-                    Button { sharing = .section(section) } label: { Text("Who can see it", tableName: "DocumentArchive") }
+                    Button { sharing = .section(section) } label: { Text("Who Can See This Document", tableName: "DocumentArchive") }
                 }
-                Button { moving = true } label: { Text("Move to Section…", tableName: "DocumentArchive") }
-            }
-            if detail.canLabel {
-                Button { editingLabels = true } label: { Text("Edit Labels…", tableName: "DocumentArchive") }
-                Button {
-                    writeProblem = nil
-                    linking = .document
-                } label: { Text("Link to Document…", tableName: "DocumentArchive") }
             }
             Button { saver.save(Data(detail.text.utf8), name: doc.shownTitle + ".md") } label: {
                 Text("Download…", tableName: "DocumentArchive")
             }
             .disabled(saver.file != nil)
-            Divider()
-            if doc.trashed == nil {
-                if detail.canLead && doc.file != "deleted" {
+            Menu {
+                if doc.trashed == nil, canSort {
+                    Button { changeWorking(!doc.working) } label: {
+                        if doc.working { Text("Not a Working Note", tableName: "DocumentArchive") }
+                        else { Text("Move to Working Notes", tableName: "DocumentArchive") }
+                    }
+                }
+                if canShare {
+                    Button { moving = true } label: { Text("Move to Section…", tableName: "DocumentArchive") }
+                }
+                if detail.canLabel {
+                    Button { editingLabels = true } label: { Text("Edit Labels…", tableName: "DocumentArchive") }
+                    Button {
+                        writeProblem = nil
+                        linking = .document
+                    } label: { Text("Link to Document…", tableName: "DocumentArchive") }
+                }
+                if doc.trashed == nil, detail.canLead, doc.file != "deleted" {
                     if doc.leads {
                         Button { confirmingRelease = true } label: {
                             Text("Follow the Instance's File Again", tableName: "DocumentArchive")
@@ -381,6 +383,10 @@ struct ArchivedDocumentView: View {
                         }
                     }
                 }
+                Button { Task { await load() } } label: { Text("Refresh", tableName: "DocumentArchive") }
+            } label: { Text("More", tableName: "DocumentArchive") }
+            Divider()
+            if doc.trashed == nil {
                 Button(role: .destructive) { change(.trash) } label: {
                     Text("Move to Trash", tableName: "DocumentArchive")
                 }
@@ -416,7 +422,7 @@ struct ArchivedDocumentView: View {
         let request = generation
         do {
             let result = try await client.archiveDoc(id)
-            let source = result.text
+            let source = AgentMarkdown.withoutTitle(result.text, title: result.document.shownTitle)
             let rendered = await Task.detached(priority: .userInitiated) {
                 DocumentVersionText.cleanPages(source)
             }.value

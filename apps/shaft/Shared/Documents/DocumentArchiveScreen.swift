@@ -162,8 +162,16 @@ struct DocumentArchiveScreen: View {
 
     private var home: some View {
         ArchiveHome(client: client, archive: archive, browser: browser, read: read, turn: turn, pass: pass, searchFocus: searchFocus,
-                    preparingExport: preparingExport, refresh: refresh)
-            .modifier(ArchivePageTitle { homeMenu })
+                    preparingExport: preparingExport, refresh: refresh) {
+            #if os(macOS)
+            if layout != .sheet { homeMenu }
+            #endif
+        }
+        #if os(macOS)
+        .modifier(ArchivePageTitle(shown: layout == .sheet) { homeMenu })
+        #else
+        .modifier(ArchivePageTitle { homeMenu })
+        #endif
     }
 
     @ViewBuilder
