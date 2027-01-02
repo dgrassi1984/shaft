@@ -39,7 +39,6 @@ LIMIT_S = 20 * 60                  # and is ended after this
 REST_S = 30 * 60                   # after a failure of an instance's model
 PAUSE_S = 10 * 60                  # between two calls of one provider, whichever instance asks: 144 a day at most, spread over it
 PAUSE_HERE_S = 150                 # the same on a machine of the operator's
-GUESS_USD = 0.25                   # a paid call whose cost nobody said, as many as MAX_TOKENS at a dear price
 HALF = 50                          # % of a plan's allowance: past it, and ahead of the time gone by, the rest is the instances'
 MAX_TOKENS = 8000
 DAILY_USD, _ = core.knob("SHAFT_ARCHIVE_SORT_USD", "1", core.dollars, "daily dollar cap of each instance's model for sorting the "
@@ -66,8 +65,8 @@ _ONE = {"n": {"type": "integer"}, "title": {"type": "string"}, "about": {"type":
         "tags": _LIST, "people": _LIST, "dates": _LIST, "working": {"type": "boolean"}}
 
 
-# a provider's answer to this very text, not that it is down or that the key is wrong
-REFUSED = re.compile(r"cloud model refused|HTTP (400|413|422)\b|moderation|flagged|(usage|content) polic|content_filter|invalid_prompt", re.I)
+# what a model says of this very text: not that it is down, or that the request is wrong
+REFUSED = re.compile(r"cloud model refused|moderation|flagged|(usage|content) polic|content_filter|invalid_prompt", re.I)
 
 
 class Wait(Exception):
@@ -108,8 +107,7 @@ def _may(name: str) -> None:
     if DAILY_USD <= 0:
         raise Wait("SHAFT_ARCHIVE_SORT_USD is 0")
     today = datetime.now().date().isoformat()
-    free = _here(route) or planchannel.prefix(route[1])          # there no call has a cost
-    spent = [(0.0 if free else GUESS_USD) if usd is None else usd for ts, usd in ledger.spend(cloudllm.USAGE, _usage(name)) if ts.startswith(today)] if cloudllm.USAGE.exists() else []
+    spent = [usd or 0.0 for ts, usd in ledger.spend(cloudllm.USAGE, _usage(name)) if ts.startswith(today)] if cloudllm.USAGE.exists() else []
     if sum(spent) >= DAILY_USD:
         raise Wait("today's share is used up: it goes on tomorrow")
     if cloudllm.spent_today(name) >= cloudllm.daily_cap(name):
@@ -152,7 +150,11 @@ def _ask(name: str, route: tuple[str, str, str], text: str) -> str:
         elif selfhosted.serves(model):
             reply = selfhosted.complete(_usage(name), body, fallback=False)
         else:
-            reply = cloudllm.complete(_usage(name), body, core.secrets_env(), {})
+            once = cloudllm.send_once.set(True)
+            try:
+                reply = cloudllm.complete(_usage(name), body, core.secrets_env(), {})
+            finally:
+                cloudllm.send_once.reset(once)
     except (planchannel.ChannelFailure, cloudllm.CloudError) as e:
         core.log(f"archive: {name}'s model did not answer: {type(e).__name__}")       # what it says may quote the documents
         if getattr(e, "empty", False) or REFUSED.search(str(e)):
@@ -163,6 +165,8 @@ def _ask(name: str, route: tuple[str, str, str], text: str) -> str:
         raise Wait("its model did not answer: it is asked again in half an hour") from e
     try:
         choice = reply["choices"][0]
+        if choice.get("finish_reason") == "error":
+            raise Wait("its model did not answer: it is asked again in half an hour")
         said = "" if choice.get("finish_reason") == "length" else choice["message"]["content"]
     except (AttributeError, IndexError, KeyError, TypeError):
         said = ""
@@ -297,7 +301,7 @@ def _sort(name: str) -> int:
     size = min(size, _pace()["size"].get(name, size))
     aside = _pace()["aside"]
     with archive._db() as db:
-        due = sorted(_due(db, name), key=lambda d: d[0] in aside)
+        due = sorted(_due(db, name), key=lambda d: aside.get(d[0], 0))              # who failed alone longest ago first
         late = [d for d in due if d[0] in aside]
         due = due[:size]
         batch = [(rel, archive._blob(db, sha).decode(errors="replace")) for _, rel, sha in due]
@@ -305,7 +309,7 @@ def _sort(name: str) -> int:
     if not due:
         return 0
     try:
-        said = _answers(_ask(name, route, _question(batch, topics, avoid)))
+        said = {n: one for n, one in _answers(_ask(name, route, _question(batch, topics, avoid))).items() if 1 <= n <= len(due)}
     except (Exception, Late):                                    # down, or one of these is the cause: fewer next time
         _set_size(name, len(due) // 2, None if len(due) > 1 else due[0][0])
         raise

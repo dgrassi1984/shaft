@@ -1,6 +1,7 @@
 """The archive sorts itself (archive_sort.py): with each instance's own model, and never over what the operator said."""
 from __future__ import annotations
 
+import io
 import json
 import select
 import signal
@@ -368,7 +369,7 @@ class PaceTest(Base):
 
     def test_a_document_the_model_refuses_does_not_hold_the_others_and_is_let_be_after_three_times(self):
         """One refusal kept the whole instance waiting, and then the same eight were asked about again, for ever."""
-        for how in (sort.cloudllm.CloudError(502, "cloud model refused (None)"), sort.cloudllm.CloudError(502, "cloud model call failed: HTTP 400: no")):
+        for how in (sort.cloudllm.CloudError(502, "cloud model refused (None)"), sort.cloudllm.CloudError(502, "cloud model call failed: HTTP 403: flagged by moderation")):
             with self.subTest(str(how)):
                 with archive._db(write=True) as db:
                     db.execute("DELETE FROM sorting")
@@ -386,6 +387,43 @@ class PaceTest(Base):
         self.go_on(40, sort.REST_S)
         self.sorted_but("3.md")
 
+    def test_one_that_fails_every_time_does_not_hold_the_others_after_an_outage_either(self):
+        """Once all had failed alone, the same one was asked first for ever."""
+        self.refusing("3.md", sort.cloudllm.CloudError(502, "cloud model call failed: HTTP 400: no"))
+        down = sort.cloudllm.CloudError(502, "cloud model call failed: HTTP 503: busy")
+        with archive._db() as db:
+            order = sorted(sort._due(db, "wisp"), key=lambda d: d[1] != "3.md")
+        sort._write("sorting-pace.json", {**sort._pace(), "aside": {d[0]: self.now + n for n, d in enumerate(order)}})
+        with mock.patch.object(sort.cloudllm, "complete", side_effect=down):
+            self.go_on(8, sort.REST_S)
+        self.go_on(60, sort.REST_S)
+        self.sorted_but("3.md")
+        self.assertEqual(len(self.due("wisp")), 0)
+
+    def test_a_reply_the_provider_broke_off_is_no_answer(self):
+        self.refusing("none", None)
+        with mock.patch.object(sort.cloudllm, "complete", return_value={"choices": [{"message": {"content": ""}, "finish_reason": "error"}]}):
+            self.go_on(40, sort.REST_S)
+        with archive._db() as db:
+            self.assertEqual(sort.rows(db), {})
+
+    def test_an_answer_of_other_numbers_says_nothing(self):
+        with mock.patch.object(sort, "_ask", lambda *_: json.dumps({"documents": [{"n": 99, **self.one("x")}]})):
+            self.assertEqual(sort._sort("wisp"), 0)
+        self.assertEqual(sort._pace()["size"], {"wisp": sort.BATCH // 2})
+        with archive._db() as db:
+            self.assertEqual(sort.rows(db), {})
+
+    def test_a_call_is_sent_once(self):
+        """Three times for each turn, where the provider was busy."""
+        busy = sort.cloudllm.urllib.error.HTTPError("http://x.example", 503, "busy", {}, io.BytesIO(b"busy"))
+        self.enter(mock.patch.object(sort.cloudllm, "USAGE", self.base / "usage.jsonl"))
+        with mock.patch.object(core, "secrets_env", lambda: {"OPENROUTER_API_KEY": "k"}), mock.patch.object(sort.cloudllm, "CLOUD_MODELS", ["openrouter/a"]), \
+                mock.patch.object(sort.cloudllm.urllib.request, "urlopen", side_effect=busy) as opened, self.assertRaises(sort.Wait):
+            ASK("wisp", sort._route("wisp"), "x")
+        self.assertEqual(opened.call_count, 1)
+        self.assertFalse(sort.cloudllm.send_once.get())
+
     def test_while_the_model_is_down_no_document_is_given_up(self):
         down = sort.cloudllm.CloudError(502, "cloud model call failed: HTTP 503: busy")
         self.refusing("3.md", down)
@@ -400,13 +438,14 @@ class PaceTest(Base):
             return sort._due(db, name)
 
     def test_a_paid_call_of_unknown_cost_counts_and_one_of_a_plan_does_not(self):
-        today = datetime.now().isoformat()
         self.enter(mock.patch.object(sort.cloudllm, "USAGE", self.base / "usage.jsonl"))
-        (self.base / "usage.jsonl").write_text("".join(json.dumps({"ts": today, "instance": "wisp@archive", "usd": None}) + "\n" for _ in range(4)))
+        for _ in range(8):
+            sort.cloudllm._record("wisp@archive", "codex/x", 1, 1, None, 0.0, "stop", None)
+        sort._may("wisp")
+        for _ in range(4):
+            sort.cloudllm._record("wisp@archive", "openrouter/a", 1, 1, None, 0.0, "stop", None)
+        self.assertEqual(sort.cloudllm.spent_today("wisp"), 1.0)
         with self.assertRaisesRegex(sort.Wait, "share"):
-            sort._may("wisp")
-        self.models["wisp"] = "codex/x"
-        with mock.patch.object(sort.usage, "plan_allowance", lambda plan: {"windows": []}):
             sort._may("wisp")
 
     def test_what_sorting_costs_counts_towards_the_instances_own_limit(self):
