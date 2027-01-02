@@ -3568,7 +3568,8 @@ operator's choice; a recipe changed since is `409 changed`, and an id not on the
 `404 not_found`. This returns the fresh keys object.
 
 `POST /keys/<n>/account` takes `{"name", "username"?, "password"?}`. It runs `secret <n> account <key> --json` with
-the values on stdin. Empty or omitted fields keep the stored values and a save sets the state to `registered`.
+the values on stdin. A replacement password must be one printable line of 8 to 1024 characters.
+Empty or omitted fields keep the stored values and a save sets the state to `registered`.
 The response is the fresh keys object. A name without a usable account returns `404 not_found`.
 
 `POST /keys/<n>/reveal` takes `{"name": str}` and reads the saved account in the server process. The response is

@@ -432,9 +432,10 @@ inner frames of a blocked site, and refuses a picture that would show one.
 
 Browser tabs can expose banking, mail and WhatsApp Web beyond the mail label and messenger conversation grants.
 Site text can reach the model provider and can contain prompt injections. The broker attributes it to the site and
-escapes markers in the site's text. Browser tool entries in `broker.log` keep handles and sizes. The spool is
-private to the supervisor and removes request markers after use. Browser request and response bodies pass through
-local sockets. See
+escapes markers in the site's text. Browser tool entries in `broker.log` keep handles and sizes. Browser requests
+and answers pass through 0600 spool files private to the supervisor. The account password passes through the spool
+file for the duration of the request. The supervisor removes the request, work and answer files when the exchange
+ends, including on timeout. See
 [open browser tabs](integrations.md#the-operators-open-browser-tabs-shaft-tabs), `supervisor/tabs.py`, and
 `supervisor/broker.py`, `Broker._browser_problem`.
 
@@ -465,9 +466,10 @@ sensitive field holds that account's password. Creating or changing the account 
 can run immediately when both hosts are already allowed, the form has one password field, and both the visible text
 and accessible name identify a sign-in. The card keeps the account name and masks the password.
 
-SHAFT masks saved account passwords in browser text, including text a site echoes. It refuses a tab image when the
-extension reports a visible account password. Tab captures lack a reliable password detector. They can still show
-clear text on the page or a password drawn into a canvas or image.
+SHAFT masks saved account passwords in browser text, including text a site echoes. Before and after taking a tab
+image, the extension checks reachable frames and open shadow roots for filled inputs that it recognizes as password
+fields and that use a type other than `password`. SHAFT refuses the image if either check finds one or if the check
+fails. Tab images can still show passwords in plain page text, canvas drawings or images.
 
 ### Contacts
 

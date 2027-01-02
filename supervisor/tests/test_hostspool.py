@@ -94,28 +94,28 @@ with before_wait(spool, lambda: print("waiting", flush=True)):
             self.assertEqual(self.spool.work(HOST, wait=6), REQUEST)
         self.assertLess(time.monotonic() - started, 3)
 
-    def test_private_exchange_keeps_request_and_echo_off_disk(self):
+    def test_exchange_removes_secret_files_on_answer_and_timeout(self):
         secret = "Fixture-secret!02"
-        spool = hostspool.PrivateSpool("spool", "test host", "gone")
-        with (ThreadPoolExecutor(max_workers=1) as pool, spool.watch() as changed,
-              mock.patch.object(spool, "write", wraps=spool.write) as writes):
-            pending = pool.submit(spool.exchange, {HOST: {}}, "test", {"secret": secret}, time.monotonic() + 5)
-            for _ in range(10):
-                if list(self.folder.glob("request-*.json")):
-                    break
-                if pending.done():
-                    pending.result()
-                changed(0.25)
-            request = spool.work(HOST, wait=0)
-            self.assertIsNotNone(request)
+        reply = {"ok": True, "result": {"echo": secret}}
+        late = {"ok": False, "message": "The test host did not answer in time."}
+
+        def claim():
+            path, = self.folder.glob("request-*.json")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertIn(secret, path.read_text())
+            request = self.spool.work(HOST, wait=0)
             self.assertEqual(request["args"], {"secret": secret})
-            marker, = self.folder.glob("work-*.json")
-            self.assertNotIn(secret, marker.read_text())
-            reply = {"ok": True, "result": {"echo": secret}}
-            spool.answer(HOST, request["id"], reply)
-            self.assertEqual(pending.result(timeout=2), {HOST: reply})
-            self.assertNotIn(secret, repr(writes.call_args_list))
-            self.assertFalse(list(self.folder.glob("answer-*.json")))
+            return request["id"]
+
+        def answer():
+            self.spool.answer(HOST, claim(), reply)
+
+        for state, ready, result in (("answer", answer, reply), ("work", claim, late),
+                                     ("request", lambda: None, late)):
+            with self.subTest(state=state), before_wait(self.spool, ready):
+                self.assertEqual(self.spool.exchange({HOST: {}}, "test", {"secret": secret},
+                                                     time.monotonic() + 0.5), {HOST: result})
+                self.assertEqual(sorted(file.name for file in self.folder.iterdir()), [".lock", f"host-{HOST}.json"])
 
     def test_exchange_wakes_when_a_host_goes_quiet(self):
         with mock.patch.object(hostspool, "LIVE_S", 0.25), ThreadPoolExecutor(max_workers=1) as pool:

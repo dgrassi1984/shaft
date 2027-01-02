@@ -107,15 +107,7 @@ export function actRules(tabId, page, otherTabs, never, approved) {
 }
 
 export function sensitiveField(type, autocomplete, name, label) {
-  const hint = `${name} ${label}`.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase();
-  if (type === "password" || /(?:^|\s)(?:current-password|new-password)(?:\s|$)/i.test(autocomplete) ||
-      /password|passwort|mot de passe|contrase[ñn]a|\b(?:pwd|passwd|passphrase)\b/.test(hint)) return "password";
-  if (/(?:^|\s)cc-[\w-]+(?:\s|$)/i.test(autocomplete) ||
-      /credit ?card|debit ?card|card ?(?:number|no|num|name|holder|exp|cvc|cvv|code)|\b(?:ccnum|cc ?number|cc ?exp|cvc|cvv|csc|pan)\b|numero (?:della |di )?carta|scadenza carta|\b(?:exp|expiry|expiration) ?(?:month|year|date)\b/.test(hint)) return "card";
-  if (/\bone-time-code\b/i.test(autocomplete) ||
-      [...name.split(" "), label].some(text => /^\W*(?:code|codice|passcode|token)\W*$/i.test(text)) ||
-      /\b(?:otp|totp|mfa|2fa|pin)\b|(?:one ?time|verification|security|auth(?:entication)?|access|codice) ?(?:code|otp|passcode|token)|codice di (?:verifica|sicurezza)/.test(hint)) return "code";
-  return "";
+  return inspectPage("classify-sensitive-field", [type, autocomplete, name, label]);
 }
 
 // Copied into the page as source, so each one stands alone: no calls out to this module.
@@ -208,8 +200,23 @@ export function sellsSomething(address, text) {
     /(?<!\p{L})(?:add to (?:cart|basket)|your cart|shopping cart|check ?out|carrello|panier|warenkorb|carrito)(?!\p{L})/iu.test(text);
 }
 
-// This function runs in a CDP isolated world. Values are masked before crossing that boundary.
+// This function runs in an isolated world. Values are masked before crossing that boundary.
 export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonicalJSON, scopeSecrets, conceal, concealValue) {
+  // Keep the classifier in the source injected into each frame.
+  function classifySensitiveField(type, autocomplete, name, label) {
+    const hint = `${name} ${label}`.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase();
+    if (type === "password" || /(?:^|\s)(?:current-password|new-password)(?:\s|$)/i.test(autocomplete) ||
+        /password|passwort|mot de passe|contrase[ñn]a|\b(?:pwd|passwd|passphrase)\b/.test(hint)) return "password";
+    if (/(?:^|\s)cc-[\w-]+(?:\s|$)/i.test(autocomplete) ||
+        /credit ?card|debit ?card|card ?(?:number|no|num|name|holder|exp|cvc|cvv|code)|\b(?:ccnum|cc ?number|cc ?exp|cvc|cvv|csc|pan)\b|numero (?:della |di )?carta|scadenza carta|\b(?:exp|expiry|expiration) ?(?:month|year|date)\b/.test(hint)) return "card";
+    if (/\bone-time-code\b/i.test(autocomplete) ||
+        [...name.split(" "), label].some(text => /^\W*(?:code|codice|passcode|token)\W*$/i.test(text)) ||
+        /\b(?:otp|totp|mfa|2fa|pin)\b|(?:one ?time|verification|security|auth(?:entication)?|access|codice) ?(?:code|otp|passcode|token)|codice di (?:verifica|sicurezza)/.test(hint)) return "code";
+    return "";
+  }
+  if (mode === "classify-sensitive-field") return classifySensitiveField(...arg);
+  sensitiveField ??= classifySensitiveField;
+
   const interactiveRoles = new Set(["button", "link", "textbox", "searchbox", "checkbox", "radio",
     "switch", "combobox", "listbox", "option", "tab", "menuitem", "menuitemcheckbox", "menuitemradio",
     "slider", "spinbutton", "treeitem"]);
@@ -268,6 +275,10 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
   const sensitive = el => el && (["input", "select", "textarea"].includes(tag(el)) ||
     el.isContentEditable || ["textbox", "searchbox", "combobox", "spinbutton"].includes(role(el))) ?
     sensitiveField(type(el), attr(el, "autocomplete"), nameId(el), label(el)) : "";
+  if (mode === "password-visible") {
+    const visible = below(document, "input").some(el => el.type !== "password" && el.value && sensitive(el) === "password");
+    return { url: location.href, password_visible: visible };
+  }
   const editable = el => !!el && (el.isContentEditable || tag(el) === "textarea" ||
     tag(el) === "input" && !["hidden", "file", "submit", "button", "reset", "image", "checkbox", "radio", "range", "color"].includes(type(el))) &&
     !el.readOnly && attr(el, "aria-readonly") !== "true";

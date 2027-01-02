@@ -123,12 +123,19 @@ class AccountStoreTest(unittest.TestCase):
             self.assertNotEqual(code, 0)
             self.assertNotIn(secret, out + err)
         self.assertEqual(self.cli("show", "example", tty=True), (0, secret + "\n", ""))
-        password = "New-password!02"
+        short = "Short!7"
+        code, result, err = self.cli("account", "example", "--json", stdin=json.dumps({"password": short}))
+        self.assertNotEqual(code, 0)
+        self.assertIn("8 to 1024 characters", result + err)
+        self.assertNotIn(short, result + err)
+        self.assertEqual(accounts.get(self.root, "example")["password"], secret)
+        password = "Test!008"
         code, result, err = self.cli("account", "example", "--json", stdin=json.dumps({"password": password}))
         self.assertEqual(code, 0)
         self.assertNotIn(password, result + err)
         self.assertEqual(json.loads(result)["keys"][0]["account"], {"state": "registered"})
         self.assertEqual(accounts.get(self.root, "example")["password"], password)
+        self.assertEqual(redact.instance_values(self.root)[password], "example")
         self.assertEqual(self.cli("account", "example", "--json", stdin="{}")[0], 0)
         self.assertEqual(accounts.get(self.root, "example")["password"], password)
         logged = (self.root / "supervisor" / "supervisor.log").read_text()

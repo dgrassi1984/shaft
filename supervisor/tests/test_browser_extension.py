@@ -289,6 +289,13 @@ class Site(BaseHTTPRequestHandler):
                 <p id="leak"></p>
                 <button type="button" onclick="confirm(document.getElementById('login-password').value)">Reveal</button>""",
             "/clickable": """<body onmousedown="fetch('/frame-clicked')" style="height:200px">x</body>""",
+            "/image-password": """<title>Image password</title>
+                <iframe src="http://frame.example/image-password-frame"></iframe>""",
+            "/image-password-frame": """<div id="host"></div><script>
+                document.querySelector("#host").attachShadow({mode: "open"}).innerHTML =
+                  '<label>Password <input value="Picture-fixture!02"></label>';
+                fetch("/image-password-ready");
+                </script>""",
             "/shop": """<title>Shoes</title><p>Red shoes, 49,90 &euro;</p><button onclick="fetch('/next-clicked')">Next</button>
                 <a href="/sizes">Sizes</a>""",
             "/sizes": "<title>Sizes</title><p>Sizes</p>",
@@ -814,6 +821,29 @@ class ChromiumTest(unittest.TestCase):
         time.sleep(1.5)
         self.assertIn("/go", [path for _, path in self.site.seen])
         self.assertNotIn("/secret", [path for _, path in self.site.seen])
+
+    @unittest.skipUnless(NODE, "node")
+    def test_image_refuses_clear_password_in_an_inner_shadow_root(self):
+        self.put()
+        self.start()
+        self.said(lambda row: row.get("hello"), 60)
+        url = "http://news.example/image-password"
+        subprocess.run([NODE, "-e", """
+            const [port, path] = require("fs").readFileSync(process.argv[1] + "/DevToolsActivePort", "utf8").split("\\n");
+            const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+            socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: "Target.createTarget",
+              params: { url: process.argv[2] } }));
+            socket.onmessage = event => process.exit(JSON.parse(event.data).result?.targetId ? 0 : 1);
+            """, str(self.dir / "profile"), url], check=True, timeout=30)
+        deadline = time.monotonic() + 10
+        ready = ("frame.example", "/image-password-ready")
+        while ready not in self.site.seen and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIn(ready, self.site.seen)
+        tab = next(row["tab"] for row in self.ask(1, "tabs")["result"]["tabs"] if row["url"] == url)
+        answer = self.ask(2, "image", tab=tab)
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(answer["result"], {"url": url, "title": "Image password", "password_visible": True})
 
     def test_account_password_is_typed_submitted_and_never_returned(self):
         """Fill and submit the account password, and refuse a form that is not entirely that password.

@@ -1,4 +1,4 @@
-import { actRules, actionDigest, canonicalJSON, conceal, concealValue, cutFacts, inspectPage, localPatterns, ownSubmitAllowed, passwordAllowed, pressKeys, scopeSecrets, sellsSomething, sensitiveField } from "./core.mjs";
+import { actRules, actionDigest, canonicalJSON, conceal, concealValue, cutFacts, inspectPage, localPatterns, ownSubmitAllowed, passwordAllowed, pressKeys, scopeSecrets, sellsSomething } from "./core.mjs";
 import { changeGuard, changeSubmit, clearSubmitRules, refuseDuringAction } from "./rules.mjs";
 
 export class TabError extends Error {
@@ -253,7 +253,7 @@ async function world(state) {
   return { doc: frame.loaderId, context: executionContextId, frame: frame.id };
 }
 
-const inspection = `function(mode, arg) { return (${inspectPage.toString()}).call(this, mode, arg, ${sensitiveField.toString()}, ${sellsSomething.toString()}, ${canonicalJSON.toString()}, ${scopeSecrets.toString()}, ${conceal.toString()}, ${concealValue.toString()}); }`;
+const inspection = `function(mode, arg) { return (${inspectPage.toString()}).call(this, mode, arg, undefined, ${sellsSomething.toString()}, ${canonicalJSON.toString()}, ${scopeSecrets.toString()}, ${conceal.toString()}, ${concealValue.toString()}); }`;
 
 async function evaluate(state, page, expression, returnByValue = false) {
   const { result, exceptionDetails } = await command(state, "Runtime.evaluate", {
