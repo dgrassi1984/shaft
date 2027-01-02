@@ -2179,7 +2179,8 @@ how far the documents that enter by themselves are. `documents` is how many file
 `low_space`: less than 10 GB is free on the server's disk, and nothing enters by itself until there is more.
 `out`: `[{path, title, why, text, of}]`, those that stay out. `why` is `left_out`, `deleted` (for good), `trash`, `big`,
 `failed`, and `text` then says what went wrong, or `doubt`: under a new name it may be a document that is out, and `of` says
-how that one is (`left_out`, `deleted` or `trash`). The operator decides: letting that `document` in with `"out": false`
+how that one is (`left_out`, `deleted` or `trash`; `moved`: it is in the archive, outside the instance's own section, and its file is gone).
+The operator decides: letting that `document` in with `"out": false`
 ends the doubt, and leaving it out keeps it out. `left_out`: `[{kind, path}]`, what the operator left out. `on` is false until
 the first one enters.
 **`POST /app/v1/archive/intake`** `{"instance", "kind": "folder" or "document", "path", "out": bool, "trash": bool}` → the same with

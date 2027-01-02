@@ -55,7 +55,7 @@ public struct ArchiveIntake: Decodable, Sendable, Equatable {
     public struct Entry: Decodable, Sendable, Equatable, Identifiable {
         public enum Reason: String, Decodable, Sendable {
             case leftOut = "left_out"
-            case deleted, trash, big, failed, doubt, unknown
+            case deleted, trash, big, failed, doubt, moved, unknown
 
             public init(from decoder: Decoder) throws {
                 let value = try decoder.singleValueContainer().decode(String.self)
@@ -68,7 +68,7 @@ public struct ArchiveIntake: Decodable, Sendable, Equatable {
         public var title: String
         public var why: Reason
         public var text: String?
-        /// Of a doubt: why the document it may be stays out.
+        /// Of a doubt: why the document it may be stays out, or that it was moved.
         public var of: Reason?
     }
 

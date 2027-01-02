@@ -466,7 +466,8 @@ What is out stays out under another name (`known`). The texts of the documents t
 older text of it, a copy, a text that has half of its words in common, or a file moved from a folder left out is not
 certain: it waits for the operator (`doubt`). What is found is written down in `left_out`, so it holds when the text changes
 again and when a backup is put back. A document whose file the instance moves goes on with it, where the same text
-makes that certain. Nothing leads because it entered: the file still decides.
+makes that certain. Outside the instance's own section, where others may read it, the text must also be long and of that one
+file only: otherwise the new file waits as a `doubt` and the document stays as it was, so that nobody reads what follows. Nothing leads because it entered: the file still decides.
 
 Entering never widens who sees a document. Each instance has a private section for what enters by itself (`intake`), which no
 grant made before covers, not even one of the whole archive. One the operator

@@ -87,17 +87,23 @@ def _fill(name: str, until: float) -> None:
 
 
 def _follow(name: str, gen: str, until: float) -> None:
-    """A document whose file the instance moved goes on with it: the same text, in a folder whose documents enter."""
+    """A document whose file the instance moved goes on with it: the same text, in a folder whose documents enter. Where
+    others may read its section, a text that two files may well share proves nothing: the operator decides."""
     with archive._db() as db:
         rules = archive.Rules(db, gen)
         if not rules.auto:
             return
         listing = docs.listing(name)
         places = archive._moved_whole(db, name, gen, listing)
+        sure = {doc for doc, rel in places.items() if _own(db, doc, gen) or _only(db, name, gen, listing, doc, rel)}
     calm = {d["path"]: d for d in listing if abs(time.time() - d["mtime"]) >= archive.CALM_S}
     out = outside(name, gen) if places else None
     for doc, rel in places.items():
         if rel in calm and rules.enters(rel) and not known(name, gen, calm[rel], out):       # one that is out may say the same
+            if doc not in sure:
+                with archive._db(write=True) as db:
+                    db.execute("INSERT OR IGNORE INTO left_out VALUES (?, 'doubt', ?, ?, 'moved')", (gen, rel, archive._now()))
+                continue
             try:
                 archive.moved(doc, rel)
             except archive.Unavailable:
@@ -106,6 +112,18 @@ def _follow(name: str, gen: str, until: float) -> None:
                 archive._log(f"archive: {name}/{docs.DIR}/{rel} could not be followed: {e}")
             if time.monotonic() >= until:
                 break
+
+
+def _own(db, doc: str, gen: str) -> bool:
+    """Whether it is in the instance's own section, where the file would enter all the same."""
+    return db.execute("SELECT 1 FROM document d JOIN intake i ON i.section=d.section WHERE d.id=? AND i.generation=?", (doc, gen)).fetchone() is not None
+
+
+def _only(db, name: str, gen: str, listing: list[dict], doc: str, rel: str) -> bool:
+    """Whether this file's text is long, of no other file, and of no other document whose file is gone."""
+    gone = archive._missing(db, gen, listing)
+    return [d["path"] for d in listing if d["sha"] == gone[doc]] == [rel] and list(gone.values()).count(gone[doc]) == 1 \
+        and len((docs.raw(name, rel) or b"").split()) >= SHORT
 
 
 def _see(name: str, gen: str) -> None:
@@ -177,7 +195,7 @@ def outside(name: str, gen: str) -> tuple[list[Gone], dict[str, str]]:
         return ("" if rules.of(rel.rpartition("/")[0]) or rel in rules.let else "folder", "")
 
     for rel, sha in there.items():
-        if sha not in ("too-big", EMPTY) and (found := why(rel))[0]:
+        if sha not in ("too-big", EMPTY) and (found := why(rel))[0] and found[1] != "moved":     # a copy of that one is free to enter
             here.setdefault(sha, _how(*found))
     root, seen = doc_history._root(name), {doc_history._folder(name, rel).name for rel in there}
     for folder in root.iterdir() if root.is_dir() else ():
@@ -333,7 +351,8 @@ def state() -> dict:
     "instances": [{instance, documents, archived, waiting, enters, out}]}.
     `enters`: new documents do, where no folder says otherwise. `out`: [{path, title, why, text, of}] of those that stay out,
     why: left_out, deleted, trash, big, failed, which `text` tells, or doubt: it may be one that is left_out, deleted or in
-    the trash (`of`) under a new name, and the operator decides."""
+    the trash (`of`) under a new name, or one in a section others may read whose file is gone (`of` is moved), and the
+    operator decides."""
     found, notes = [], _read_notes()
     with archive._db() as db:
         on = archive.Rules(db, "").auto

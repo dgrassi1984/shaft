@@ -631,7 +631,10 @@ def _new(name: str, gen: str, calm: float, leaving: bool, auto: bool | None = Fa
 
 def _moved_whole(db, name: str, gen: str, listing: list[dict]) -> dict[str, str]:
     """_moves, where nobody is asked: only a file last written before the document's last version was seen. One written
-    after that merely says the same, as two that begin from one form do."""
+    after that merely says the same, as two that begin from one form do. Nor one the operator let in as one of its own."""
+    let = {p for p, in db.execute("SELECT path FROM left_out WHERE generation=? AND kind='in' "
+                                  "AND path NOT IN (SELECT path FROM binding WHERE generation=?)", (gen, gen))}
+    listing = [d for d in listing if d["path"] not in let]
     written = {d["path"]: d["mtime"] for d in listing}
     return {doc: rel for doc, rel in _moves(db, name, gen, listing).items()
             if written[rel] <= datetime.fromisoformat(_head(db, doc)[3]).timestamp() + 1}
@@ -2066,7 +2069,8 @@ def tick(children: dict, start, now: datetime | None = None) -> None:
 
 WHY_OUT = {"left_out": "you left it out", "deleted": "you deleted it for good", "trash": "its document is in the trash",
            "big": "over 256 KB"}
-DOUBT = {"left_out": "one you left out", "deleted": "one you deleted for good", "trash": "one that is in the trash"}
+DOUBT = {"left_out": "one you left out", "deleted": "one you deleted for good", "trash": "one that is in the trash",
+         "moved": "one of a section you chose, whose file is gone"}
 
 
 # -- shaft archive ----------------------------------------------------------------------------------------------------
