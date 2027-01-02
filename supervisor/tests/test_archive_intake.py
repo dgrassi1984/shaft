@@ -238,6 +238,38 @@ class FillTest(Base):
         intake._follow("wisp", archive.generation("wisp"), time.monotonic() + 30)
         self.assertEqual((set(self.of("wisp")), self.section_of("a.md")), ({"a.md"}, sec))
 
+    def test_a_copy_of_what_goes_out_while_it_enters_is_told_and_does_not_enter(self):
+        """Compared once, at the start of the scan: the copy of one deleted after that entered, and stayed."""
+        ways = {"deleted": lambda doc, rel: (archive.trash(doc), archive.purge(doc)),
+                "trash": lambda doc, rel: archive.trash(doc),
+                "left_out": lambda doc, rel: intake.leave_out("wisp", "document", rel, True, trash=True)}
+        for how, act in ways.items():
+            for file in ("there", "gone"):
+                with self.subTest(how, file=file):
+                    old, copy = f"{how} {file}.md", f"{how} {file} copy.md"
+                    text = " ".join(f"{how}{file}{n}" for n in range(40)) + "\n"           # each round's own words
+                    self.doc(text, old)
+                    self.fill()
+                    doc, fitting, done = self.of("wisp")[old]["id"], archive._fitting, []
+                    self.doc(text, copy)
+                    other = f"{how} {file} other.md"
+                    self.doc(f"else{how}{file}\n", other)
+
+                    def meanwhile(name, rel):
+                        if rel == copy and not done:
+                            done.append(1)
+                            act(doc, old)
+                            if file == "gone":
+                                self.file(old).unlink()
+                        return fitting(name, rel)
+                    with mock.patch.object(archive, "_fitting", meanwhile):
+                        self.fill()
+                    self.assertEqual(done, [1])
+                    self.fill()
+                    self.assertNotIn(copy, self.of("wisp"))
+                    self.assertIn(copy, self.why())
+                    self.assertIn(other, self.of("wisp"))                # the others go on
+
     def deciding(self, on, when, scan):
         """`scan` runs, and the operator says it of b.md right before it writes, as `when` is reached."""
         decide = lambda: intake.leave_out("wisp", "document", "b.md", on)      # noqa: E731
