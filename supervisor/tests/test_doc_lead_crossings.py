@@ -315,6 +315,12 @@ class CrossingsTest(test_doc_lead.LeadTest):
             self.save("two\n")
             self.save("two\nSECRET\n")
             self.asks("two\nSECRET\nSECRET\n")
+        with self.subTest("one of two of a job taken"):
+            self.mine("four\nHold\nHold\n")
+            self.save("four\n")
+            self.job("four\nHold\n", job="one")
+            doc_lead.accept("wisp", doc_lead.proposals("wisp")[-1]["id"])
+            self.asks("four\nHold\nHold more\n")
         with self.subTest("a longer one of a job taken"):
             self.mine("three\nSECRET\n")
             self.save("three\n")
@@ -323,6 +329,15 @@ class CrossingsTest(test_doc_lead.LeadTest):
             self.assertEqual(self.now()[0], "three\nSECRET more\n")
             self.asks("three\nSECRET more\nSECRET\n")
             self.asks("three\nSECRET more, 2\n", "")             # asked once
+
+    def test_a_text_of_a_job_is_taken_also_when_the_file_is_gone(self):
+        self.mine("a\n")
+        self.job("a\nb\n", job="new")
+        pid = doc_lead.proposals("wisp")[-1]["id"]
+        doc_lead.release("wisp", "plan.md")
+        self.file().unlink()
+        doc_lead.accept("wisp", pid)
+        self.assertEqual(self.now(), ("a\nb\n", "a\nb\n"))
 
     def test_a_line_without_words_is_a_line_too(self):
         self.mine("one\n\n---\n\ntwo\n")
