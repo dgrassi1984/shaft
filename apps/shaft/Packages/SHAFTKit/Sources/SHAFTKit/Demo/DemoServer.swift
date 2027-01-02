@@ -1852,7 +1852,7 @@ private final class DemoState: @unchecked Sendable {
                 archiveDocumentSection = section
                 return .json(["said": "Moved."])
             }
-            return .json(["title": documentTitle, "section": section, "to": title, "token": token, "keeps_file": "ada",
+            return .json(["title": notesTitle, "section": section, "to": title, "token": token, "keeps_file": "ada",
                           "gains": after.filter { next in !before.contains { $0["instance"] == next["instance"] } },
                           "loses": before.filter { old in !after.contains { $0["instance"] == old["instance"] } },
                           "changes": after.filter { next in before.contains {
