@@ -56,6 +56,18 @@ struct MacCommandRunnerTests {
         #expect(await eventually(within: .seconds(3)) { kill(pid, 0) == -1 && errno == ESRCH })
     }
 
+    /// Bug: quitting right after turning off forgot the commands that were still ending, and the app was gone first.
+    @Test func quittingAfterTurningOffStillWaits() throws {
+        let runner = MacCommandRunner()
+        _ = try runner.start(.init(id: "one", instance: "example", mode: .ask, command: "/bin/sleep 20; true",
+                                   input: "", timeout: 30))
+        let shell = try #require(runner.process(of: "one"))
+        runner.shutDown()           // turned off
+        runner.shutDown()           // and quit
+        runner.waitUntilEnded()
+        #expect(!shell.isCurrent)
+    }
+
     /// Bug: a command that ran when SHAFT was killed lost its time limit and went on for good.
     @Test func endsWhatRanWhenTheAppWasKilled() async throws {
         let killed = MacCommandRunner()
