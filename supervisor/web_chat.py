@@ -2001,16 +2001,48 @@ def _went_on(chat: dict) -> tuple[set[int], dict[int, str]]:
 def message_began(chat: dict) -> str:
     """Since when what was made is unknown to the operator, though they have spoken again ("" when they know of it): the
     message being answered was said in pieces, or in the car over answers of which they had heard nothing ("ok" then
-    confirms none of them)."""
+    confirms none of them). Not once that Talk was closed, nor for words that say to send."""
+    from . import spoken_words
     seen = [t for t in chat.get("turns") or [] if not (t.get("retried") or t.get("hidden"))]
-    last = k = max((i for i, t in enumerate(seen) if t["role"] == "user"), default=-1)
-    if k < 0:
-        return ""
-    while (k >= 2 and _said_in_car(seen[k]) and seen[k - 1]["role"] != "user" and seen[k - 2]["role"] == "user"
-           and (position := _valid_spoken(seen[k - 1])) and not position["text"].strip()):
-        k -= 2
-    first = seen[k]
-    return (first.get("went_on") or {}).get("began") or ("" if k == last else first.get("sent_at") or first["ts"])
+    began, back = "", False
+    while True:
+        while seen and seen[-1]["role"] != "user":
+            seen.pop()
+        said = []                                  # what one reply answers: often one message
+        while seen and seen[-1]["role"] == "user":
+            said.insert(0, seen.pop())
+        if not said:
+            return began
+        if pieces := next((g["began"] for t in said if (g := t.get("went_on"))), ""):
+            return pieces
+        if back:
+            began = said[0].get("sent_at") or said[0]["ts"]
+        elif any(spoken_words.says_to_send(t.get("shown", "")) for t in said):
+            return ""
+        in_car = all(t.get("via") == "voice" and (t.get("surface") or {}).get("on") == "carplay" for t in said)
+        if not in_car or not seen or seen[-1].get("talk_closed") or _was_heard(seen):
+            return began
+        back = True
+
+
+def _was_heard(turns: list[dict]) -> bool:
+    """Whether anything of the last answer is known to have been heard aloud. Not known, as without a network: no."""
+    answer = turns[-1]
+    if position := _valid_spoken(answer):
+        return bool(position["text"].strip())
+    asked = next((t for t in reversed(turns) if t["role"] == "user"), {})
+    return bool(answer.get("position_reported") or asked.get("heard"))
+
+
+def queued_whole(chat: dict, turn: dict) -> dict:
+    """A message still waiting, as whole(): one said in the car may turn out to complete the one being answered. Until it
+    goes it counts as said with it, so never as newer than what was recorded from its first words."""
+    from . import spoken_words
+    last = next((t for t in reversed(chat.get("turns") or []) if t["role"] == "user"), None)
+    if last is None or not _said_in_car({"role": "user", **turn}) or spoken_words.starts_anew(turn.get("shown", "")):
+        return turn
+    at = (last.get("went_on") or {}).get("began") or last.get("sent_at") or last["ts"]
+    return {**turn, "ts": at, "sent_at": at}
 
 
 def _whole(before: str, turn: dict) -> str:

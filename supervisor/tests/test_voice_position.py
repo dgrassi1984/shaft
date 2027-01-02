@@ -358,7 +358,7 @@ class PositionTest(AppTest):
     def test_words_that_stand_alone_are_never_joined(self):
         """Bug guarded (pre-gate review): "write to Ann that I am coming", then "no", was read as one sentence."""
         self.assertTrue(self.joined("Scrivi ad Anna", "che arrivo"))
-        for second in ("no", "No.", "stop", "Basta!", "ok", "lascia stare", "Lascia stare, grazie", "no, non scriverle", "sì",
+        for second in ("no", "No.", "stop", "Basta!", "ok", "lascia stare", "Lascia stare, grazie", "anzi no", "Lasciamo stare.", "fa niente", "no, non scriverle", "sì",
                        "never mind", "forget it", "wait"):
             with self.subTest(second=second):
                 self.assertFalse(self.joined("Scrivi ad Anna che arrivo", second))
@@ -389,6 +389,54 @@ class PositionTest(AppTest):
         self.assertEqual(web_chat._may_go_on(chat), {})
         web_chat._talked_over(CID, {"why": "speech", "reply": "r0"}, web_chat._warm_requests[CID])   # reported after it
         self.assertEqual(web_chat._may_go_on(chat), {})
+
+    def test_two_words_sent_as_one_confirm_no_unheard_draft(self):
+        """Bug guarded (pre-gate review): "ok" and "thanks", joined while the reply stopped, passed."""
+        chat = self.paused("Write hi to Ann", "")
+        chat["turns"].pop()
+        chat["queued"] = [turn("user", TS, w, shown=w, via="voice", surface=self.CAR, mid=w) for w in ("ok", "thanks")]
+        self.assertTrue(web_chat._flush_queue(chat))
+        self.assertEqual(chat["turns"][-1]["shown"], "ok\n\nthanks")
+        self.assertEqual(web_chat.message_began(chat), TS)
+
+    def test_an_answer_nobody_says_was_heard_counts_as_unheard_in_the_car(self):
+        """Bug guarded (pre-gate review): without a network the app never says what was heard."""
+        chat = self.paused("Write hi to Ann", "ok")
+        answer = chat["turns"][1]
+        del answer["spoken"]
+        self.assertEqual(web_chat.message_began(chat), TS)
+        answer["position_reported"] = True                       # heard to its end
+        self.assertEqual(web_chat.message_began(chat), "")
+        del answer["position_reported"]
+        chat["turns"][0]["heard"] = {"total_s": 3}
+        self.assertEqual(web_chat.message_began(chat), "")
+
+    def test_a_clear_request_or_a_new_talk_ends_the_wait(self):
+        """Bug guarded (pre-gate review): "send that draft", two hours later in another Talk, was refused."""
+        later = {"resumed": 7200}
+        for words in ("send that draft", "manda quella bozza", "mandala pure", "invialo"):
+            with self.subTest(words=words):
+                self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", words, **later)), "")
+        for words in ("ok", "in Italian", "l'hai mandata?", "una domanda"):
+            with self.subTest(words=words):
+                chat = self.paused("Write hi to Ann", words, **later)
+                self.assertEqual(web_chat.message_began(chat), TS)
+                chat["turns"][1]["talk_closed"] = "after"
+                self.assertEqual(web_chat.message_began(chat), "")
+        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "and send it")), TS)     # a piece: the same message
+
+    def test_a_piece_still_queued_is_no_newer_than_its_first_words(self):
+        """Bug guarded (pre-gate review): until it went it counted as words after a correction made from the first piece."""
+        from supervisor import superseded
+        chat = self.paused("Never write to Ann", "")
+        chat["turns"].pop()
+        late = (datetime.fromisoformat(TS) + timedelta(seconds=4)).isoformat()
+        rule = {"when": (datetime.fromisoformat(TS) + timedelta(seconds=1)).isoformat()}
+        for words, want in (("about work", []), ("no", ["no"])):
+            with self.subTest(words=words):
+                chat["queued"] = [turn("user", late, words, shown=words, via="voice", surface=self.CAR, mid="q")]
+                web_chat.save(chat)
+                self.assertEqual([w["text"] for w in superseded.words_since("wisp", rule)], want)
 
     def test_what_was_queued_while_the_reply_stopped_goes_on_too_unless_a_piece_stands_alone(self):
         for pieces, want in ((("for four", "on Friday"), True), (("for four", "no"), False)):
@@ -456,8 +504,8 @@ class PositionTest(AppTest):
         # "ok" over an answer of which nothing was heard is no piece of the message, and confirms nothing of it either.
         self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "ok")), TS)
         self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "in Italian", "thanks")), TS)
-        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "send it", heard="I wrote it.")), "")
-        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "send it", surface={"on": "iphone"})), "")
+        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "ok", heard="I wrote it.")), "")
+        self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", "ok", surface={"on": "iphone"})), "")
 
     def test_a_message_that_goes_on_after_a_pause_in_the_car_is_read_whole(self):
         chat = self.paused("Book the table", "for four", "on Friday")

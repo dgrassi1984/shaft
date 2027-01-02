@@ -128,7 +128,7 @@ def _entries(name: str, as_of: datetime | None) -> list[dict]:
     for chat in web_chat._all_chats(name):
         if chat.get("kind") == web_chat.FROM:       # where he answers what the instance sent outside any thread
             feed = chat["id"]
-        for t in [*(chat.get("turns") or []), *({"role": "user", **q} for q in chat.get("queued") or [])]:
+        for t in [*(chat.get("turns") or []), *({"role": "user", **web_chat.queued_whole(chat, q)} for q in chat.get("queued") or [])]:
             if is_his(t):
                 t = web_chat.whole(t)
                 # sent_at: one that waited in the queue was written before its turn began
