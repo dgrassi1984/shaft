@@ -1925,7 +1925,7 @@ def _access_command(action: str, args: list[str], off: bool, yes: bool, token: s
         if seen["keeps_file"]:
             print(f"{seen['keeps_file']} wrote it and keeps its file, with what is changed in it later")
         if not (yes and token == seen["token"]):
-            raise Refused(("this changed since you looked: " if token else "") + f"to move {seen['title']!r} to {seen['to']} as said here: "
+            raise Refused(("this changed since you looked: " if token and token != seen["token"] else "") + f"to move {seen['title']!r} to {seen['to']} as said here: "
                           f"shaft archive move {' '.join(args)} --yes --seen {seen['token']}")
         aa.move(*args, token)
         print("moved")

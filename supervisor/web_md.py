@@ -35,14 +35,14 @@ from .web_pages import Html, clean
 OPEN, CLOSE = "\ue000", "\ue001"          # placeholder brackets: private-use characters, removed from the input first
 SCHEMES = ("http://", "https://", "mailto:")
 
-# Possessive (*+): it never goes back over a long line to try another split, which took minutes
+# Possessive (*+, ++, ?+): these never go back over a long line to try another split, which took minutes
 _FENCE = re.compile(r"^( {0,3})(`{3,}+|~{3,}+)\s*+([^`\s]*+)[^`]*$")
 _HR = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
-_HEAD = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+_HEAD = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]++([^ \t\n]++(?:[ \t]++(?!#*+[ \t]*+$)[^ \t\n]++)*+|))?+(?:[ \t]++#++)?+[ \t]*+$")
 _QUOTE = re.compile(r"^ {0,3}> ?")
 _ITEM = re.compile(r"^( *)([-*+•]|\d{1,9}[.)])([ \t]+|$)(.*)$")
 _TASK = re.compile(r"^\[([ xX])\][ \t]+")
-_TABLE_SEP = re.compile(r"^ *\|? *:?-+:? *(\| *:?-+:? *)*\|? *$")
+_TABLE_SEP = re.compile(r"^ *+\|?+ *+:?+-++:?+ *+(\| *+:?+-++:?+ *+)*+\|?+ *+$")
 _TABLE_WIDTHS = re.compile(r"^<!--[ \t]*columns:((?:[ \t]*\d{1,3}(?:\.\d+)?%)+)[ \t]*-->$", re.ASCII)
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\n(?![ \t]*\n)(?:[^\n]*\n)*?---[ \t]*(?:\n|\Z)")
 
@@ -97,12 +97,13 @@ _AUTOLINK = re.compile(r"<((?:https?://|mailto:)[^\s<>" + OPEN + CLOSE + r"]+)>"
 # href="…" and break out of the attribute (W16, review 2026-10-24). _BARE excludes them the same way.
 _URL = r"[^\s()<>" + OPEN + CLOSE + r"]"
 _DESTINATION = _URL + r"*(?:\(" + _URL + r"*\)" + _URL + r"*)*"
+_TITLE = r"""(?:[ \t]++(?:"(?:\\.|[^\\"])*+"|'(?:\\.|[^\\'])*+'|\((?:\\.|[^\\()])*+\)))?+[ \t]*+$"""
 _LINK_TEXT = r"(!?)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]"
 _LINK = re.compile(_LINK_TEXT + r"\(\s*<?(" + _DESTINATION + r")>?"
                    r"(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
 _REFERENCE = re.compile(_LINK_TEXT + r"(?:\[([^\[\]]*)\])?")
-_DEFINITION = re.compile(r"^ {0,3}\[(?!\^)((?:\\.|[^\\\[\]]){1,999})\]:[ \t]*(?:<([^<>\s]*)>|(" + _DESTINATION + r"))"
-                         r"""(?:[ \t]+(?:"(?:\\.|[^\\"])*"|'(?:\\.|[^\\'])*'|\((?:\\.|[^\\()])*\)))?[ \t]*$""")
+_DEFINITION = re.compile(r"^ {0,3}\[(?!\^)((?:\\.|[^\\\[\]]){1,999}+)\]:(?:[ \t]*+(?:<([^<>\s]*+)>|(?=\S)("
+                         + _DESTINATION.replace("*", "*+") + r"))" + _TITLE + "|" + _TITLE + ")")
 _BARE = re.compile(r"(?<![\w/@=\"'])(https?://[^\s<>" + OPEN + CLOSE + r"]+)")
 _STRONG = (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), re.compile(r"(?<![\w_])__(?=\S)(.+?)(?<=\S)__(?![\w_])"))
 _EM = (re.compile(r"(?<![*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![*\w])"),

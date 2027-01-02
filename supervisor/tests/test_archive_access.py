@@ -546,6 +546,8 @@ class SectionTest(AccessTest):
             self.assertEqual(self.one(self.id)["section"], self.sec)
             *_, late, _ = told.getvalue().splitlines()
             self.assertIn("changed since you looked", late)
+            run("move", self.id, there, seen=late.split()[-1])     # the same as it was, and only not confirmed
+            self.assertTrue(told.getvalue().splitlines()[-1].startswith("to move "))
         self.assertIn("moved", run("move", self.id, there, yes=True, seen=late.split()[-1]))
         self.assertIn("renamed", run("section", there, "Here"))
         self.assertIn("deleted", run("section", self.sec, off=True))

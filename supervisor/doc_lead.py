@@ -12,7 +12,9 @@ other writers only what changed since it began is taken for its own. Which of tw
 so a text of one that fails later may be a version by then; it never undoes an edit of the operator's.
 
 A job writes no copy: what it publishes comes here by itself (publish), and is brought together with the document from the
-job's own last text that counted, which is kept. So it never meets a draft in the copy, and never undoes an edit.
+job's own last text that counted, which is kept. So it never meets a draft in the copy, and never undoes an edit. That holds
+only for a run that could read nothing from before that text counted: what the document was when each run began is kept
+too (job_begins), as numbers, never as times. A text of any other run waits, whatever its words.
 
 Locks, in this order: runner.run_lock (only to lead) -> doc_comments.decision_lock -> _state (one per instance) -> the
 comments' store -> doc_history.lock -> the archive's own."""
@@ -41,6 +43,7 @@ FRESH_S = 2        # a copy changed this recently may be half written, while a w
 ASIDE_S = 86400    # a file that was the copy is kept this long: a process that outlives its reply may have it open
 MERGE_VERSIONS = 400           # a text from before more versions than these waits
 MERGE_S = 10       # bringing a text together with what was written since may take this long: past it, the text waits
+UNKNOWN = -1       # the number of a version older than any
 CALM_S = 120       # a change that no writer explains is settled once its file was left alone for this long
 
 
@@ -61,6 +64,7 @@ WHY = {
     "unwritten": "a backup was put back, and its file could not be written: this was its last version",
     "asks": "another instance, which may only propose, wrote it",
     "follows": "another instance wrote it, and this document follows its own instance's file",
+    "before": "the scheduled job that wrote it may have read the document as it was before",
     "first": "a scheduled job wrote it without the document as it is: what it wrote before is not known",
 }
 
@@ -138,6 +142,13 @@ def _state(name: str):
             finally:
                 del mine[key]
             return
+
+
+@contextmanager
+def steady(name: str):
+    """No document begins to lead, or ends, for as long as this lasts."""
+    with _state(name) if archive.generation(name) else nullcontext():
+        yield
 
 
 def leading(name: str) -> dict[str, dict]:
@@ -361,10 +372,9 @@ class Writer:
             live, dead = _writers(gen)
             if not live:                                         # what a killed one left is not this one's
                 _settle(self.name, gen, state, live, dead, explained=False)
-            others = [*live, *(json.loads(p.read_text()) for p in dead if p.exists())]
+            others = [*live, *_read(dead)]
             path = _folder("writers", gen) / f"{time.time_ns()}-{secrets.token_hex(4)}.json"
-            _save_json(path, {rel: {**_first([d, *d.get("starts", []), *(o[rel] for o in others if rel in o)]),
-                                    "copy": _sha(self.name, rel)} for rel, d in state.items()})
+            _save_json(path, {rel: {**_oldest(rel, d, others), "copy": _sha(self.name, rel)} for rel, d in state.items()})
             self._f, self._path = path.open("r+"), path
             fcntl.flock(self._f, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
@@ -380,9 +390,8 @@ class Writer:
             with _state(self.name) as (gen, state):
                 live, dead = _writers(gen, mine=self._path)
                 ok = ok or not changed
-                _settle(self.name, gen, state, live, dead if ok else [*dead, self._path], explained=True,
-                        mine=mine)
-                if ok:
+                if _settle(self.name, gen, state, live, dead if ok else [*dead, self._path], explained=True,
+                           mine=mine) and ok:
                     self._path.unlink(missing_ok=True)
         finally:
             self._f.close()
@@ -458,12 +467,13 @@ def _writers(gen: str, mine: Path | None = None) -> tuple[list[dict], list[Path]
 
 # -- settling ---------------------------------------------------------------------------------------------------------
 def _settle(name: str, gen: str, state: dict, live: list[dict], dead: list[Path], *, explained: bool,
-            mine: dict | None = None, skip: set[str] = frozenset()) -> None:
+            mine: dict | None = None, skip: set[str] = frozenset()) -> bool:
     """Bring every leading document and its copy together, not those to `skip` this time. `explained`: a writer just
-    ended, and may have changed them; `mine`: what they were when it began. One document that cannot be settled never costs the others: its copy stays as it
-    is, for the next time."""
+    ended, and may have changed them; `mine`: what they were when it began. One document that cannot be settled never costs
+    the others: its copy stays as it is, for the next time, and where that writer began is kept with it. Whether all that
+    this writer began from is kept or needed no more."""
     _look_aside(name, gen, bool(live))
-    failed, gone = bool(skip), [json.loads(p.read_text()) for p in dead]
+    failed, known, gone = bool(skip), True, _read(dead)
     for rel in [r for r in state if r not in skip]:
         try:
             with doc_history.lock(name, rel):
@@ -474,9 +484,24 @@ def _settle(name: str, gen: str, state: dict, live: list[dict], dead: list[Path]
         except (Exception, SystemExit) as e:                     # noqa: BLE001
             failed = True
             doc_history._log(f"archive: {name}/{docs.DIR}/{rel} could not be settled: {type(e).__name__}: {e}")
+            known = known and _keep_start(gen, state, rel, mine or {})
     if not live and not failed:                                  # all that the killed ones left is settled
         for path in dead:
             path.unlink(missing_ok=True)
+    return known
+
+
+def _keep_start(gen: str, state: dict, rel: str, mine: dict) -> bool:
+    """Where a writer that is gone began, while what it wrote is not settled; whether that is kept."""
+    if rel not in mine or (start := _start(mine[rel])) in (starts := state[rel].get("starts", [])):
+        return True
+    try:
+        state[rel]["starts"] = [*starts, start]
+        _save_json(_file(gen), state)
+        return True
+    except OSError as e:
+        doc_history._log(f"archive: where the last writer of {docs.DIR}/{rel} began is not kept: {e}")
+        return False
 
 
 def _settle_one(name: str, gen: str, state: dict, rel: str, live: list[dict], killed: list[dict], explained: bool,
@@ -519,8 +544,7 @@ def _settle_one(name: str, gen: str, state: dict, rel: str, live: list[dict], ki
         # Another's, or nobody can tell whose, or perhaps half written: settled once the others are done. This writer's
         # start is kept for then, or an edit of the operator's since would be taken for one it had seen.
         if changed:
-            one["starts"] = [*one.get("starts", []), *(b for b in began if b not in one.get("starts", []))]
-            _save_json(_file(gen), state)
+            _keep_start(gen, state, rel, mine)
         return False
     starts = [*one.get("starts", []), *(_start(d[rel]) for d in [*live, *killed] if rel in d), *began]
     start, apart = _from(rows, starts or [_start(one)])
@@ -550,6 +574,15 @@ def _settle_one(name: str, gen: str, state: dict, rel: str, live: list[dict], ki
 def _first(starts: list[dict]) -> dict:
     """The earliest of these. A writer may read a draft of another that is at work, which comes from before its own start."""
     return _start(min(starts, key=lambda s: s["n"]))
+
+
+def _oldest(rel: str, one: dict, others: list[dict]) -> dict:
+    """The earliest version that the copy may have something of, or get it from a writer at work or killed."""
+    return _first([one, *one.get("starts", []), *(o[rel] for o in others if rel in o)])
+
+
+def _read(writers: list[Path]) -> list[dict]:
+    return [json.loads(p.read_text()) for p in writers if p.exists()]
 
 
 def _start(one: dict) -> dict:
@@ -718,23 +751,87 @@ def _job_file(gen: str, one: dict, job: str) -> Path:
     return _folder("jobs", gen) / f"{_job_key(one, job)}.json"
 
 
-def _job_last(name: str, gen: str, rel: str, one: dict, job: str) -> tuple[str, int, int] | None:
-    """The last text of this job that the document has in it, or that the operator discarded, and the numbers of the version
-    that counted then and of the one when it was written, where it waited between the two. Its publication says so itself, in one write with the version: the file is for when history has it
-    no more, and for what made no version."""
+def _job_kept(gen: str, one: dict, job: str) -> dict:
+    """{"text", "n", "since": its last text that counted, and the numbers of the version that did then and of the one when it
+    was written, where it waited between the two, "answers": how many of its texts
+    the operator answered, "start": {"n": the earliest version that what it writes now can come from, "copy": the version
+    that the copy was, and its file, "answers", "source": the digest of its text when it began, "runs"}, "from": the earliest
+    version that its text that waits can come from}, each only where there is one."""
     try:
-        kept = json.loads(_job_file(gen, one, job).read_text())
-        last = kept["text"], kept["n"], kept["since"]
-    except (FileNotFoundError, ValueError, KeyError):
-        last = None
+        return json.loads(_job_file(gen, one, job).read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def _keep_job(gen: str, one: dict, job: str, kept: dict, **new) -> None:
+    _save_json(_job_file(gen, one, job), {"doc": one["doc"], "job": job,
+                                          **{k: v for k, v in {**kept, **new}.items() if v is not None}})
+
+
+def _job_last(name: str, gen: str, rel: str, one: dict, job: str) -> tuple[str, int, int] | None:
+    """The last text of this job that the document has in it, or that the operator answered, and the two numbers of it
+    (_job_kept). Its publication says so itself, in one write with the version: the file is for when history has it
+    no more, and for what made no version."""
+    kept = _job_kept(gen, one, job)
+    last = (kept["text"], kept["n"], kept["since"]) if "text" in kept else None
     row = next((r for r in reversed(doc_history.rows(name, rel)) if r.get("job") == _job_key(one, job)), None)
     if row and (last is None or row["id"] > last[1]) and (text := _base_text(name, rel, row["sha"])) is not None:
         return text, row["id"], row["id"]
     return last
 
 
-def _keep_job_text(gen: str, one: dict, job: str, text: str, n: int, since: int) -> None:
-    _save_json(_job_file(gen, one, job), {"doc": one["doc"], "job": job, "text": text, "n": n, "since": since})
+def job_begins(name: str, rel: str, job: str, source: str | None, resumed: bool = False) -> str:
+    """A run of a job that publishes into this document is about to start: what stands for it, for publish. `source`: the
+    digest of what the job would publish now, "" when there is nothing, None when that is not known. One that failed may
+    have written its text all the same, and the next publishes it: the first of them is the one that counts, until one is
+    over (job_over). `resumed`: it goes on from where one was stopped, which may have begun before the document led."""
+    run = secrets.token_hex(8)
+    if rel in leading(name):
+        with _state(name) as (gen, state):
+            if one := state.get(rel):
+                live, dead = _writers(gen)
+                kept = _job_kept(gen, one, job)
+                start = kept.get("start")
+                if start and any(r.get("run") in start["runs"] for r in doc_history.rows(name, rel)):
+                    start = None                                 # killed once its text was a version, before it said so
+                if start is None:
+                    others, file = [*live, *_read(dead)], _file_id(name, rel)        # before it is read
+                    clean = _sha(name, rel) in ("none", one["base"])
+                    known = source is not None and not resumed
+                    told = clean or "starts" in one or any(rel in o for o in others)
+                    start = {"n": _oldest(rel, one, others)["n"] if known and told else UNKNOWN, "runs": [], "source": source,
+                             "copy": [one["n"], file] if known and clean else None, "answers": kept.get("answers", 0)}
+                _keep_job(gen, one, job, kept, start={**start, "runs": [*start["runs"], run][-50:]})
+    return run
+
+
+def job_over(name: str, rel: str, job: str) -> None:
+    """All that the job wrote until now was published or is the same as before: its next run begins anew."""
+    if rel in leading(name):
+        with _state(name) as (gen, state):
+            if (one := state.get(rel)) and "start" in (kept := _job_kept(gen, one, job)):
+                _keep_job(gen, one, job, kept, start=None)
+
+
+def _file_id(name: str, rel: str) -> list[int]:
+    """Another one after any change of the copy, also one that was taken back."""
+    try:
+        st = os.lstat(docs._path(name, rel))
+        return [st.st_ino, st.st_ctime_ns]
+    except FileNotFoundError:
+        return [0, 0]
+
+
+def _job_from(name: str, rel: str, kept: dict, run: str, sha: str) -> int:
+    """The number of the earliest version that this text of a job can have something of: what the copy was when the run
+    began, if nobody touched it since, else the earliest that a writer at work may have put there. A job may also go on from
+    its own text that waits. UNKNOWN when it began before the operator's last answer, or nobody can tell."""
+    start = kept.get("start")
+    if start is None or run not in start["runs"] or start["answers"] != kept.get("answers", 0) \
+            or start["source"] == sha:                           # it was there already, and no run of the job wrote it
+        return UNKNOWN
+    n = start["copy"][0] if start["copy"] and start["copy"][1] == _file_id(name, rel) else start["n"]
+    return min(n, kept.get("from", n))
 
 
 def _forget_jobs(gen: str, doc: str | None = None) -> None:
@@ -745,39 +842,43 @@ def _forget_jobs(gen: str, doc: str | None = None) -> None:
                 path.unlink()
 
 
-def publish(name: str, rel: str, data: bytes, job: str, before: str = "") -> bool:
+def publish(name: str, rel: str, data: bytes, job: str, before: str = "", run: str = "") -> bool:
     """What a job publishes into a leading document, brought together with it from the job's own last text; False when the
     document does not lead. The copy, and what is not settled in it, is left alone. `before`: the digest of what the job
-    published last, for its first time here."""
+    published last, for its first time here. `run`: what job_begins said, without which the text waits."""
     if rel not in leading(name):
         return False
     with _state(name) as (gen, state):
         if rel not in state:
             return False
         with doc_history.lock(name, rel):
-            one, (sha, current) = state[rel], head(name, rel)
+            one, (sha, current), kept = state[rel], head(name, rel), _job_kept(gen, state[rel], job)
             rows = doc_history.rows(name, rel)
             last, n, since = _job_last(name, gen, rel, one, job) or (None, 0, 0)
             if last is None and (last := _base_text(name, rel, before)) is not None:
-                own = next((r["id"] for r in reversed(rows) if (r["sha"], r["by"]) == (before, name)), 0)
-                # Else the operator took it, or wrote the same: how long before that the job wrote it is not known
-                n, since = own or next((r["id"] for r in rows if r["sha"] == before), 0), own
+                # The operator's where they took it: how long before that the job wrote it is known only of its own
+                n, since = (next((r["id"] for r in reversed(rows) if r["sha"] == before and r["by"] in by), 0)
+                            for by in ((name, "operator"), (name,)))
             if last is not None and last.encode() == data:       # nothing new from it
+                _keep_job(gen, one, job, kept, **{"from": None})
                 _forget_waiting(gen, one, job)
                 return True
-            text, why = data, _unfit(data)
+            text, why, least = data, _unfit(data), _job_from(name, rel, kept, run, docs.sha(data))
             if not why and data != current:
-                text, why = _together(name, rel, one["doc"], rows, last, n, data, since) if last is not None else (data, "first")
+                why = "first" if last is None else "before" if least < n else ""
+                if not why:
+                    text, why = _together(name, rel, one["doc"], rows, last, n, data, since)
             if why:
+                _keep_job(gen, one, job, kept, **{"from": least})                  # first: killed after it, it only waits more
                 pid = propose(name, gen, rel, one["doc"], data, docs.sha((last or "").encode()), sha, why, job, one["era"],
                               _top(name, rel)["n"])
                 _forget_waiting(gen, one, job, pid)       # its newest text has all it has to say
                 return True
             doc_history.record_all(name, rel, [(data, docs.sha(data), name), (text, docs.sha(text), name)],
-                                   ({"apart": True, "job": _job_key(one, job), **({} if text == data else {"alone": True})},
+                                   ({"apart": True, "job": _job_key(one, job), "run": run, **({} if text == data else {"alone": True})},
                                     {"apart": True}))
             top = _top(name, rel)["n"]
-            _keep_job_text(gen, one, job, data.decode(), top, top)
+            _keep_job(gen, one, job, kept, text=data.decode(), n=top, since=top, start=None, **{"from": None})
             _forget_waiting(gen, one, job)
             _catch_up(name, gen, state, rel)
         doc_history.follow_comments(name, rel)
@@ -869,7 +970,8 @@ def deciding(name: str, rel: str):
 def propose(name: str, gen: str, rel: str, doc: str, data: bytes, base: str, sha: str, reason: str, job: str = "",
             era: str = "", n: int = 0, by: str = "") -> str:
     """Set the instance's text aside for the operator. On disk before its copy is replaced. `reason`: a key of WHY. Of a
-    job's: `era`, and the number `n` of the version that counted: once answered, its next may still come from that one. `by`: another instance, whose text it is."""
+    job's: `era`, and the number `n` of the version that counted: what its next has from since then is looked at too. `by`: another
+    instance, whose text it is."""
     folder = _folder("proposals", gen)
     for p in waiting(gen):
         if (p["doc"], p["sha"], p["base"], p["head"], p["job"], p["era"], p["by"]) == (doc, docs.sha(data), base, sha, job, era, by):
@@ -1045,7 +1147,8 @@ def _job_base(name: str, one: dict) -> str | None:
 
 
 def discard(name: str, pid: str) -> None:
-    """It waits no longer. A job goes on from here: of its next text only what is new since this one is looked at."""
+    """It waits no longer. A job goes on from here: of its next text only what is new since this one is looked at, and what a
+    run that is going on now publishes waits."""
     one = _proposal(name, pid)
     _answered(name, one, proposal_text(name, pid))
 
@@ -1054,8 +1157,10 @@ def _answered(name: str, one: dict, data: bytes) -> None:
     with _state(name) as (gen, _):
         _proposal(name, one["id"])                               # or a newer text of its job is there by now
         if one["job"] and not _unfit(data):                      # of an earlier time that it led: nothing reads it then
-            _keep_job_text(gen, one, one["job"], data.decode(),
-                           next((r["id"] for r in reversed(doc_history.rows(name, one["path"]))), 0), one["n"])
+            kept = _job_kept(gen, one, one["job"])
+            _keep_job(gen, one, one["job"], kept, text=data.decode(), answers=kept.get("answers", 0) + 1,
+                      n=next((r["id"] for r in reversed(doc_history.rows(name, one["path"]))), 0), since=one["n"],
+                      **{"from": None})
         _unlink(gen, one["id"])
 
 
