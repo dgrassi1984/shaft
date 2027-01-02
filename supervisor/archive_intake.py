@@ -134,7 +134,8 @@ def refillable(db) -> int:
     archive has."""
     rows = db.execute("SELECT d.id, b.instance, b.generation, b.path FROM document d JOIN binding b ON b.doc=d.id "
                       "JOIN intake i ON i.section=d.section AND i.generation=b.generation WHERE d.trashed IS NULL "
-                      "AND NOT EXISTS (SELECT 1 FROM label WHERE doc=d.id) "
+                      "AND NOT EXISTS (SELECT 1 FROM label WHERE doc=d.id AND by<>'@auto') "
+                      "AND NOT EXISTS (SELECT 1 FROM sorting WHERE doc=d.id AND fixed=1) "
                       "AND NOT EXISTS (SELECT 1 FROM link WHERE doc=d.id OR target=d.id)").fetchall()
     return sum(_whole(db, *row) for row in rows)
 
@@ -182,9 +183,10 @@ def _note(name: str, gen: str) -> None:
 
 
 def state() -> dict:
-    """{"on": whether documents enter by themselves yet, "instances": [{instance, documents, archived, waiting, enters, out}]}.
+    """{"on": whether documents enter by themselves yet, "sorting": archive_sort.state(), "instances": [{instance, documents, archived, waiting, enters, out}]}.
     `enters`: new documents do, where no folder says otherwise. `out`: [{path, title, why, text}] of those that stay out,
     why: left_out, deleted, trash, big, or failed, which `text` tells."""
+    from . import archive_sort
     found, notes = [], _read_notes()
     with archive._db() as db:
         on = archive.Rules(db, "").auto
@@ -219,4 +221,4 @@ def state() -> dict:
             one["left_out"] = [{"kind": k, "path": p} for k, p in db.execute(
                 "SELECT kind, path FROM left_out WHERE generation=? ORDER BY kind DESC, path", (gen,))]
             found.append(one)
-    return {"on": on, "instances": found}
+    return {"on": on, "sorting": archive_sort.state(), "instances": found}

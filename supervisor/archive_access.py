@@ -320,10 +320,10 @@ def _labelled(labels: list[dict], limit: int) -> str:
 
 
 def find(name: str, text: str = "", section: str = "", since: str = "", cursor: str = "", collection: str = "",
-         tag: str = "", person: str = "", dates: str = "") -> str:
-    if not all(isinstance(v, str) for v in (text, section, since, cursor, collection, tag, person, dates)):
+         tag: str = "", person: str = "", dates: str = "", topic: str = "") -> str:
+    if not all(isinstance(v, str) for v in (text, section, since, cursor, topic, collection, tag, person, dates)):
         raise ValueError("every argument is a string")
-    asked = {_asked(kind, v) for kind, v in (("collection", collection), ("tag", tag), ("person", person)) if v}
+    asked = {_asked(kind, v) for kind, v in (("topic", topic), ("collection", collection), ("tag", tag), ("person", person)) if v}
     during = _period(dates) if dates else None
     after = date.fromisoformat(since).isoformat() if since else ""
     words = list(dict.fromkeys(w for t in text.split() if (w := doc_search._fold(t))))
@@ -534,6 +534,8 @@ def label(name: str, doc, add=(), remove=()) -> str:
     add, remove = _named(list(add) if isinstance(add, tuple) else add), _named(list(remove) if isinstance(remove, tuple) else remove)
     if not add and not remove:
         raise ValueError("nothing to add or remove")
+    if any(kind == "topic" for kind, *_ in add + remove):
+        raise ValueError("a document's topic is the archive's own and the operator's: use a collection or a tag")
     with _describing(name, doc) as (db, _):
         for one in remove:
             archive_about.take_off(db, doc, one, name)

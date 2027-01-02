@@ -16,7 +16,7 @@ from pathlib import Path
 from . import core, docs
 
 FORMAT = "shaft-document-archive"
-VERSION = 3                        # written as 1 or 2 while nothing entered by itself (1: nor labels and links): an older SHAFT reads that
+VERSION = 4                        # written as 1 to 3 while nothing in it needs more (archive.SCHEMA): an older SHAFT reads that
 MAX_TEXT = 64 * 1024 ** 2             # over all that one document's history may hold
 MAX_MANIFEST = 1024 ** 3
 MANIFEST = "manifest.json"
@@ -42,12 +42,14 @@ SCALARS = {
     "label": dict(doc="doc", kind="label", fold="str", name="str", by="str", at="time", off="flag"),
     "link": dict(id="lnk", doc="doc", target="doc", kind="link", rev="?rev", exact="str", prefix="str", suffix="str",
                  start="int", by="str", at="time", off="flag"),
+    "sorting": dict(doc="doc", sha="?sha", rules="int", tries="int", title="str", about="str", working="flag", fixed="flag", at="time"),
 }
-LABELS = ("collection", "tag", "person", "date")
+LABELS = ("topic", "collection", "tag", "person", "date")
 LEAVES = {"folder": "folder", "document": "path"}
 LINKS = ("related", "revises", "cites")
 DATE = re.compile(r"[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?")
 MAX_NAME = 80
+MAX_ABOUT = 300
 MAX_WORDS = 2000                   # as a comment's passage
 README = """# SHAFT document archive
 
@@ -149,6 +151,12 @@ def labelled(kind: str, fold: str, name: str) -> bool:
         return False
 
 
+def sorted_as(title: str, about: str) -> bool:
+    """Whether a document's readable title and what it says in short are as archive_sort keeps them: one line, or nothing."""
+    return all(len(text) <= most and " ".join(text.split()) == text and (not text or text.isprintable())
+               for text, most in ((title, MAX_NAME), (about, MAX_ABOUT)))
+
+
 def linked(kind: str, rev: str | None, exact: str, prefix: str, suffix: str, start: int, there: bool) -> bool:
     """Whether a link says what one of its kind does: only a citation has words, and none of a document that is gone."""
     return (kind in LINKS and bool(exact.strip()) == (rev is not None) == (kind == "cites" and there)
@@ -157,6 +165,7 @@ def linked(kind: str, rev: str | None, exact: str, prefix: str, suffix: str, sta
 
 def _about(doc: dict, titles: dict[str, str]) -> bytes:
     lines = ["# Labels and links\n"]
+    lines += [f"{text}\n" for key in ("title", "about") if (text := (doc.get("sorting") or {}).get(key))]
     lines += [f"- {row['kind']}: {row['name']}" for row in doc["labels"] if not row["off"]]
     for row in doc["links"]:
         if not row["off"]:
@@ -167,7 +176,7 @@ def _about(doc: dict, titles: dict[str, str]) -> bytes:
 
 
 def _has_about(doc: dict) -> bool:
-    return bool(doc.get("labels") or doc.get("links"))
+    return bool(doc.get("labels") or doc.get("links") or (row := doc.get("sorting")) and (row["title"] or row["about"]))
 
 
 def _mkdir(path: Path) -> None:
@@ -381,7 +390,7 @@ def _manifest(data: bytes) -> dict:
         raise Invalid(f"{MANIFEST} was made by a newer SHAFT.")
     _shape(rows, dict(format="str", version="int", exported="time", sections="list", documents="list",
                       folders="list", excluded_paths="list", deleted="list", **(
-                          dict(intake="list", left_out="list") if isinstance(rows, dict) and rows.get("version") == 3 else {})), "archive")
+                          dict(intake="list", left_out="list") if isinstance(rows, dict) and rows.get("version") in (3, 4) else {})), "archive")
     if rows["format"] != FORMAT or not 1 <= rows["version"] <= VERSION:
         _bad("format or version")
     for table in ("intake", "left_out") if rows["version"] > 2 else ():
@@ -393,7 +402,7 @@ def _manifest(data: bytes) -> dict:
     _list(rows["excluded_paths"], "excluded")
     _list(rows["deleted"], "tombstone")
     _list(rows["documents"], "document", binding="dict", comments="list", revisions="list",
-          **(dict(labels="list", links="list") if rows["version"] > 1 else {}))
+          **(dict(labels="list", links="list") if rows["version"] > 1 else {}), **(dict(sorting="dict") if rows["version"] > 3 else {}))
     return rows
 
 
@@ -457,6 +466,12 @@ def _references(rows: dict) -> None:
             _bad("label or link document")
         if not all(labelled(r["kind"], r["fold"], r["name"]) for r in doc["labels"]):
             _bad("label")
+        if sum(r["kind"] == "topic" and not r["off"] for r in doc["labels"]) > 1:
+            _bad("topic")
+        if row := doc.get("sorting"):
+            _shape(row, SCALARS["sorting"], "sorting")
+            if row["doc"] != doc["id"] or not sorted_as(row["title"], row["about"]):
+                _bad("sorting")
         for row in doc["links"]:
             there = row["target"] in texts
             if row["id"] in links or row["target"] == doc["id"] or not there and row["target"] not in deleted \

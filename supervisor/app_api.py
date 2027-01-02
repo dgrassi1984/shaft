@@ -2513,7 +2513,7 @@ def _archive(req: Request) -> Response:
     for section in found["sections"]:
         section["readers"] = archive_access.readers(held, section["id"], section["private"])
     at, plain = found["backup"]["at"], {"leads": False, "waiting": []}
-    return _json(200, {**found, "can_lead": True, "can_share": True, "can_label": True, "can_leave_out": True,
+    return _json(200, {**found, "can_lead": True, "can_share": True, "can_label": True, "can_leave_out": True, "can_sort": True,
                        # those that see all of it, and every section made later. everything: also what enters by itself
                        "readers": [{"instance": n, "level": level, "everything": archive_access.ALL in mine} for n, mine in held.items()
                                    if (level := mine.get(archive_access.ALL) or mine.get(archive_access.BEFORE))],
@@ -2692,6 +2692,17 @@ def _archive_label(req: Request) -> Response:
         asked[key] = [(r["kind"], r["name"]) for r in rows]
     with _archive_refusals():
         return _json(200, {"labels": archive_about.change_labels(_str(data, "id", ""), **asked)})
+
+
+def _archive_working(req: Request) -> Response:
+    """POST: whether a document is a working note of its instance. What the operator says stays."""
+    from . import archive_sort
+    data = _body(req)
+    if type(data.get("working")) is not bool:
+        raise Refusal(400, "bad_request", "working is true or false.")
+    with _archive_refusals():
+        archive_sort.set_working(_str(data, "id", ""), data["working"])
+        return _said("Done.")
 
 
 def _archive_label_rename(req: Request) -> Response:
@@ -5899,6 +5910,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/archive/section", {"POST": _archive_section}),
     (r"/archive/find", {"GET": _archive_find}),
     (r"/archive/label", {"POST": _archive_label}),
+    (r"/archive/working", {"POST": _archive_working}),
     (r"/archive/label/rename", {"POST": _archive_label_rename}),
     (r"/archive/link", {"POST": _archive_link}),
     (r"/archive/link/remove", {"POST": _archive_unlink}),

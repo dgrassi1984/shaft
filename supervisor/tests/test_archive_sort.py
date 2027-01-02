@@ -1,0 +1,308 @@
+"""The archive sorts itself (archive_sort.py): with each instance's own model, and never over what the operator said."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+from supervisor import archive, archive_about as about, archive_access as aa, archive_intake as intake, archive_sort as sort, core
+from supervisor.tests import test_archive_intake
+
+
+class Base(test_archive_intake.Base):
+    def setUp(self):
+        super().setUp()
+        self.models = {"wisp": "openrouter/a", "moth": "openrouter/a", "newt": "claude-x"}
+        self.asked, self.said = [], {}
+        self.enter(mock.patch.object(core, "instance_config", lambda n: {"LLM_BASE_URL": "broker", "LLM_MODEL": self.models.get(n, "")}))
+        self.enter(mock.patch.object(sort, "_ask", self.answer))
+
+    def enter(self, patch):
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def answer(self, name, text):
+        question = json.JSONDecoder().raw_decode(text)[0]
+        self.asked.append((name, question))
+        return json.dumps({"documents": [{"n": d["n"], **self.one(d["file"])} for d in question["documents"] if self.one(d["file"])]})
+
+    def one(self, path):
+        said = self.said.get(path, {})
+        return said if said is None else {"title": "A title", "about": "What it says.", "topic": "Home", "tags": ["roof"], "people": ["Ada"],
+                                          "dates": ["2026-05"], "working": False, **said}
+
+    def sorted(self, **said):
+        self.said.update({f"{k}.md": v for k, v in said.items()})
+        self.fill()
+        sort.run()
+
+    def labels(self, path, name="wisp"):
+        return {(one["kind"], one["name"], one["by"]) for one in self.of(name)[path]["labels"]}
+
+    def topic(self, path, name="wisp"):
+        return next((n for k, n, _ in self.labels(path, name) if k == "topic"), None)
+
+    def again(self):
+        with archive._db(write=True) as db:
+            db.execute("UPDATE sorting SET rules=0")
+        sort.run()
+
+
+class SortTest(Base):
+    def test_every_document_gets_a_topic_a_title_and_labels(self):
+        self.doc("a\n", "roof-quotes.md")
+        self.doc("b\n", "log.md")
+        self.sorted(log={"working": True, "topic": ""})
+        one = self.of("wisp")["roof-quotes.md"]
+        self.assertEqual([one[k] for k in ("shown_title", "about", "working", "sorted", "title")],
+                         ["A title", "What it says.", False, True, "roof-quotes.md"])
+        self.assertEqual(self.labels("roof-quotes.md"), {("topic", "Home", "@auto"), ("tag", "roof", "@auto"),
+                                                         ("person", "Ada", "@auto"), ("date", "2026-05", "@auto")})
+        self.assertTrue(self.of("wisp")["log.md"]["working"])
+        self.assertIsNone(self.topic("log.md"))
+        self.assertEqual(sort.state(), {"waiting": 0, "held": []})
+        sort.run()
+        self.assertEqual(len(self.asked), 1)                       # and none of it twice
+
+    def test_until_then_its_files_name_is_shown_as_words_and_the_operators_name_wins(self):
+        self.doc("a\n", "roof-quotes_2026.md")
+        self.fill()
+        self.assertEqual(self.of("wisp")["roof-quotes_2026.md"]["shown_title"], "Roof quotes 2026")
+        self.assertEqual(sort.shown({"title": "A title", "about": "", "working": 0, "rules": 1}, "My roof", "a/b.md")["shown_title"], "My roof")
+
+    def test_an_instances_documents_go_to_its_own_model_with_nothing_of_another_providers(self):
+        for name in ("moth", "newt"):
+            self.instance(name)
+            self.doc(f"{name}\n", f"{name}.md", name)
+        self.doc("wisp\n", "wisp.md")
+        self.sorted(wisp={"topic": "Health"}, newt={"topic": "Money"}, moth={"topic": "Travel"})
+        self.assertEqual({(n, d["file"]) for n, q in self.asked for d in q["documents"]}, {(n, f"{n}.md") for n in ("wisp", "moth", "newt")})
+        self.asked.clear()
+        self.again()
+        self.assertEqual({n: q["topics"] for n, q in self.asked}, {"moth": ["Health", "Travel"], "wisp": ["Health", "Travel"], "newt": ["Money"]})
+
+    def test_the_model_sees_the_beginning_without_secrets(self):
+        self.doc("token: abcdefgh12345\n" + "x" * 9000, "a.md")
+        self.sorted()
+        text = self.asked[0][1]["documents"][0]["text"]
+        self.assertLessEqual(len(text), sort.EXCERPT + 20)
+        self.assertNotIn("abcdefgh12345", text)
+
+    def test_sorting_gives_nobody_access(self):
+        self.instance("moth")
+        self.doc("a\n", "a.md")
+        self.fill()
+        before = aa.everyone()
+        self.sorted()
+        self.assertEqual(aa.everyone(), before)
+        self.assertEqual(aa.readers(before, self.of("wisp")["a.md"]["section"], True), [])
+
+    def test_a_changed_document_is_sorted_again_after_a_week(self):
+        self.save("a\n")
+        self.doc("a\n")                                            # left alone for a while
+        self.sorted()
+        self.save("b\n")
+        self.doc("b\n")
+        archive._taken.clear()
+        archive.sync("wisp")
+        sort.run()
+        self.assertEqual(len(self.asked), 1)
+        with archive._db(write=True) as db:
+            db.execute("UPDATE sorting SET at=?", ((datetime.now(timezone.utc) - timedelta(days=8)).isoformat(),))
+        self.sorted(plan={"topic": "Travel", "tags": ["sea"]})
+        self.assertEqual((self.topic("plan.md"), {n for k, n, _ in self.labels("plan.md") if k == "tag"}), ("Travel", {"sea"}))
+
+
+class OperatorTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.doc("a\n", "a.md")
+        self.doc("b\n", "b.md")
+        self.sorted()
+        self.a = self.of("wisp")["a.md"]["id"]
+
+    def test_their_topic_stays_and_there_is_one(self):
+        about.change_labels(self.a, [("topic", "House")], [])
+        self.again()
+        self.assertEqual({one for one in self.labels("a.md") if one[0] == "topic"}, {("topic", "House", "operator")})
+        self.assertEqual(self.topic("b.md"), "Home")
+        self.assertIn("House", self.asked[-1][1]["topics"])
+
+    def test_what_they_took_off_stays_off(self):
+        about.change_labels(self.a, [], [("topic", "Home"), ("tag", "roof")])
+        self.said["a.md"] = {"topic": "Travel", "tags": ["sea"]}
+        self.again()
+        self.assertEqual({k for k, *_ in self.labels("a.md")}, {"person", "date"})
+
+    def test_a_topic_they_renamed_is_not_made_again(self):
+        about.rename("topic", "Home", "House")
+        self.doc("c\n", "c.md")
+        self.sorted()
+        self.assertIsNone(self.topic("c.md"))
+        self.assertEqual((self.asked[-1][1]["topics"], self.asked[-1][1]["names_to_avoid"]), (["House"], ["Home"]))
+        self.assertEqual({self.topic("a.md"), self.topic("b.md")}, {"House"})
+
+    def test_what_they_say_of_a_working_note_stays(self):
+        sort.set_working(self.a, True)
+        self.again()
+        self.assertTrue(self.of("wisp")["a.md"]["working"])
+        sort.set_working(self.a, False)
+        self.said["a.md"] = {"working": True}
+        self.again()
+        self.assertFalse(self.of("wisp")["a.md"]["working"])
+        self.assertEqual(self.of("wisp")["a.md"]["shown_title"], "A title")
+
+    def test_a_correction_made_while_the_model_thinks_stays(self):
+        def slow(name, text):
+            about.change_labels(self.a, [("topic", "House")], [])
+            return self.answer(name, text)
+        with mock.patch.object(sort, "_ask", slow):
+            self.again()
+        self.assertEqual(self.topic("a.md"), "House")
+
+
+class FailureTest(Base):
+    def test_what_the_model_leaves_out_is_asked_again_and_then_let_be(self):
+        self.doc("a\n", "a.md")
+        self.doc("b\n", "b.md")
+        self.sorted(b=None)
+        self.assertEqual((self.of("wisp")["a.md"]["sorted"], self.topic("b.md"), sort.state()["waiting"]), (True, None, 0))
+        self.assertEqual(sum(any(d["file"] == "b.md" for d in q["documents"]) for _, q in self.asked), sort.TRIES)
+
+    def test_one_that_spoils_the_answer_does_not_hold_the_others(self):
+        for i in range(5):
+            self.doc(f"{i}\n", f"{i}.md", age=1000 + i)
+        good = self.answer
+        with mock.patch.object(sort, "_ask", lambda n, t: "no" if '"2.md"' in t else good(n, t)):
+            self.fill()
+            sort.run()
+        self.assertEqual({p for p, d in self.of("wisp").items() if d["about"]}, {"0.md", "1.md", "3.md", "4.md"})
+        self.assertEqual(sort.state()["waiting"], 0)
+
+    def test_odd_answers_are_cleaned_or_dropped(self):
+        self.doc("a\n", "a.md")
+        self.sorted(a={"title": "T\n\n" + "word " * 60, "about": "x\ty " * 200, "topic": "z" * 200, "tags": [3, "", "ok", "OK"] + [str(i) for i in range(90)],
+                       "dates": ["soon", "2026-02-31", "2026"]})
+        one = self.of("wisp")["a.md"]
+        self.assertLessEqual(len(one["shown_title"]), 80)
+        self.assertLessEqual(len(one["about"]), 300)
+        self.assertIsNone(self.topic("a.md"))
+        self.assertEqual({n for k, n, _ in self.labels("a.md") if k == "date"}, {"2026"})
+        self.assertEqual(len([1 for k, *_ in self.labels("a.md") if k == "tag"]), sort.MAX_TAGS)
+        archive.verify(archive._path())
+
+    def test_a_model_that_cannot_be_asked_says_why_and_another_is_never_taken(self):
+        self.instance("moth")
+        self.doc("a\n", "a.md")
+        self.doc("m\n", "m.md", "moth")
+        self.fill()
+        good = self.answer
+
+        def one_down(name, text):
+            if name == "wisp":
+                raise sort.Wait("its model did not answer: it is asked again in half an hour")
+            return good(name, text)
+        with mock.patch.object(sort, "_ask", one_down):
+            sort.run()
+        self.assertEqual([n for n, _ in self.asked], ["moth"])
+        self.assertEqual([(h["instance"], h["why"][:24]) for h in sort.state()["held"]], [("wisp", "its model did not answer")])
+        children = {}
+        sort._next = 0.0
+        sort.tick(children, mock.Mock())
+        self.assertEqual(children, {})
+        self.models["moth"] = ""
+        self.assertRaises(sort.Wait, sort._may, "moth")
+
+    def test_a_days_share_and_a_pause_hold_it(self):
+        self.doc("a\n", "a.md")
+        self.fill()
+        today = datetime.now().isoformat()
+        with mock.patch.object(sort.ledger, "spend", lambda path, who: [(today, None)] * sort.CALLS), \
+                mock.patch.object(sort.cloudllm, "USAGE", archive._path()):
+            self.assertIn("used up", sort.state()["held"][0]["why"])
+        with mock.patch.object(core, "paused", lambda n: True):
+            self.assertEqual(sort.run(), 0)
+        self.assertEqual(self.asked, [])
+
+    def test_a_machine_of_the_operators_waits_for_who_thinks_on_it(self):
+        from supervisor import runner
+        self.instance("moth")
+        local = {"LLM_BASE_URL": "http://127.0.0.1:8080/v1", "LLM_MODEL": "m"}
+        with mock.patch.object(core, "instance_config", lambda n: local), mock.patch.object(runner, "is_busy", lambda n: n == "moth"):
+            self.assertRaisesRegex(sort.Wait, "busy", sort._may, "wisp")
+
+    def test_the_scheduler_starts_one_child_when_something_is_due(self):
+        self.doc("a\n", "a.md")
+        self.fill()
+        children, start = {}, mock.Mock()
+        sort._next = 0.0
+        sort.tick(children, start)
+        sort._next = 0.0
+        sort.tick(children, start)
+        start.assert_called_once_with(["archive", "sort"])
+
+
+class AskTest(test_archive_intake.Base):
+    def route(self, url="broker", model="openrouter/a"):
+        return mock.patch.object(core, "instance_config", lambda n: {"LLM_BASE_URL": url, "LLM_MODEL": model})
+
+    def test_the_same_provider_as_the_instance_and_under_a_name_of_its_own(self):
+        reply = {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}
+        with self.route(), mock.patch.object(sort.cloudllm, "complete", return_value=reply) as call, mock.patch.object(core, "secrets_env", dict):
+            self.assertEqual(sort._ask("wisp", "x"), "{}")
+        self.assertEqual((call.call_args[0][0], call.call_args[0][1]["model"]), ("wisp@archive", "openrouter/a"))
+        with self.route(model="codex/x"), mock.patch.object(sort.planchannel, "channel_for") as channel, \
+                mock.patch.object(sort.planchannel, "efforts", return_value=(("low", "high"), None)):
+            channel.return_value.complete.side_effect = sort.planchannel.ChannelFailure("the words of a document")
+            with self.assertRaises(sort.Wait) as e:
+                sort._ask("wisp", "x")
+        self.assertNotIn("words", str(e.exception))
+        channel.return_value.close.assert_called_once()
+
+    def test_an_address_that_is_not_this_macs_gets_nothing(self):
+        for url in ("http://example.com:8080/v1", "https://127.0.0.1:8080/v1", "http://127.0.0.1:1/v1", "http://127.0.0.1@example.com:8080/v1"):
+            with self.subTest(url), self.route(url, "m"), mock.patch.object(sort.urllib.request, "urlopen") as opened:
+                self.assertRaises(sort.Wait, sort._ask, "wisp", "x")
+                opened.assert_not_called()
+
+
+class KeptTest(Base):
+    def test_it_comes_back_from_an_export_and_an_older_shaft_reads_an_archive_without_it(self):
+        self.doc("a\n", "a.md")
+        self.fill()
+        early = self.base / "early"
+        archive.export(early)
+        self.assertEqual(json.loads((early / "manifest.json").read_text())["version"], 3)
+        sort.run()
+        doc = self.of("wisp")["a.md"]
+        about.change_labels(doc["id"], [("topic", "House")], [])
+        kept, late = self.of("wisp")["a.md"]["labels"], self.base / "late"
+        archive.export(late)
+        self.assertEqual(json.loads((late / "manifest.json").read_text())["version"], 4)
+        self.assertIn("A title", (late / "history" / doc["id"] / "about.md").read_text())
+        archive.check_folder(late)
+        archive._path().unlink()
+        archive.restore_folder(late)
+        back = self.of("wisp")["a.md"]
+        self.assertEqual([back[k] for k in ("shown_title", "about", "labels")], ["A title", "What it says.", kept])
+        self.assertEqual(self.topic("a.md"), "House")
+
+    def test_a_document_deleted_for_good_leaves_nothing_of_it(self):
+        self.doc("a\n", "a.md")
+        self.sorted()
+        doc = self.of("wisp")["a.md"]["id"]
+        archive.trash(doc, True)
+        archive.purge(doc)
+        with closing(sqlite3.connect(archive._path())) as db:
+            self.assertEqual([db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("sorting", "label")], [0, 0])
+
+    def test_what_was_only_sorted_by_itself_can_enter_again(self):
+        self.doc("a\n", "a.md")
+        self.sorted()
+        with archive._db() as db:
+            self.assertEqual(intake.refillable(db), 1)
+        sort.set_working(self.of("wisp")["a.md"]["id"], True)
+        with archive._db() as db:
+            self.assertEqual(intake.refillable(db), 0)

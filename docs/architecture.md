@@ -468,9 +468,26 @@ and an older SHAFT then only reads it.
 
 Deleting an instance first takes in what had not entered yet, unless the operator left it out.
 
+#### How it is sorted
+
+`archive_sort.py` gives every document a topic, a title one can read, a sentence on what it says and a few labels, and tells
+the working notes of an instance from what the operator would open. The model is the one the document's own instance thinks
+on, through the same provider and account: a document's text never goes to a provider that did not have it, and when that
+model cannot be asked the documents wait, with the reason in `state`. It reads the first 4,000 characters, without what looks
+like a key. It is told only the topics of documents whose instances use the same provider.
+
+It is a child of the scheduler, a minute or so at a time. It stops at a number of calls and dollars a day for each instance
+(`SHAFT_ARCHIVE_SORT_USD`) and at the instance's own daily limit, and never takes a local or self-hosted model while an
+instance thinks on it. Its use is recorded as `<name>@archive`. A document that changed is sorted again after a week.
+
+The operator's hand wins. A kind of label they touched on a document is never written there again by itself, a topic they
+renamed or took away is not made again, and what they said of a working note stays. Its own labels are `@auto`. An instance
+finds documents by topic but cannot change one. A topic gives no access. The archive goes to version 4 with the first
+document sorted.
+
 #### Labels, links and citations
 
-`archive_about.py` keeps what describes a document (collections, tags, people, dates) and what joins two: related,
+`archive_about.py` keeps what describes a document (its one topic, collections, tags, people, dates) and what joins two: related,
 revises, cites. A collection is the documents with its label, so an empty one does not exist. None of it gives access.
 A citation has the words and the very revision they were in. Where they are today is worked out when asked, from one
 version to the next as for a comment (`comment_place.py`), and never written over the citation.
