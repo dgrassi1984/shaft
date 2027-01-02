@@ -26,7 +26,7 @@ import sys
 import uuid
 from dataclasses import replace
 
-from . import agent, background, clock, corrections, images, loopguard, memory, prompts, recovery, surprises, writes
+from . import agent, background, cards, clock, corrections, images, loopguard, memory, prompts, recovery, surprises, writes
 from .llm import OPENING as SESSION_OPENING, Client, LLMError
 from .live import QUEUED_RULE, archive_inbox, is_queued, read_whole
 from .state import State, _atomic_write
@@ -179,7 +179,8 @@ class JsonView:
     def __init__(self, inp=None, out=None):
         self.inp, self.out = inp or sys.stdin, out or sys.stdout
         self.reasoning = 0
-        self.calls: list[list] = []  # what this reply's tools began: [the call, how it ended ("" while it runs)]
+        self.calls: list[list] = []  # what this reply began and may have done: [the call, how it ended]
+        self.call = None             # ... the one running now
         self.reopened = False        # a call of this reply opened a new model session (usage)
         self.sessionless = False     # ... or was answered without one: the plan failed and its fallback answered
 
@@ -232,15 +233,21 @@ class JsonView:
         self._emit(type="retry", old=old, new=new)
 
     def tool_start(self, name: str, args: str) -> None:
-        self.calls.append([f"{name} {_brief(args, 300)}".strip(), ""])
+        acts = name != "plan_reply" and not loopguard.only_reads(name, args)
+        self.call = [f"{name} {_brief(args, 300)}".strip(), ""] if acts else None
+        if acts:
+            self.calls.append(self.call)
         self._emit(type="tool_start", name=name, args=_brief(args, 300))
 
     def tool_end(self, name: str, args: str, ok: bool, result: str, wrote=False) -> None:
         """`wrote`: what the call wrote in notes/docs/ and notes/artifacts/ (writes.moved), None when that could not
         be seen; left out by a caller that does not look."""
         self.reasoning = 0
-        if self.calls:
-            self.calls[-1][1] = "done" if ok else f"failed: {_brief(result, 200)}"
+        if self.call and result.startswith((cards.HELD, agent.NOT_RUN)):
+            self.calls.remove(self.call)
+        elif self.call:
+            self.call[1] = "done" if ok else f"failed: {_brief(result, 200)}"
+        self.call = None
         self._emit(type="tool_end", name=name, args=_brief(args, 300), ok=ok, brief=_brief(result, 200),
                    **({} if wrote is False else {"wrote": wrote}))
 
@@ -686,17 +693,17 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
 
 def _stopped_calls(held: dict | None) -> str:
     """What the replies cut short right before this message had begun. The apps show only what reached them before the
-    Stop, and a message often goes on with the one whose reply it stopped: asked again, it was done again."""
+    Stop, and a message often goes on with the one whose reply it stopped: asked again, it was done again. Calls that only read, or that were held and not run, are left out (JsonView.calls)."""
     calls = (held or {}).get("stopped_calls") or []
     if not calls:
         return ""
     lines = [f"- {call}: {how or 'no result known, it may have been done'}" for call, how in calls[-STOPPED_CALLS_TOLD:]]
     if len(calls) > STOPPED_CALLS_TOLD:
-        lines.insert(0, f"- {len(calls) - STOPPED_CALLS_TOLD} earlier calls")
+        lines.insert(0, f"- {len(calls) - STOPPED_CALLS_TOLD} earlier calls, which I can no longer name")
     return prompts.STOPPED_CALLS.format(calls="\n".join(lines))
 
 
-STOPPED_CALLS_TOLD = 12
+STOPPED_CALLS_TOLD = 20
 
 
 def _inbox_names(state: State) -> set[str]:

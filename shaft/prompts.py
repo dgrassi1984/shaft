@@ -559,8 +559,8 @@ TONE_NOTE = ("\n\nYour voice can shape how it says each sentence, and speech whe
              "semicolons or lists. Stay yourself: no acting, no enthusiasm you do not mean.")
 
 # With the message after a reply that was cut short (talk._stopped_calls).
-STOPPED_CALLS = ("My reply just before this message was cut short. The conversation does not show what it had started, which is "
-                 "this, in order:\n{calls}\nWhat only reads I may read again. I do none of the rest a second time because this "
+STOPPED_CALLS = ("My latest work in this conversation was cut short before I answered. The conversation may not show what I had "
+                 "started, which is this, in order:\n{calls}\nI do none of it a second time because this "
                  "message repeats the one before or goes on with it, only if the operator plainly wants it done twice. "
                  "Where no result is known, I check what was done first, and ask if I cannot.")
 

@@ -82,7 +82,7 @@ class StoppedCallsTest(unittest.TestCase):
             for name, args, ok in calls:
                 view.tool_start(name, args)
                 if ok is not None:
-                    view.tool_end(name, args, ok, "ERROR: no" if not ok else "sent")
+                    view.tool_end(name, args, bool(ok), ok if isinstance(ok, str) else "sent" if ok else "ERROR: no")
             return None if stopped else SimpleNamespace(content="Done.", said="", tool_calls=[], reasoning="", usage={})
         with mock.patch.object(talk, "_respond", respond):
             talk.answer(self.cfg, self.state, None, {"messages": [{"role": "user", "content": "Write to Ann"}], "voice": True}, self.held)
@@ -93,7 +93,7 @@ class StoppedCallsTest(unittest.TestCase):
         told = self.reply()
         self.assertIn('- send_message {"text": "Hi"}: done', told)
         self.assertIn('- remind {"at": "noon"}: no result known, it may have been done', told)
-        self.assertIn("I do none of the rest a second time", told)
+        self.assertIn("I do none of it a second time", told)
         self.assertNotIn("send_message", self.reply())           # said once
 
     def test_replies_stopped_in_a_row_are_told_together(self):
@@ -102,6 +102,16 @@ class StoppedCallsTest(unittest.TestCase):
         told = self.reply()
         self.assertIn("- send_message {}: done", told)
         self.assertIn("- remind {}: failed: ERROR: no", told)
+
+    def test_a_call_that_was_held_or_only_read_is_not_said_to_be_done(self):
+        """Bug guarded (Codex review): a message held before it ran was told as done, and so never sent; and a dozen reads
+        pushed the one call that mattered out of the list."""
+        self.reply(("send_message", "{}", True), *[("read_file", '{"path": "a.md"}', True)] * 30,
+                   ("remind", "{}", f"{talk.cards.HELD} look first"), stopped=True)
+        told = self.reply()
+        self.assertIn("- send_message {}: done", told)
+        for left_out in ("read_file", "remind", "earlier calls"):
+            self.assertNotIn(left_out, told)
 
     def test_nothing_is_said_when_nothing_was_begun_or_the_reply_ended(self):
         self.reply(stopped=True)
