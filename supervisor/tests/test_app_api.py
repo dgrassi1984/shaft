@@ -2754,7 +2754,7 @@ class DocsTest(AppTest):
         post("working", {"id": "doc_x", "working": True}, 404, "not_found")
         for shown in (self.get(f"/app/v1/archive/doc?id={a}"), next(d for d in self.get("/app/v1/archive")["documents"] if d["id"] == a)):
             self.assertEqual([shown[k] for k in ("shown_title", "about", "working", "sorted")], ["Plan", None, True, False])
-        self.assertEqual(set(self.get("/app/v1/archive/intake")["sorting"]), {"waiting", "held"})
+        self.assertEqual(set(self.get("/app/v1/archive/intake")["sorting"]), {"waiting", "minutes", "held"})
         sha = self.get(f"/app/v1/archive/doc?id={b}")["sha"]
         quote = {"exact": "roof is red", "prefix": "the ", "suffix": "", "start": 4}
         cite = {"id": a, "to": b, "kind": "cites", "anchor": quote}
