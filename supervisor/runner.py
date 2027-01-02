@@ -1112,6 +1112,9 @@ def _snapshot(root: Path, code=_READ) -> dict:
             "core": _core_of(pers), "started": datetime.now(), "marks": redact.marks(root)}
 
 
+UNREAD_STORE_DAYS = 3      # how far back secrets are looked for when the mind's last commit cannot be read
+
+
 def _scrub_mind(name: str, root: Path, before: dict):
     """Secret values and credential fields out of what the run wrote to its mind, before it is committed (#104), out of
     what replies left to this commit, and out of all that no commit holds yet: a run that crashed left it. A failure is logged, never the run's end. Returns the last look
@@ -1121,8 +1124,8 @@ def _scrub_mind(name: str, root: Path, before: dict):
     try:
         at, sizes = mind.committed(name, [JOURNAL, "memory/episodes"]) or (datetime(2000, 1, 1), {})
         since, marks = min(since, at), {p: min(n, (marks or {}).get(p, n)) for p, n in sizes.items()}
-    except Exception as e:                       # the files are read whole then
-        marks = {}
+    except Exception as e:      # then the journal is read whole, with the episodes and messages of the last few days:
+        since, marks = min(since, datetime.now() - timedelta(days=UNREAD_STORE_DAYS)), {}     # all of them takes minutes
         log(f"{name}: what its mind's last commit holds could not be read — {type(e).__name__}: {e}")
     beside = alongside.elsewhere(name)           # before the records are listed: it may be writing its own now
     if (cycle := alongside.baseline(name)) is not None:      # what the cycle beside it wrote is committed with this
@@ -1131,6 +1134,8 @@ def _scrub_mind(name: str, root: Path, before: dict):
     try:
         left = alongside.unscrubbed(name)
         for _, at, sizes in left:
+            if at is None:                       # unreadable: `since` is no later than the last commit already
+                continue
             since = min(since, at)
             marks = {p: min(n, sizes[p]) for p, n in (marks or {}).items() if p in sizes}
     except Exception as e:

@@ -687,6 +687,39 @@ class SettleBesideTest(unittest.TestCase):
             runner._scrub_mind("kiln", self.root, runner._snapshot(self.root))
         self.assertNotIn("hunter2", journal.read_text())
 
+    def test_a_git_error_is_not_taken_for_a_mind_never_committed(self):
+        """Bug guarded (pre-gate review): each settle then read every episode there is, for minutes, until git was well."""
+        from supervisor import mind
+        self.a_crashed_run_left_a_secret()
+        store, started = mind.store("kiln"), datetime.now()
+        when, sizes = mind.committed("kiln", ["memory/journal.md"])
+        self.assertEqual(sizes, {"memory/journal.md": 4})
+        self.assertLess(abs(when - started), timedelta(minutes=5))
+        (store / "HEAD").rename(store / "HEAD.away")
+        (store / "HEAD").write_text("")                                       # git: not a repository
+        self.assertRaises(mind.MindError, mind.committed, "kiln", ["memory/journal.md"])
+        with mock.patch("supervisor.redact.scrub_mind") as scrub:
+            runner._scrub_mind("kiln", self.root, {"started": started, "marks": {"memory/journal.md": 9}})
+        since, marks = scrub.call_args.args[2:4]
+        self.assertEqual(marks, {})
+        self.assertAlmostEqual((started - since) / timedelta(days=1), runner.UNREAD_STORE_DAYS, places=2)
+        (store / "HEAD.away").replace(store / "HEAD")
+        mind.git("kiln", "update-ref", "-d", mind.BRANCH)
+        self.assertIsNone(mind.committed("kiln", ["memory/journal.md"]))      # the branch is not there: never
+
+    def test_an_unread_store_still_has_yesterdays_episodes_looked_at(self):
+        """Bug guarded (pre-gate review): only what this run's day holds was read again."""
+        from supervisor import mind
+        self.a_crashed_run_left_a_secret()
+        episodes = self.root / "memory/episodes"
+        episodes.mkdir(exist_ok=True)
+        rows = {days: episodes / f"{(datetime.now() - timedelta(days=days)).date()}.jsonl" for days in (1, 30)}
+        for row in rows.values():
+            row.write_text('{"said": "hunter2-hunter2"}\n')
+        with mock.patch.object(mind, "committed", side_effect=mind.MindError("busy")):
+            runner._scrub_mind("kiln", self.root, runner._snapshot(self.root))
+        self.assertEqual({days: "hunter2" in row.read_text() for days, row in rows.items()}, {1: False, 30: True})
+
     def test_a_credential_field_changed_in_the_journal_is_still_a_rewrite(self):
         """Both read the same once redacted."""
         (self.root / "memory").mkdir(exist_ok=True)
@@ -714,16 +747,23 @@ class SettleBesideTest(unittest.TestCase):
                 self.assertNotIn("hunter2", self.committed())
                 self.assertEqual("restored it" in self.committed(), bool(rewritten))
 
-    def test_a_record_that_cannot_be_read_means_all_is_looked_at_and_stops_no_other(self):
+    def test_a_record_that_cannot_be_read_stops_no_other_and_the_look_starts_at_the_last_commit(self):
         """Bug guarded (pre-gate review): one empty file, after a power cut, kept all the others from being read for good."""
         folder = runner.SUP_DIR / "locks/kiln.unscrubbed"
         for broken in ("", "[]", '{"since": "2027"}', '{"since": 5, "marks": {}}', '{"since": "2027-01-02", "marks": 3}'):
-            with self.subTest(broken), mock.patch("supervisor.redact.scrub_mind") as scrub:
-                alongside.leave_unscrubbed("kiln", datetime.now(), {"memory/journal.md": 4})
+            began, last = datetime.now() - timedelta(hours=2), datetime.now() - timedelta(hours=1)
+            with self.subTest(broken), mock.patch("supervisor.redact.scrub_mind") as scrub, \
+                    mock.patch("supervisor.mind.committed", return_value=(last, {"memory/journal.md": 6})):
+                (folder / "0-1.json").parent.mkdir(exist_ok=True)
+                (folder / "0-1.json").write_text(broken)              # alone: from the last commit, not from 2000
+                runner._scrub_mind("kiln", self.root, {"started": datetime.now(), "marks": {"memory/journal.md": 9}})
+                self.assertEqual(scrub.call_args.args[2:4], (last, {"memory/journal.md": 6}))
+                self.assertEqual(alongside.unscrubbed("kiln"), [])
+                alongside.leave_unscrubbed("kiln", began, {"memory/journal.md": 4})
                 (folder / "0-1.json").write_text(broken)
                 self.assertEqual(len(alongside.unscrubbed("kiln")), 2)
                 runner._scrub_mind("kiln", self.root, {"started": datetime.now(), "marks": {"memory/journal.md": 9}})
-                self.assertEqual(scrub.call_args.args[2:4], (datetime(2000, 1, 1), {}))
+                self.assertEqual(scrub.call_args.args[2:4], (began, {"memory/journal.md": 4}))
                 self.assertEqual(alongside.unscrubbed("kiln"), [])            # once
 
     def test_a_full_disk_as_a_cycle_says_where_it_began_does_not_end_it(self):

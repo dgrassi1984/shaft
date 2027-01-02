@@ -142,9 +142,14 @@ def head(name: str, project: Path | None = None) -> str | None:
 
 
 def committed(name: str, paths: list[str], project: Path | None = None) -> tuple[datetime, dict[str, int]] | None:
-    """(when the mind was last committed, the sizes then of the files in `paths`, files or folders); None: never."""
-    if not (rev := head(name, project)):
+    """(when the mind was last committed, the sizes then of the files in `paths`, files or folders); None: never.
+    MindError when git cannot tell: that is not "never" (head() gives None for both)."""
+    require(name, project)
+    r = git(name, "rev-parse", "--verify", "-q", BRANCH, project=project, check=False)
+    if r.returncode == 1 and not r.stderr.strip():           # no such branch yet
         return None
+    if r.returncode or not (rev := r.stdout.strip()):
+        raise MindError(f"its last commit could not be read: {r.stderr.strip()[:500] or f'exit {r.returncode}'}")
     when = git(name, "log", "-1", "--format=%ct", rev, project=project).stdout.strip()
     sizes = {}
     for row in git(name, "ls-tree", "-r", "-l", "-z", rev, "--", *paths, project=project).stdout.split("\0"):
