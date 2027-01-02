@@ -745,6 +745,7 @@ struct ArchivedDocumentView: View {
     @State private var writeProblem: String?
     @State private var resultMessage: String?
     @State private var generation = 0
+    @State private var reading = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -776,7 +777,8 @@ struct ArchivedDocumentView: View {
         .refreshable { await load() }
         .task { await load() }
         // While it is being opened, that request reads it anyway, and must be the last one to do its work.
-        .onChange(of: pass) { if !writing, !opening { Task { await load() } } }
+        // One slower than the time between two is left to end: begun again each time, it never would.
+        .onChange(of: pass) { if !writing, !opening, reading == 0 { Task { await load() } } }
         .task(id: opening) {
             guard opening else { return }
             defer { opening = false }
@@ -1021,6 +1023,8 @@ struct ArchivedDocumentView: View {
 
     private func load(openLive: Bool = false) async {
         generation += 1
+        reading += 1
+        defer { reading -= 1 }
         let request = generation
         do {
             let result = try await client.archiveDoc(id)

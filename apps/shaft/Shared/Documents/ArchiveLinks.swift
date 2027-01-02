@@ -364,6 +364,7 @@ private struct ArchiveCitationView: View {
     @State private var markedPage: Int?
     @State private var read = ReadState()
     @State private var generation = 0
+    @State private var reading = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -410,7 +411,9 @@ private struct ArchiveCitationView: View {
         }
         .background(Color.canvas)
         .modifier(ArchivePageTitle(title: citation?.document.title ?? String(localized: "Citation", table: "DocumentArchive")) {})
-        .task(id: pass) { await load() }
+        .task { await load() }
+        // One slower than that is left to end: begun again each time, it never would.
+        .onChange(of: pass) { if reading == 0 { Task { await load() } } }
     }
 
     @ViewBuilder
@@ -450,6 +453,8 @@ private struct ArchiveCitationView: View {
     /// Retry and the page's own reading may overlap: only the one begun last counts.
     private func load() async {
         generation += 1
+        reading += 1
+        defer { reading -= 1 }
         let request = generation
         do {
             let result = try await client.archiveCitation(link)

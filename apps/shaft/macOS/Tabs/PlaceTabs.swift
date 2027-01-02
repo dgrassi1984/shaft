@@ -79,14 +79,17 @@ extension MacState {
         (tabs.model.homeVisible && place == section) || section.content.map { tabs.model.visible.contains($0.id) } == true
     }
 
-    /// A section that is no longer there: the first tab goes back to its chat, whatever tab is in front, and its own closes.
+    /// A section that is no longer there: the first tab goes back to its chat, whatever tab is in front, and its own closes,
+    /// not to be opened again.
     func leave(_ section: SidebarPlace) {
         if place == section {
             let selected = tabs.model.selected
             place = .chat                                    // which also goes to the first tab
             tabs.model.select(selected)
         }
-        if let content = section.content, tabs.model.tabs.contains(where: { $0.id == content.id }) { tabs.close(content.id) }
+        guard let content = section.content else { return }
+        if tabs.model.tabs.contains(where: { $0.id == content.id }) { tabs.close(content.id) }
+        tabs.model.forget(content.id)
     }
 
     /// A sidebar row's click: with Command held, a tab behind.
