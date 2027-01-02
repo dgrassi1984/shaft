@@ -309,6 +309,29 @@ class FillTest(Base):
                 self.fill()
                 self.assertEqual([p in self.of("wisp") for p in mine], [True, False, False])
 
+    def test_one_let_in_and_then_deleted_for_good_never_enters_again(self):
+        self.doc("# Notes\n", "a.md")
+        self.fill()
+        doc = self.of("wisp")["a.md"]["id"]
+        intake.leave_out("wisp", "document", "a.md", True, trash=True)
+        intake.leave_out("wisp", "document", "a.md", False)
+        archive.purge(doc)
+        self.fill()
+        self.assertEqual((self.of("wisp"), self.why()), ({}, {"a.md": "deleted"}))
+        intake.leave_out("wisp", "document", "a.md", False)          # but when they say so
+        self.fill()
+        self.assertEqual(set(self.of("wisp")), {"a.md"})
+
+    def test_a_backup_does_not_let_in_what_was_left_out_since(self):
+        self.doc("a\n", "sub/a.md")
+        intake.leave_out("wisp", "folder", "sub", True)
+        intake.leave_out("wisp", "document", "sub/a.md", False)
+        kept = archive.backup()
+        intake.leave_out("wisp", "folder", "sub", True)
+        archive.restore(kept)
+        self.fill()
+        self.assertEqual(self.of("wisp"), {})
+
     def test_an_archive_from_before_asks_too_when_nothing_else_is_to_enter(self):
         self.instance("moth")
         self.doc("# Notes\n", "a.md")

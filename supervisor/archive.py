@@ -608,7 +608,8 @@ class Rules:
     def enters(self, rel: str) -> bool:
         """As of(), for a document: one that was let in by itself, and not one that was left out or deleted for good, or that
         may be one under a new name."""
-        return rel in self.let or rel not in self.out and rel not in self.held and _path_sha(rel) not in self.gone and self.of(rel.rpartition("/")[0])
+        return _path_sha(rel) not in self.gone and (rel in self.let or rel not in self.out and rel not in self.held
+                                                    and self.of(rel.rpartition("/")[0]))
 
     @property
     def any(self) -> bool:
@@ -622,7 +623,7 @@ def decided(db, gen: str, rel: str) -> str:
     if db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
         return "out"
     rules = Rules(db, gen, True)
-    return "in" if rel in rules.let else "" if rules.enters(rel) else "out"
+    return "out" if not rules.enters(rel) else "in" if rel in rules.let else ""
 
 
 def _new(name: str, gen: str, calm: float, leaving: bool, auto: bool | None = False) -> list[dict]:
@@ -1549,12 +1550,14 @@ def _keep_out(db, left: list[tuple], kept: list[tuple]) -> None:
     _widen(db, 3)
     db.executemany("DELETE FROM left_out WHERE generation=? AND path=? AND kind<>'folder'",
                    [(g, p) for g, kind, p, *_ in left if kind != "folder"])
-    db.executemany("INSERT OR IGNORE INTO left_out VALUES (?, ?, ?, ?, ?)", left)
     folders = {(g, p) for g, kind, p, *_ in left if kind == "folder"}
 
     def inside(row):
         return any(row[0] == g and (row[1] == p or _in(p, row[1])) for g, p in folders)
 
+    db.executemany("DELETE FROM left_out WHERE generation=? AND path=? AND kind='in'",       # let in before the folder was left out
+                   filter(inside, db.execute("SELECT generation, path FROM left_out WHERE kind='in'").fetchall()))
+    db.executemany("INSERT OR IGNORE INTO left_out VALUES (?, ?, ?, ?, ?)", left)
     db.executemany("DELETE FROM folder WHERE generation=? AND path=?", filter(inside, db.execute("SELECT * FROM folder").fetchall()))
     db.executemany("INSERT OR IGNORE INTO folder VALUES (?, ?)", [*filter(inside, kept)])
 
