@@ -1027,7 +1027,7 @@ def cmd_secret(args) -> int:
                 if asked.get("account"):         # nothing to type: without this question, reading it would approve it
                     saved = accounts.get(root, asked["account"])
                     print(f"It sends the user name and password of the saved account {asked['account']}"
-                          + (f", made for {', '.join(saved['hosts'])}." if saved else ", which is gone."))
+                          + (f", allowed on {', '.join(saved['hosts'])}." if saved else ", which is gone."))
                     if input("Approve? [y/N] ").strip().lower() not in ("y", "yes"):
                         print("nothing approved")
                         return 1

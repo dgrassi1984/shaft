@@ -135,7 +135,7 @@ class AccountStoreTest(unittest.TestCase):
                     mock.patch.object(logins, "session", return_value=None):
                 cli.main(["secret", "example", "login", "api"])
             asked.assert_called_once()
-            self.assertIn("saved account example, made for shop.example", out.getvalue())
+            self.assertIn("saved account example, allowed on shop.example", out.getvalue())
             self.assertEqual("password" in core.read_secrets(self.root)["api"], filled)
 
     def test_an_app_that_cannot_show_the_account_cannot_approve_it(self):
@@ -156,7 +156,8 @@ class AccountStoreTest(unittest.TestCase):
                      "Ab1*!@x+z\\u002612\\u00223\\u00E9", "Ab1*!@x+z\\x2612\\x223é"):
             with self.subTest(text=text):
                 self.assertEqual(accounts.mask({"a": [f"<{text}>"]}, {secret: "example"}), {"a": ["<(hidden)>"]})
-        self.assertEqual(accounts.mask("Ab1*!@x+z&12 3é", {secret: "example"}), "Ab1*!@x+z&12 3é")
+        for other, kept in (("Ab1*!@x+z&12 3é", secret), ("Καλημέρα", "ΚΑΛΗΜΈΡΑ")):
+            self.assertEqual(accounts.mask(other, {kept: "example"}), other)
 
     def test_cli_change_uses_stdin_and_only_a_terminal_can_show(self):
         self.make()

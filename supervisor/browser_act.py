@@ -172,7 +172,8 @@ def decide(facts, action, args, never, account=None):
         return "ask", "This may change something on the site."
     text = f"{label} {normalized(facts.get('text'))} {normalized(facts.get('name_id'))}"
     if action == "click" and form.get("sensitive") and (facts.get("popup") or facts.get("toggle")) \
-            and (not label or words(text) & REVEALS):
+            and (not label or words(text) & REVEALS) \
+            and not (label in HARMLESS and normalized(facts.get("text")).strip() in ("", label)):   # "Show more"
         return "ask", "This may show a password on the page."
     search = facts.get("search")
     # Where something is sold, only looking around is free: following a link, searching, filling in.

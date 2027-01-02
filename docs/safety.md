@@ -476,7 +476,7 @@ requests can reach only the destination host that was checked, over HTTPS: a red
 form is blocked. A form the browser would send with GET is stopped, since the password would be in the address. A
 page that has the password can still send it with its own scripts, as any site can with what is typed into it.
 
-An HTTP login that names an account marks it `used` when the operator approves it. The instance cannot delete an
+Approving an HTTP login that names a new account marks it `used`; a registered one stays registered. The instance cannot delete an
 account a login refers to, or one that has been used.
 
 SHAFT masks the saved account passwords of every instance in browser text, including text a site echoes, in their

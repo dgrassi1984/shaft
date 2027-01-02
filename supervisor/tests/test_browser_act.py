@@ -111,6 +111,8 @@ class DecideTest(unittest.TestCase):
         for expected, changes in (
                 ("ask", {"toggle": True, "label": "Show password"}), ("ask", {"toggle": True, "label": "Mostra"}),
                 ("ask", {"toggle": True, "label": ""}), ("ask", {"popup": True, "label": "Reveal"}),
+                ("ask", {"popup": True, "label": "Show more", "text": "Show password"}),
+                ("free", {"popup": True, "label": "Show more", "text": "Show more"}),
                 ("free", {"toggle": True, "label": "Remember me"}),
                 ("free", {"toggle": True, "label": "Show sizes", "form": {"sensitive": False}})):
             with self.subTest(changes=changes), mock.patch.object(tabs.socket, "getaddrinfo", return_value=PUBLIC_IP):

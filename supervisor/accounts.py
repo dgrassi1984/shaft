@@ -158,15 +158,17 @@ def _spelled(secret):
             out.append(ch)
             continue
         units = ch.encode("utf-16-be", "surrogatepass")
-        ways = [re.escape(ch), *_ENTITIES.get(ch, ()),
-                "".join(rf"\\u{units[i:i + 2].hex()}" for i in range(0, len(units), 2)),
-                "".join(f"%(?:25)*{b:02x}" for b in ch.encode(errors="surrogatepass")),
-                rf"&#0*{ord(ch)};", rf"&#x0*{ord(ch):x};"]
+        coded = ["".join(rf"\\u{units[i:i + 2].hex()}" for i in range(0, len(units), 2)),
+                 "".join(f"%(?:25)*{b:02x}" for b in ch.encode(errors="surrogatepass")),
+                 rf"&#0*{ord(ch)};", rf"&#x0*{ord(ch):x};"]
+        ways = [re.escape(ch), *_ENTITIES.get(ch, ())]
         if ch.isascii():
-            ways += [rf"\\x{ord(ch):02x}", r"\\" + re.escape(ch)]
+            coded.append(rf"\\x{ord(ch):02x}")
+            ways.append(r"\\" + re.escape(ch))
         if ch == " ":
             ways.append(r"\+")
-        out.append("(?i:" + "|".join(ways) + ")")
+        # Only the hex of an escape is written in either case: the letter itself is another letter in the other one.
+        out.append("(?:" + "|".join(ways) + "|(?i:" + "|".join(coded) + "))")
     return "".join(out)
 
 
