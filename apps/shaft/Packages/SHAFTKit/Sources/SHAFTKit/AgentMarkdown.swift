@@ -12,18 +12,28 @@ public enum AgentMarkdown {
         return String(source[end...])
     }
 
-    /// The source without a first heading that only repeats the title already drawn above it; otherwise as it is.
-    /// The heading's own line break stays, so that a rule under it is not taken for front matter.
-    public static func withoutTitle(_ source: String, title: String) -> String {
+    /// The source without a first heading that only repeats the title already drawn above it, and the words of that
+    /// heading; otherwise the source as it is and no words. The heading's own line break stays, so that a rule under it
+    /// is not taken for front matter.
+    public static func splitTitle(_ source: String, title: String) -> (heading: String, text: String) {
         let body = documentBody(source)
-        guard let start = body.firstIndex(where: { !$0.isWhitespace }) else { return source }
+        guard let start = body.firstIndex(where: { !$0.isWhitespace }) else { return ("", source) }
         let end = body[start...].firstIndex(where: \.isNewline) ?? body.endIndex
         let heading = body[start..<end]
-        guard heading.hasPrefix("# ") else { return source }
-        func words(_ text: String) -> [Substring] { text.split(whereSeparator: \.isWhitespace) }
-        guard words(RenderedText.plain(String(heading))).joined(separator: " ")
-            .caseInsensitiveCompare(words(title).joined(separator: " ")) == .orderedSame else { return source }
-        return String(body[end...])
+        let indent = body[..<start].reversed().prefix { !$0.isNewline }
+        // Indented further it is code; with a link or a picture it says more than the title.
+        guard heading.hasPrefix("# "), indent.count < 4, indent.allSatisfy({ $0 == " " }),
+              !heading.contains("["), !heading.contains("<"), !heading.contains("://"),
+              repeats(String(heading), title: title) else { return ("", source) }
+        return (RenderedText.plain(String(heading)), String(body[end...]))
+    }
+
+    /// Whether a line, as text or as a heading, says the title and nothing else.
+    public static func repeats(_ line: String, title: String) -> Bool {
+        func words(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        return [line, RenderedText.plain(line)].contains {
+            words($0).caseInsensitiveCompare(words(title)) == .orderedSame
+        }
     }
 
     /// The info string of a fenced block holding an action's values (the server's `action_ticket.block`). It wraps
