@@ -112,6 +112,10 @@ class Unsaved(Refused):
                          "up to date there")
 
 
+class Overtaken(Refused):
+    """Something of this instance went out while the file was compared with what is out: it is to be compared again."""
+
+
 class Unavailable(Refused):
     """The archive itself cannot be opened or written."""
 
@@ -652,18 +656,37 @@ def _moved_whole(db, name: str, gen: str, listing: list[dict]) -> dict[str, str]
             if written[rel] <= datetime.fromisoformat(_head(db, doc)[3]).timestamp() + 1}
 
 
+def _outs(db, gen: str) -> set[tuple[str, str]]:
+    """What is out of this instance: deleted for good, in the trash, left out."""
+    return {("gone", p) for p, in db.execute("SELECT path_sha FROM excluded WHERE generation=?", (gen,))} \
+        | {("trash", doc) for doc, in db.execute("SELECT d.id FROM document d JOIN binding b ON b.doc=d.id "
+                                                 "WHERE b.generation=? AND d.trashed IS NOT NULL", (gen,))} \
+        | set(db.execute("SELECT kind, path FROM left_out WHERE generation=? AND kind IN ('folder', 'document')", (gen,)).fetchall())
+
+
 def _enter(name: str, gen: str, new: list[dict], failed: dict[str, str] | None = None, until: float | None = None) -> int:
     """Take these in. `failed`: of an instance about to go, it tells why a file could not enter. `until`: no further one is
     begun after this moment."""
     from . import archive_intake
-    count, outside = 0, archive_intake.outside(name, gen) if new else None
+
+    def look() -> tuple:
+        with _db() as db:                                        # first: what goes out while the rest is read is seen as new
+            return _outs(db, gen), archive_intake.outside(name, gen)
+    count, (outs, outside) = 0, look() if new else (None, None)
     for d in new:
         rel = d["path"]
         if failed is None and low_space():
             break
         try:
-            if not archive_intake.known(name, gen, d, outside):
-                count += bool(add(name, rel, _folder_of=gen, _sha=d["sha"]))
+            while True:
+                if archive_intake.known(name, gen, d, outside):
+                    outs |= {("document", rel), ("gone", _path_sha(rel))}        # its own, if it wrote one
+                    break
+                try:
+                    count += bool(add(name, rel, _folder_of=gen, _sha=d["sha"], _outs_then=outs))
+                    break
+                except Overtaken:                                # this may be what went out just now, under another name
+                    outs, outside = look()
         except Unavailable:
             raise
         except (Exception, SystemExit) as e:                     # noqa: BLE001: one document never costs the others
@@ -874,10 +897,11 @@ def _valid(rel: str, data: bytes) -> None:
         raise Unfit(f"{docs.DIR}/{rel} is not valid UTF-8 text") from None
 
 
-def add(name: str, path: str, _folder_of: str = "", _sha: str = "") -> str:
+def add(name: str, path: str, _folder_of: str = "", _sha: str = "", _outs_then: set | None = None) -> str:
     """Put a document in the archive with all the versions and comments there are. Its id, also when it was in already.
     `_folder_of`: by itself, as of that generation; "" when that is no longer wanted, or
-    the file no longer has the text it was looked at with (`_sha`)."""
+    the file no longer has the text it was looked at with (`_sha`). `_outs_then`: what was out when it was compared with
+    that; Overtaken where more is by now."""
     from . import archive_intake, doc_history
     rel = docs._rel(path)
     gen = _folder_of or _need_generation(name)
@@ -900,6 +924,8 @@ def add(name: str, path: str, _folder_of: str = "", _sha: str = "") -> str:
             if _folder_of and (not rules.enters(rel)
                                or db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone()):
                 return ""                                            # taken in, deleted for good or left out meanwhile
+            if _outs_then is not None and _outs(db, gen) - _outs_then:
+                raise Overtaken()
             db.execute("DELETE FROM left_out WHERE generation=? AND kind<>'folder' AND path=?", (gen, rel))
             if row := db.execute("SELECT doc FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
                 db.execute("UPDATE document SET trashed=NULL WHERE id=?", row)
