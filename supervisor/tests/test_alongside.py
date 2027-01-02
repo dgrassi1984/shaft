@@ -305,7 +305,7 @@ class GoesOnTest(RunningCycleCase):
             self.assertTrue(until(lambda: alongside.active("kiln")))
             self.assertEqual(runner.replying("kiln"), [])
             self.assertFalse(runner.reply_running("kiln"))               # it holds no restart
-            with runner.run_lock("kiln", wait=False, kind="api-warm:typed:x"):
+            with runner.run_lock("kiln", wait=True, kind="api-warm:typed:x"):     # it lets go a moment after it says so
                 (self.root / "end").write_text("")
                 time.sleep(1.5)
                 self.assertTrue(t.is_alive())                            # it ended meanwhile: its settle waits
@@ -544,7 +544,7 @@ class SettleBesideTest(unittest.TestCase):
         self.assertEqual(self.told(), "")
 
     def test_a_reply_never_waits_for_the_cycles_commit(self):
-        self.cycle_beside()
+        beside = self.cycle_beside()
         before = runner._snapshot(self.root)
         with mock.patch.object(runner, "_settle_now", return_value=True) as now, \
                 mock.patch("supervisor.redact.scrub_mind") as scrub:
@@ -554,8 +554,11 @@ class SettleBesideTest(unittest.TestCase):
                 self.assertLess(time.monotonic() - t0, 0.5)
             now.assert_not_called()
             later = datetime.now() + timedelta(minutes=5)         # the next commit looks for secrets in it too
-            runner._scrub_mind("kiln", self.root, {"started": later, "marks": {"memory/journal.md": 10 ** 6}})
-            self.assertEqual(scrub.call_args.args[2:4], (before["started"], before["marks"]))
+            for cycle in (True, False):                # a cycle beside it may be about to say where it began: all stays
+                if not cycle:
+                    beside.close()
+                runner._scrub_mind("kiln", self.root, {"started": later, "marks": {"memory/journal.md": 10 ** 6}})
+                self.assertEqual(scrub.call_args.args[2:4], (before["started"], before["marks"]))
             runner._scrub_mind("kiln", self.root, {"started": later, "marks": {}})
             self.assertEqual(scrub.call_args.args[2], later)      # once
         self.assertFalse(runner._left_to_cycle("wisp", []))       # no cycle there: the reply checks its own
@@ -575,18 +578,75 @@ class SettleBesideTest(unittest.TestCase):
             self.assertTrue(runner._settle("kiln", self.root, "api", before, [], [], defer_code=True))
         self.assertNotIn("hunter2", journal.read_text())
 
-    def test_a_preparation_in_a_cycles_place_leaves_the_personality_to_it(self):
-        """Bug guarded (Codex review): a trait the cycle wrote before it ended went to a judge in the preparation's settle."""
-        from supervisor import metrics
-        traits = self.root / "self/personality.md"
-        traits.parent.mkdir(exist_ok=True)
-        for borrowed in (False, True):
-            with self.subTest(borrowed=borrowed), mock.patch.object(runner, "judge_ok", return_value=True), \
-                    mock.patch.object(metrics, "check_personality") as judged, mock.patch.object(metrics, "write_stats"):
-                before = {**runner._snapshot(self.root), "borrowed": borrowed}
-                traits.write_text(f"## Core\n- calm\n\n## Learned\n- tidy {borrowed}\n")
-                self.assertTrue(runner._settle("kiln", self.root, "api", before, [], []))
-                self.assertEqual(judged.called, not borrowed)
+    def test_a_preparation_in_a_cycles_place_commits_none_of_its_half_written_notes(self):
+        """Bug guarded (pre-gate review): what the cycle was still writing went into the history under the chat's name."""
+        from supervisor import mind
+        note = self.root / "memory/half.md"
+        note.parent.mkdir(exist_ok=True)
+        beside = self.cycle_beside()
+        for borrowed, cycle, commits in ((True, True, False), (True, False, True), (False, False, True)):
+            with self.subTest(borrowed=borrowed, cycle=cycle):
+                if not cycle:
+                    beside.close()                   # it crashed: nobody else is there to settle
+                turn = runner.Turn("kiln", self.root, "api", shared=True)
+                turn.before, turn.held = {**runner._snapshot(self.root), "borrowed": borrowed}, runner.ExitStack()
+                note.write_text(f"half {borrowed} {cycle}\n")
+                with mock.patch.object(mind, "commit", wraps=mind.commit) as committed:
+                    turn.end()
+                self.assertEqual(committed.called, commits)
+                self.assertEqual(note.read_text(), f"half {borrowed} {cycle}\n")
+                self.assertIsNone(turn.held)
+
+    def test_a_cycle_that_dies_after_it_lent_the_instance_leaves_no_secret_unlooked_for(self):
+        """Bug guarded (pre-gate and Codex reviews): the next commit looked only from where its own run began, whether it
+        was the preparation's, a reconcile's before it, or a later run's."""
+        journal = self.root / "memory/journal.md"
+        journal.parent.mkdir(exist_ok=True)
+        began = {"started": datetime.now() - timedelta(hours=1), "marks": {"memory/journal.md": 4}}
+        secret, later = "the value is hunter2-hunter2\n", "and then a long day of work\n" * 40
+        for how in ("a reply made ready", "any run", "a reply was settled beside it first"):
+            with self.subTest(how), mock.patch.object(runner, "model_server", return_value=None), \
+                    mock.patch("supervisor.redact.secret_values", return_value={"hunter2-hunter2": "KEY"}):
+                journal.write_text("old\n")
+                held = runner._Held("kiln", "live")
+                held.acquire(wait=False)
+                along = alongside.Alongside("kiln", held)
+                along.before = began
+                with alongside.prepare("kiln"):
+                    self.assertTrue(along.enter(preparation=True))
+                if "first" in how:
+                    with mock.patch.dict(alongside._here, clear=True):       # as the API's process sees it
+                        self.assertTrue(alongside.elsewhere("kiln"))
+                        runner._scrub_mind("kiln", self.root, runner._snapshot(self.root))
+                with journal.open("a") as f:
+                    f.write(secret + later)
+                alongside._here.pop("kiln")
+                along.marker.close()                                         # it crashed
+                turn = runner.Turn("kiln", self.root, "api", shared=True)
+                turn.before, turn.held = {**runner._snapshot(self.root), "borrowed": how == "a reply made ready"}, runner.ExitStack()
+                turn.end()
+                self.assertNotIn("hunter2", journal.read_text())
+                self.assertEqual(alongside.unscrubbed("kiln"), [])           # once
+
+    def test_a_record_that_cannot_be_read_means_all_is_looked_at_and_stops_no_other(self):
+        """Bug guarded (pre-gate review): one empty file, after a power cut, kept all the others from being read for good."""
+        folder = runner.SUP_DIR / "locks/kiln.unscrubbed"
+        for broken in ("", "[]", '{"since": "2027"}', '{"since": 5, "marks": {}}', '{"since": "2027-01-02", "marks": 3}'):
+            with self.subTest(broken), mock.patch("supervisor.redact.scrub_mind") as scrub:
+                alongside.leave_unscrubbed("kiln", datetime.now(), {"memory/journal.md": 4})
+                (folder / "0-1.json").write_text(broken)
+                self.assertEqual(len(alongside.unscrubbed("kiln")), 2)
+                runner._scrub_mind("kiln", self.root, {"started": datetime.now(), "marks": {"memory/journal.md": 9}})
+                self.assertEqual(scrub.call_args.args[2:4], (datetime(2000, 1, 1), {}))
+                self.assertEqual(alongside.unscrubbed("kiln"), [])            # once
+
+    def test_a_full_disk_as_a_cycle_says_where_it_began_does_not_end_it(self):
+        """Bug guarded (Codex review): beside a conversation already open, the cycle ended before it was launched."""
+        along = alongside.Alongside("kiln", mock.Mock())
+        along.marker = self.cycle_beside()
+        with mock.patch.object(alongside, "leave_unscrubbed", side_effect=OSError("No space left on device")):
+            along.started_from({"started": datetime.now(), "marks": {}})
+        self.assertTrue(along.on)
 
     def test_secrets_are_looked_for_from_where_the_cycle_began(self):
         """The reply's commit carries what the cycle wrote before the reply started."""

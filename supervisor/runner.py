@@ -1105,6 +1105,7 @@ def _scrub_mind(name: str, root: Path, before: dict):
     commit_state takes with the mind's write lock held, at what changed since: another run may be writing too."""
     from . import redact
     since, marks = before.get("started") or datetime.now(), before.get("marks")
+    beside = alongside.elsewhere(name)           # before the records are listed: it may be writing its own now
     if (cycle := alongside.baseline(name)) is not None:      # what the cycle beside it wrote is committed with this
         since = min(since, cycle[0])
         marks = {p: min(n, cycle[1][p]) for p, n in (marks or {}).items() if p in cycle[1]}
@@ -1125,7 +1126,7 @@ def _scrub_mind(name: str, root: Path, before: dict):
         except Exception as e:
             log(f"{name}: secrets NOT scrubbed from its mind files — {type(e).__name__}: {e}")
             return False
-    if look():
+    if look() and not beside:                    # a cycle beside it writes on: its own settle looks again, or who finds it dead
         for path, _, _ in left:
             path.unlink(missing_ok=True)
     return look
@@ -2422,10 +2423,8 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
                              f"(lost {tried['L']}, won {tried['W']}, tied {tried['T']} replayed cycles). It is on "
                              f"probation and will be reverted on any drop in my judged success.")
     pers = _personality(root)
-    # Beside a cycle (alongside.py) it is the cycle's settle that judges it: a spoken turn never waits for a judge. Nor
-    # does a typed reply made ready while a cycle lent it the instance, which may have ended meanwhile: that settles next.
-    if (pers and pers != before["personality"] and not before.get("borrowed") and not alongside.elsewhere(name)
-            and judge_ok()):
+    # Beside a cycle (alongside.py) it is the cycle's settle that judges it: a spoken turn never waits for a judge.
+    if pers and pers != before["personality"] and not alongside.elsewhere(name) and judge_ok():
         try:
             with core.timed_phase("personality check"):
                 metrics.check_personality(name)
@@ -3080,6 +3079,8 @@ class Turn:
                 self.writer.end(self.ok)
             handoffs = self.broker.handoffs[self.handoffs_seen:] if self.broker else []
             configured = self.broker.config_writes[self.config_seen:] if self.broker else []
+            if self.before.get("borrowed") and _left_to_cycle(self.name, configured):
+                return       # a typed reply made ready in a cycle's place: what there is to commit is the cycle's, half done
             if self.shared:
                 with settling(self.name):
                     _settle_shared(self.name, self, partial(_settle, self.name, self.root, self.kind, self.before,
@@ -3262,6 +3263,7 @@ class Warm:
         self.started = 0                      # processes started so far
         self.prepared_at: float | None = None  # a finished typed preparation, consumed by the first reply
         self.typed = False
+        self.lent = False                     # its process was made ready in a cycle's place, and no reply has used it
         self.idle_s: int | None = None        # typed or Co-work, else the voice default
 
     # -- what the API asks ----------------------------------------------------------------------------------------
@@ -3336,7 +3338,7 @@ class Warm:
             self.turn.ok = False                    # until its request_done came and nobody stopped it
             try:
                 if warming and self.typed:
-                    self.turn.before["borrowed"] = alongside.preparing_here(self.name)   # from a cycle (_settle_now)
+                    self.turn.before["borrowed"] = alongside.preparing_here(self.name)   # from a cycle (Turn.end)
                     talk = (self.turn.before.get("code") or {}).get("shaft/talk.py")
                     if not isinstance(talk, bytes) or TYPED_PREPARE not in talk:
                         self.turn.release()
@@ -3346,6 +3348,7 @@ class Warm:
                 if self.proc is not None and not self._current():
                     self._end_process("it is stale" if self.alive() else "it had ended")
                 if self.proc is None:
+                    self.lent = bool(self.turn.before.get("borrowed"))
                     self._start()
                     self.prepared_at = None
                 # A reply's limits are a run's. Spoken too, one failure of the plan is not the whole conversation's,
@@ -3369,6 +3372,8 @@ class Warm:
                     if self.stopped_at is not None or cancelled():
                         return None
                     self.requests += 1
+                    if not warming:
+                        self.lent = False           # a reply uses it from here on; one given up before this has not
                 try:
                     if self.typed and warming:
                         failed = []                     # the agent says an error and goes on: it is not ready then
@@ -3417,16 +3422,19 @@ class Warm:
         finally:
             self.lock.release()
 
-    def close(self, why: str, wait: bool = True) -> bool:
+    def close(self, why: str, wait: bool = True, still=lambda: True) -> bool:
         """End the session: its process, broker, code copy and registration. Never under a reply: with `wait` False a
         session that is replying is left as it is (False); with it, the reply is waited for, a preparation stopped: it
-        is for a session that is over, and one that hangs would hold the reply its caller is about to make."""
+        is for a session that is over, and one that hangs would hold the reply its caller is about to make. `still()`:
+        asked once no reply can take it, whether there is reason to end it yet (False: left as it is)."""
         while not self.lock.acquire(timeout=0.5 if wait else 0):
             if not wait:
                 return False
             if stop := self.stop_preparing:
                 stop()
         try:
+            if not still():
+                return False
             self.closed = True
             self._end_process(why)
         finally:

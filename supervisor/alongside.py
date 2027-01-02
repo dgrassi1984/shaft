@@ -161,7 +161,8 @@ def _flock(name: str, what: str, wait: bool):
 
 
 def leave_unscrubbed(name: str, since: datetime, marks: dict[str, int]) -> None:
-    """A reply's changes go with the next commit: from where that one must look for secrets."""
+    """What a reply, or a cycle that lends the instance, wrote goes with the next commit: from where that one must look
+    for secrets."""
     folder = _locks() / f"{name}.unscrubbed"
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / f"{time.time_ns()}-{os.getpid()}.tmp"
@@ -172,8 +173,12 @@ def leave_unscrubbed(name: str, since: datetime, marks: dict[str, int]) -> None:
 def unscrubbed(name: str) -> list[tuple[Path, datetime, dict[str, int]]]:
     out = []
     for path in sorted((_locks() / f"{name}.unscrubbed").glob("*.json")):
-        left = json.loads(path.read_text())
-        out.append((path, datetime.fromisoformat(left["since"]), left["marks"]))
+        try:
+            left = json.loads(path.read_text())
+            out.append((path, datetime.fromisoformat(left["since"]), dict(left["marks"])))
+        except (OSError, ValueError, KeyError, TypeError) as e:      # empty after a power cut: from the very beginning then
+            log(f"{name}: {path.name} does not say from where to look for secrets, so all is looked at: {type(e).__name__}: {e}")
+            out.append((path, datetime(2000, 1, 1), {}))
     return out
 
 
@@ -313,10 +318,16 @@ class Alongside:
         self.before = before
         with self.mu:
             if self.on:
-                self._tell()
+                try:
+                    self._tell()
+                except OSError as e:                     # a full disk: the cycle goes on, its start unsaid
+                    with contextlib.suppress(OSError):
+                        log(f"{self.name}: where its cycle began could not be written: {e}")
 
     def _tell(self) -> None:
         started = self.before.get("started")
+        if started:          # should it crash, whoever commits next still looks for secrets from where it began
+            leave_unscrubbed(self.name, started, self.before.get("marks") or {})
         told = {"pid": os.getpid(), "at": f"{datetime.now():%H:%M}", "marks": self.before.get("marks") or {},
                 **({"started": started.isoformat()} if started else {})}
         self.marker.seek(0)

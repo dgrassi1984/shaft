@@ -357,8 +357,9 @@ once no reply is left, and as it settles checks what the reply changed in the co
 the journal. The code of both is tested together, and a failure undoes both: they write the same files, and nothing tells their work
 apart. The instance is then told in its inbox, and the operator by a notification, which changes made in replies went
 with it (`runner._tell_undone`), also when a reply's change was held first and fails its next gate. An instance whose code is from before it knew of this (`runner.knows_beside`) still pauses. The rest of what the reply wrote is committed as the reply ends, or with the next commit when the cycle is
-committing at that moment. A typed reply made ready while the operator writes does the same for the seconds it takes, when `SHAFT_PREPARE_BESIDE_CYCLE` is `on` (`off` by default; `api.beside_cycle`), unless
-macOS reports memory pressure. It makes no model call, never pauses the cycle, gives way to any real reply, gives up after 3 seconds on a cycle that is at its own checks, and holds no restart. A Telegram reply never starts this, but one that overlaps such a reply runs beside the cycle too. A Stop is delivered once the agent has said it read the
+committing at that moment. A typed reply made ready while the operator writes does the same for the seconds it takes, when `SHAFT_PREPARE_BESIDE_CYCLE` is `on` (`off` by default; `api.beside_cycle`), when this Mac has memory
+to spare (`SHAFT_PREPARE_ROOM_GB`, looked at again every second until a reply uses the process: under half of it, or when macOS reports pressure, the process is ended).
+It commits nothing: what the cycle is still writing waits for the cycle's own commit. It makes no model call, never pauses the cycle, gives way to any real reply, gives up after 3 seconds on a cycle that is at its own checks, and holds no restart. A Telegram reply never starts this, but one that overlaps such a reply runs beside the cycle too. A Stop is delivered once the agent has said it read the
 request (`request_taken`), so one sent right after the request is not lost; a request not written yet is not sent. Source: `supervisor/api.py` `VoiceSessions`,
 `supervisor/runner.py` `Warm`, `template/shaft/talk.py` `answer_loop`.
 

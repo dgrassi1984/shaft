@@ -878,7 +878,7 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
             with mock.patch.object(runner, "model_server", return_value=None), \
                     mock.patch.object(runner, "knows_beside", return_value=True), \
                     mock.patch.object(api, "PREPARE_BESIDE", True), \
-                    mock.patch.object(api, "memory_short", return_value=False), mock.patch.object(alongside, "log"):
+                    mock.patch.object(api, "has_room", return_value=True), mock.patch.object(alongside, "log"):
                 yield went
         finally:
             over.set()
@@ -893,7 +893,7 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
             self.assertEqual(self.typed_prepare(), {"warming": True})
             self.assertEqual(went, [[]])                # no reply was registered: nothing else was told to make way
             self.assertFalse(alongside.preparing(self.name))
-            self.assertIs(self.settled.call_args.args[3]["borrowed"], True)
+            self.settled.assert_not_called()           # what there is to commit is the cycle's, half done
             self.assertTrue(wait_for(lambda: not alongside.active(self.name)))
             self.assertRegex(runner.busy_with(self.name), "^live since")
             self.assertIn("already", self.typed_prepare()["why"])       # still up: the cycle is left alone
@@ -905,7 +905,7 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
         self.code["shaft/talk.py"] += runner.TYPED_PREPARE
         with self.cycle() as went:
             for where, name, value in ((api, "PREPARE_BESIDE", False), (api, "CYCLES_BESIDE_TYPED", False),
-                                       (api, "memory_short", lambda: True), (runner, "knows_beside", lambda n: False),
+                                       (api, "has_room", lambda gb: False), (runner, "knows_beside", lambda n: False),
                                        (runner, "model_server", lambda n: "127.0.0.1:8780"),
                                        (api, "busy_with", lambda n: "sleep since 12:00")):
                 with self.subTest(name), mock.patch.object(where, name, value):
@@ -921,12 +921,79 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
             self.assertRegex(runner.busy_with(self.name), "^live since")
         self.assertFalse(self.launched)
 
-    def test_the_settle_of_a_preparation_knows_whether_a_cycle_lent_the_instance(self):
-        """Bug guarded (pre-gate review): with no cycle there, a trait changed by others went unjudged."""
+    def test_a_preparation_with_no_cycle_there_is_settled_as_any_run(self):
+        """Bug guarded (pre-gate review): a trait changed by others went unjudged."""
         self.code["shaft/talk.py"] += runner.TYPED_PREPARE
         self.typed_prepare()
         self.assertTrue(wait_for(lambda: self.settled.called))
         self.assertIs(self.settled.call_args.args[3]["borrowed"], False)
+        self.assertFalse(next(iter(api.Handler.voice.sessions.values())).lent)
+
+    def test_memory_is_looked_at_again_until_a_reply_uses_what_was_made_ready(self):
+        """Bug guarded (pre-gate review): memory was looked at only before the process started."""
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        asked = []
+        with self.cycle(), mock.patch.object(api, "has_room", side_effect=lambda gb: asked.append(gb) or True) as room:
+            self.assertEqual(self.typed_prepare(), {"warming": True})
+            sessions, s = api.Handler.voice, next(iter(api.Handler.voice.sessions.values()))
+            self.assertTrue(s.lent)
+            sessions.sweep()
+            self.assertEqual(asked, [api.PREPARE_ROOM_GB, api.PREPARE_ROOM_GB / 2])
+            self.assertTrue(s.alive())
+            room.side_effect = lambda gb: False
+            sessions.sweep()
+            self.assertFalse(s.alive())
+            self.assertEqual(sessions.sessions, {})
+        with mock.patch.object(api, "has_room", return_value=False), mock.patch.object(s, "lent", False), \
+                mock.patch.object(s, "closed", False), mock.patch.object(s, "started", 0):
+            self.assertIsNone(sessions.why_end(s, {self.name}))            # a reply used it: it has its own time
+
+    def test_a_reply_makes_the_process_its_own(self):
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        with self.cycle():
+            self.typed_prepare()
+        s = next(iter(api.Handler.voice.sessions.values()))
+        self.assertTrue(s.lent)
+        began = self.enterContext(mock.patch.object(s.turn, "begin", wraps=s.turn.begin))
+        gone = threading.Event()
+        began.side_effect = lambda *a, **k: gone.set() or mock.DEFAULT
+        self.assertIsNone(s.reply({"type": "user", "text": "never sent"}, lambda ev: None, cancelled=gone.is_set))
+        self.assertEqual((s.lent, s.requests), (True, 1))      # Codex review: given up before the agent was asked
+        began.side_effect = None
+        self.reply("hello")
+        self.assertEqual((s.lent, s.started), (False, 1))
+
+    def test_a_process_a_reply_used_or_wants_while_memory_was_looked_at_stays(self):
+        """Bug guarded (Codex and pre-gate reviews): the look takes up to seconds, and the sweep then closed it: the reply
+        started cold."""
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        with self.cycle():
+            self.typed_prepare()
+        sessions, s = api.Handler.voice, next(iter(api.Handler.voice.sessions.values()))
+        for attr, came, before in (("lent", False, True), ("wanted", 1, 0)):
+            with self.subTest(attr), mock.patch.object(api, "has_room", side_effect=lambda gb: setattr(s, attr, came)):
+                sessions.sweep()
+                self.assertEqual((s.alive(), s.closed), (True, False))
+                setattr(s, attr, before)
+        with mock.patch.object(api, "has_room", return_value=False):
+            sessions.sweep()
+        self.assertFalse(s.alive())
+
+    def test_a_preparation_still_going_is_stopped_when_memory_runs_out(self):
+        sessions, stop = api.Handler.voice, mock.Mock()
+        for lent, wanted, room, stopped in ((True, 0, True, False), (False, 0, False, False), (True, 1, False, False),
+                                            (True, 0, False, True)):
+            going = mock.Mock(lent=lent, wanted=wanted, stop_preparing=stop, busy=lambda: True)
+            with self.subTest(lent=lent, wanted=wanted, room=room), mock.patch.object(api, "has_room", return_value=room), \
+                    mock.patch.dict(sessions.sessions, {("going", True): going}):
+                sessions.sweep()
+                self.assertEqual(stop.called, stopped)
+        stop.reset_mock()
+        going = mock.Mock(lent=True, wanted=0, stop_preparing=stop, busy=lambda: True)     # a reply comes during the look
+        with mock.patch.object(api, "has_room", side_effect=lambda gb: setattr(going, "wanted", 1)), \
+                mock.patch.dict(sessions.sessions, {("going", True): going}):
+            sessions.sweep()
+        stop.assert_not_called()
 
     def test_a_real_reply_that_comes_while_the_cycle_lets_go_has_the_instance(self):
         """Bug guarded (Codex review): the preparation took the lock the reply was waiting for, and started its process."""
@@ -1542,6 +1609,22 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         with mock.patch.object(api.ctypes, "CDLL") as lib:
             lib.return_value.sysctlbyname = lambda *_: -1        # not said
             self.assertFalse(api.memory_short())
+
+    def test_the_room_this_mac_has_is_what_it_can_hand_out_without_swapping(self):
+        said = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:            100000.\n"
+                "Pages active:         9000000.\nPages inactive:       8000000.\nPages speculative:     20000.\n"
+                "Pages purgeable:        30000.\nFile-backed pages:    150000.\nAnonymous pages:     7000000.\n")
+        with mock.patch.object(api.subprocess, "run") as run, mock.patch.object(api, "memory_short", return_value=False) as short:
+            run.return_value.stdout = said
+            self.assertAlmostEqual(api.room_gb(), 280000 * 16384 / 1e9)
+            self.assertTrue(api.has_room(4))
+            self.assertFalse(api.has_room(5))
+            short.return_value = True
+            self.assertFalse(api.has_room(4))
+            short.return_value = False
+            run.return_value.stdout = "something else"
+            self.assertIsNone(api.room_gb())
+            self.assertFalse(api.has_room(0))                    # not said: nothing nobody asked for is started
 
     def test_stop_while_a_typed_reply_is_launched_never_asks_it(self):
         """Bug guarded: Stop pressed before the agent's process existed had nothing to signal, and the agent then
