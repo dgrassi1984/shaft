@@ -2675,7 +2675,7 @@ class DocsTest(AppTest):
         self.doc("plan.md", "# Plan\n")
         self.doc("q4/notes.md", "notes\n")
         self.assertEqual(self.get("/app/v1/archive")["documents"], [])
-        self.assertEqual(self.get("/app/v1/docs/wisp")["archive"], {"docs": {}, "folders": [], "readers": []})
+        self.assertEqual(self.get("/app/v1/docs/wisp")["archive"], {"docs": {}, "folders": [], "readers": [], "by_itself": False, "left_out": []})
         doc = post("add", {"instance": "wisp", "path": "plan.md"})["id"]
         self.assertEqual(self.get("/app/v1/docs/wisp")["archive"]["docs"], {"plan.md": doc})
         text = self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"]
@@ -2696,6 +2696,33 @@ class DocsTest(AppTest):
         archive._path().write_bytes(b"broken" * 999)
         self.error(self.api("/app/v1/archive"), 503, "archive_unavailable")
         self.assertIsNone(self.get("/app/v1/docs/wisp")["archive"])
+
+    def test_what_enters_by_itself_is_told_and_left_out(self):
+        """§10.15: the intake's progress and reasons, leaving out and letting in, and the same on the documents' own page."""
+        from supervisor import archive, archive_intake
+        for made in (archive._taken, archive_intake._next):
+            made.clear()
+        url = "/app/v1/archive/intake"
+        out = lambda **more: self.get(url, method="POST", data={"instance": "wisp", "kind": "document", "path": "plan.md", "out": True, **more})
+        mine = lambda state: next(one for one in state["instances"] if one["instance"] == "wisp")
+        self.doc("plan.md", "# Plan\n")
+        self.doc("q4/notes.md", "notes\n")
+        before = self.get(url)
+        self.assertEqual((before["on"], mine(before)["documents"], mine(before)["archived"], mine(before)["enters"]), (False, 2, 0, True))
+        state = out()
+        self.assertEqual((state["on"], state["trashed"]), (True, 0))
+        self.assertEqual(mine(state)["out"], [{"path": "plan.md", "title": "plan.md", "why": "left_out", "text": None}])
+        self.assertEqual(mine(state)["left_out"], [{"kind": "document", "path": "plan.md"}])
+        page = self.get("/app/v1/docs/wisp")["archive"]
+        self.assertEqual((page["by_itself"], page["left_out"]), (True, [{"kind": "document", "path": "plan.md"}]))
+        self.assertEqual(mine(out(out=False))["left_out"], [])
+        doc = self.get("/app/v1/archive/add", method="POST", data={"instance": "wisp", "path": "plan.md"})["id"]
+        self.assertEqual(out(kind="folder", path="", trash=True)["trashed"], 1)
+        self.assertEqual([d["id"] for d in self.get("/app/v1/archive")["documents"] if d["trashed"]], [doc])
+        for data, status, code in (({"out": "yes"}, 400, "bad_request"), ({"trash": 1}, 400, "bad_request"),
+                                   ({"kind": "label"}, 409, "refused"), ({"path": "../x.md"}, 409, "refused"),
+                                   ({"instance": "nobody"}, 404, "no_instance")):
+            self.error(self.api(url, "POST", {"instance": "wisp", "kind": "document", "path": "plan.md", "out": True, **data}), status, code)
 
     def test_labels_links_and_citations_of_the_archive(self):
         from supervisor import archive, archive_about

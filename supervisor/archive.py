@@ -932,6 +932,14 @@ def folders(name: str) -> list[str]:
         return _kept_folders(db, generation(name))
 
 
+def rules(name: str) -> dict:
+    """{"by_itself": whether documents enter without being chosen, "left_out": [{kind: "folder" or "document", path}]}."""
+    with _db() as db:
+        found = Rules(db, generation(name))
+    return {"by_itself": found.auto, "left_out": [{"kind": "folder", "path": p} for p in sorted(p for p, on in found.folders.items() if not on)]
+            + [{"kind": "document", "path": p} for p in sorted(found.out)]}
+
+
 def enters(name: str, folder: str) -> bool:
     """Whether new documents of this folder enter by themselves."""
     with _db() as db:

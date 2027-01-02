@@ -2369,7 +2369,8 @@ def _docs(req: Request, n: str) -> Response:
     starred, pinned = set(doc_favorites.favorites(n)), order.pinned_docs(n)
     from . import archive, archive_access
     try:
-        kept = {"docs": archive.ids(n), "folders": archive.folders(n), "readers": archive_access.sees_new(n)}
+        kept = {"docs": archive.ids(n), "folders": archive.folders(n), "readers": archive_access.sees_new(n),
+                **archive.rules(n)}
     except (Exception, SystemExit) as e:          # nor the archive
         log(f"app api: the archive: {type(e).__name__}: {e}")
         kept = None

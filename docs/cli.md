@@ -749,7 +749,9 @@ shaft docs <name> comments [PATH] [--sync]
 shaft archive [list]
 shaft archive add <name> PATH
 shaft archive folder <name> [FOLDER] [--off]
-shaft archive access <name> [(SECTION|all) (read|propose|write|off)]
+shaft archive intake
+shaft archive out <name> [FOLDER|PATH] [--yes|--off]
+shaft archive access <name> [(SECTION|all|everything) (read|propose|write|off)]
 shaft archive sections
 shaft archive section TITLE
 shaft archive section SECTION TITLE
