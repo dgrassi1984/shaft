@@ -90,6 +90,9 @@ class FolderArchiveTest(Base):
             db.execute("UPDATE document SET title=? WHERE id IN (?, ?, ?)", (title, doc, other, another))
             db.execute("UPDATE binding SET problem='Some changes are missing.' WHERE doc=?", (doc,))
         before = self.snapshot()
+        taken = mock.patch.object(archive, "_take_all_in")       # it would put the files' own names back
+        taken.start()
+        self.addCleanup(taken.stop)
         first, second = self.base / "first", self.base / "second"
         archive.export(first)
         rows = manifest(first)
@@ -173,6 +176,81 @@ class FolderArchiveTest(Base):
         for args in (("check",), ("check", folder)):
             self.assertIn("2 versions", self.command(*args))
 
+    def test_export_has_a_change_nothing_had_noticed(self):
+        """The export said all was well while the file held a newer text than its copy."""
+        self.source()
+        self.doc("written past the history\n")
+        folder = self.base / "new"
+        archive.export(folder)
+        [latest] = (folder / "documents").glob("*/*.md")
+        self.assertEqual(latest.read_text(), "written past the history\n")
+
+    def test_a_moved_document_and_a_folder_with_an_odd_name_come_back(self):
+        """A kept folder notes/docs/notes/docs made every export refuse itself."""
+        doc, _ = self.source()
+        (docs._path("wisp", "plan.md")).rename(docs._path("wisp", "other.md"))
+        archive.moved(doc, "other.md")
+        archive.keep_folder("wisp", "notes/docs/notes/docs", True)
+        before, folder = self.snapshot(), self.base / "moved"
+        self.assertGreater(len({r[3] for r in before["revision"]}), 1)
+        archive.export(folder)
+        archive._path().unlink()
+        archive.restore(folder)
+        self.assertEqual(self.snapshot(), before)
+        docs._path("wisp", "other.md").write_text("after\n")
+        self.assertEqual(self.texts(doc)[-1], "after\n")
+
+    def test_a_backup_put_back_during_a_move_stops_the_move(self):
+        doc, _ = self.source()
+        backup = archive.backup()
+        docs._path("wisp", "plan.md").rename(docs._path("wisp", "b.md"))
+        archive.moved(doc, "b.md")
+        docs._path("wisp", "b.md").rename(docs._path("wisp", "c.md"))
+        real = archive._versions
+
+        def meanwhile(name, rel, *args):
+            found = real(name, rel, *args)
+            if rel == "c.md":
+                archive.restore(backup)
+            return found
+
+        with mock.patch.object(archive, "_versions", meanwhile), self.assertRaisesRegex(archive.Busy, "put back"):
+            archive.moved(doc, "c.md")
+        with archive._db() as db:
+            self.assertEqual(db.execute("SELECT b.path, COUNT(*) FROM binding b JOIN revision r ON r.doc=b.doc").fetchone(),
+                             ("plan.md", 1))
+
+    def test_what_the_folder_says_was_deleted_stays_deleted_after_another_loss(self):
+        doc, older = self.source()
+        archive.trash(doc)
+        archive.purge(doc)
+        newer = self.base / "newer"
+        archive.export(newer)
+        shutil.rmtree(archive._root())
+        archive.restore(newer)
+        archive._path().unlink()
+        archive.restore(older)
+        self.assertEqual(archive.listing()["documents"], [])
+        archive.keep_folder("wisp", "", True)
+        self.assertEqual(archive.listing()["documents"], [])
+
+    def test_restoring_keeps_the_folders_already_followed_here(self):
+        _, folder = self.source()
+        archive._path().unlink()
+        shutil.rmtree(archive._root())
+        archive.keep_folder("wisp", "later", True)
+        archive.restore(folder)
+        self.assertEqual(archive.folders("wisp"), ["later"])
+
+    def test_the_copy_of_a_killed_export_goes_after_a_day(self):
+        self.source()
+        old, new = (archive._root() / f".part-export-{n}" for n in ("old", "new"))
+        for path in (old, new):
+            path.write_bytes(b"x")
+        os.utime(old, (1, 1))
+        archive.backup()
+        self.assertEqual((old.exists(), new.exists()), (False, True))
+
     def test_restore_refuses_nonempty_and_damaged_archives_and_accepts_a_missing_file(self):
         doc, folder = self.source()
         archive.trash(doc)
@@ -213,7 +291,7 @@ class FolderArchiveTest(Base):
         archive.purge(doc)
         archive._path().unlink()
         for dry in ("--dry-run", "--yes"):
-            self.assertIn("1 documents deleted here", self.command("restore", folder, dry))
+            self.assertIn("1 left out because deleted here", self.command("restore", folder, dry))
         self.assertEqual(archive.listing()["documents"], [])
         with archive._db() as db:
             self.assertEqual(db.execute("SELECT id FROM tombstone").fetchall(), [(doc,)])
@@ -243,7 +321,11 @@ class FolderArchiveTest(Base):
         existing.mkdir()
         symlink = self.base / "alias"
         symlink.symlink_to(shared)
+        runtime = self.base / "runtime"
+        (runtime / "bin").mkdir(parents=True)
         cases = [(core.INSTANCES / "wisp" / "new", "inside"), (core.SUP_DIR / "new", "inside"),
+                 (core.PROJECT / "new", "inside"), (runtime / "bin" / "new", "inside"),
+                 (Path("/opt/shaft-test-export"), "instances could read"),
                  (shared / "new", "shared"), (symlink / "new", "shared"), (existing, "already exists"),
                  (self.base / "missing" / "new", "existing folder")]
         alias_case = self.base / "SHARED"
@@ -251,7 +333,8 @@ class FolderArchiveTest(Base):
             cases.append((alias_case / "new", "shared"))
         for folder, reason in cases:
             with (self.subTest(folder=folder),
-                  mock.patch.object(core, "shared_folders", return_value={"example": shared})):
+                  mock.patch.object(core, "shared_folders", return_value={"example": shared}),
+                  mock.patch.object(core, "RUNTIME", runtime)):
                 before = tree(self.base)
                 with mock.patch.object(archive, "sync") as sync:
                     self.assertIn(reason, self.command("export", folder, status=1))
@@ -306,7 +389,7 @@ class FolderArchiveTest(Base):
                 archive.export(folder)
         self.assertEqual(folder.stat().st_ino, inode[0])
         self.assertEqual(list(folder.iterdir()), [])
-        self.assertEqual(list(self.base.glob(".export.part-*")), [])
+        self.assertEqual(list(self.base.glob("*unfinished*")), [])
 
     def test_modes_with_a_permissive_umask(self):
         old = os.umask(0)
@@ -433,14 +516,12 @@ class FolderArchiveTest(Base):
              "field 'instance'"),
             ("binding path", lambda: update(lambda r: document(r)["binding"].update(path="../escape.md")),
              "field 'path'"),
-            ("changed binding path", lambda: update(lambda r: document(r)["binding"].update(path="notes/docs/plan.md")),
-             "field 'path'"),
             ("kept folder path",
              lambda: update(lambda r: r["folders"].append(dict(generation=archive._id("gen"), path="/a"))),
              "folder field 'path'"),
             ("manifest file path", lambda: update(lambda r: revision(r).update(file="/outside.md")), "revision file"),
             ("text size mismatch", lambda: update(lambda r: revision(r).update(size=0)), "wrong size"),
-            ("text too large", lambda: update(lambda r: revision(r).update(size=4 * 1024 ** 2 + 1)), "size of"),
+            ("text too large", lambda: update(lambda r: revision(r).update(size=archive_folder.MAX_TEXT + 1)), "size of"),
             ("manifest too large", lambda: None, "wrong size"),
             ("wrong history text", lambda: write(history, b"x lighthouse\n"), "does not match its version"),
             ("wrong latest text", lambda: write(latest, b"x lighthouse\n"), "does not match its version"),
@@ -467,8 +548,6 @@ class FolderArchiveTest(Base):
              "binding or comment document"),
             ("wrong revision owner", lambda: update(lambda r: revision(r).update(doc=archive._id("doc"))),
              "revision ID"),
-            ("unknown binding cursor", lambda: update(lambda r: document(r)["binding"].update(legacy=100)),
-             "binding's last revision"),
             ("gapped revisions", lambda: update(lambda r: revision(r).update(n=2)), "revision ID"),
             ("no text", lambda: update(lambda r: document(r)["revisions"].clear()), "document text"),
             ("document also deleted",
@@ -479,6 +558,10 @@ class FolderArchiveTest(Base):
                                      update(lambda r: document(r)["comments"].append(dict(
                                          doc=document(r)["id"], tid="c1", path="plan.md", body="{}")))),
              "comment that cannot be read"),
+            ("comment number", lambda: (write(f"history/{document(rows)['id']}/comments.md", b""),
+                                        update(lambda r: document(r)["comments"].append(dict(
+                                            doc=document(r)["id"], tid="x", path="plan.md", body="{}")))),
+             "comment field 'tid'"),
         ]
         for label, change, error in cases:
             with self.subTest(case=label):

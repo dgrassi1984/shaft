@@ -14,7 +14,6 @@ Every night the file is copied to archive/backups/, and a copy counts only after
 """
 from __future__ import annotations
 
-import ctypes
 import fcntl
 import hashlib
 import json
@@ -32,7 +31,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import archive_folder, core, docs
-from .archive_folder import _readable
 
 SCHEMA = 1
 DAILY, WEEKLY = 7, 4               # backups kept: the last of each of 7 days, and of each of 4 weeks
@@ -804,10 +802,7 @@ def purge(doc: str) -> None:
         db.execute("INSERT INTO tombstone VALUES (?, ?)", (doc, _now()))
     _taken.pop(doc, None)
     try:
-        with _tombstones().open("a") as f:
-            f.write(f"{doc} {gen} {_path_sha(rel)}\n")
-            f.flush()
-            fcntl.fcntl(f.fileno(), fcntl.F_FULLFSYNC)
+        _note_erased([f"{doc} {gen} {_path_sha(rel)}"])
     except OSError as e:                                         # the archive has it too: this is for a lost archive
         _log(f"archive: could not note a deletion beside it: {e}")
     from . import doc_search
@@ -818,8 +813,16 @@ def purge(doc: str) -> None:
 
 
 def _tombstones() -> Path:
-    """What was deleted for good, a line each (id, generation, digest of its path): also known once the archive is lost."""
+    """What was deleted for good, a line each: also known once the archive is lost. Each has the document's id, the
+    generation and digest of a path that must not enter by itself, or all three."""
     return _root() / "deleted"
+
+
+def _note_erased(lines: list[str]) -> None:
+    with _tombstones().open("a") as f:
+        f.writelines(line + "\n" for line in lines)
+        f.flush()
+        fcntl.fcntl(f.fileno(), fcntl.F_FULLFSYNC)
 
 
 def _erase(db, doc: str, gen: str, rel: str) -> None:
@@ -860,13 +863,15 @@ def _move(name: str, gen: str, doc: str, old: str, rel: str) -> None:
             raise Busy("its last versions are still being copied: try again in a moment")
         with _db() as db:
             _, sha, _, at, _ = _head(db, doc)
-            epoch, = db.execute("SELECT epoch FROM binding WHERE doc=?", (doc,)).fetchone()
+            cursor = db.execute("SELECT epoch, legacy FROM binding WHERE doc=? AND path=?", (doc, old)).fetchone()
         same = [r for r in doc_history.rows(name, rel) if r["sha"] == sha]
         first = next((r for r in same if r["at"] >= at), same[-1] if same else None)
         if first is None:
             raise Refused(f"{docs.DIR}/{rel} never had this document's last text: add it to the archive as one of its own")
-        epoch, rows, problem = _versions(name, rel, epoch + 1, first["id"] - 1, ())
+        epoch, rows, problem = _versions(name, rel, cursor[0] + 1, first["id"] - 1, ())
         with _db(write=True) as db:
+            if db.execute("SELECT epoch, legacy FROM binding WHERE doc=? AND path=?", (doc, old)).fetchone() != cursor:
+                raise Busy("a backup was put back meanwhile: try again")
             if db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
                 raise Refused(f"{docs.DIR}/{rel} is already another document of the archive")
             _put(db, doc, epoch, rows)
@@ -1099,7 +1104,7 @@ def verify(path: Path) -> dict:
             for doc, in db.execute("SELECT id FROM document").fetchall():
                 if _head(db, doc) is None or not db.execute("SELECT 1 FROM binding WHERE doc=?", (doc,)).fetchone():
                     raise Refused(f"{path.name} is damaged: a document is not whole")
-            if not all(_readable(body) for body, in db.execute("SELECT body FROM comment")):
+            if not all(archive_folder.readable(body) for body, in db.execute("SELECT body FROM comment")):
                 raise Refused(f"{path.name} is damaged: a comment does not read back")
             return {k: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                     for k, t in (("documents", "document"), ("versions", "revision"), ("comments", "comment"))}
@@ -1182,10 +1187,12 @@ def _before() -> Path:
 
 
 def _clear_parts() -> None:
-    """Copies left by a restore that was killed. Its caller holds the archive, so none is being made."""
+    """Copies left by a restore or an export that was killed. Its caller holds the archive, so no restore is going on; an
+    export reads its copy after it let the archive go, for less than a day."""
     for left in _root().glob(".part-*"):
-        if not left.name.startswith(".part-export-"):
-            left.unlink(missing_ok=True)
+        with suppress(FileNotFoundError):
+            if not left.name.startswith(".part-export-") or time.time() - left.stat().st_mtime > 86400:
+                left.unlink()
 
 
 def _erased(path: Path) -> tuple[set[str], set[tuple[str, str]]]:
@@ -1194,13 +1201,13 @@ def _erased(path: Path) -> tuple[set[str], set[tuple[str, str]]]:
         lines = [l.split() for l in _tombstones().read_text().splitlines()]
     except FileNotFoundError:
         lines = []
-    ids = {l[0] for l in lines if len(l) == 3}
+    ids = {l[0] for l in lines if len(l) in (1, 3)}
     try:
         with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
             return ids | {i for i, in db.execute("SELECT id FROM tombstone")}, set(
                 db.execute("SELECT generation, path_sha FROM excluded"))
     except sqlite3.Error:                                        # lost or damaged: the lines are all there is
-        return ids, {(l[1], l[2]) for l in lines if len(l) == 3}
+        return ids, {(l[-2], l[-1]) for l in lines if len(l) in (2, 3)}
 
 
 def _check_backup(source: Path) -> dict:
@@ -1285,6 +1292,8 @@ def _swap(part: Path) -> dict:
 
 # -- portable folders -------------------------------------------------------------------------------------------------
 def _export_destination(folder: Path) -> Path:
+    """Where no instance reads: the sandbox closes the operator's own places, and opens some folders inside them."""
+    from . import sandbox
     folder = Path(folder).expanduser()
     if os.path.lexists(folder):
         raise Refused(f"{folder} already exists.")
@@ -1294,7 +1303,7 @@ def _export_destination(folder: Path) -> Path:
     parents = [parent.stat() for parent in resolved.parents]
 
     def inside(root):
-        root = root.resolve()
+        root = Path(root).resolve()
         if resolved.is_relative_to(root):
             return True
         try:
@@ -1305,13 +1314,13 @@ def _export_destination(folder: Path) -> Path:
             return names[0] == names[1]
         return any(os.path.samestat(st, parent) for parent in parents)
 
-    for root in (core.INSTANCES, core.SUP_DIR):
-        if inside(root):
-            raise Refused(f"{folder} is inside {root}, where the archive cannot be exported.")
+    if any(inside(root) for root in (core.PROJECT, core.INSTANCES, core.SUP_DIR, core.RUNTIME)):
+        raise Refused(f"{folder} is inside SHAFT's own folders; choose another place.")
     for name in core.instance_names():
-        for shared in core.shared_folders(name).values():
-            if inside(shared):
-                raise Refused(f"{folder} is inside a folder shared with {name}.")
+        if any(inside(shared) for shared in core.shared_folders(name).values()):
+            raise Refused(f"{folder} is inside a folder shared with {name}; choose another place.")
+    if not any(inside(root) for root in (core.HOME, *sandbox.OUTSIDE_HOME)) and not inside(sandbox.user_folder()):
+        raise Refused(f"instances could read {folder}; choose a place in your home folder or on another disk.")
     return resolved
 
 
@@ -1356,29 +1365,41 @@ def _export_rows(db) -> dict:
 
 
 def _publish_export(part: Path, folder: Path) -> None:
-    # Darwin's exclusive rename checks and publishes in one operation, even when the new destination is empty.
-    rename = ctypes.CDLL(None, use_errno=True).renamex_np
-    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-    rename.restype = ctypes.c_int
-    owned = part.stat()
-    if rename(os.fsencode(part), os.fsencode(folder), 0x4):       # RENAME_EXCL
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), str(folder))
+    """Under its name all at once. Making the folder first is what never replaces one: a folder takes the place only of
+    an empty one. It works on every disk, as macOS's exclusive rename does not."""
+    folder.mkdir(mode=0o700)
+    try:
+        os.rename(part, folder)
+    except OSError:
+        with suppress(OSError):
+            folder.rmdir()
+        raise
     try:
         _sync_folder(folder.parent)
     except OSError:
-        with suppress(OSError):
-            if os.path.samestat(owned, folder.lstat()):
-                os.rename(folder, part)
+        os.rename(folder, part)
         raise
 
 
+def _take_all_in() -> None:
+    """What the files hold now, also when nothing has noticed the change yet."""
+    with _db() as db:
+        bound = db.execute("SELECT b.instance, b.generation, b.path FROM binding b JOIN document d ON d.id=b.doc "
+                           "WHERE d.trashed IS NULL").fetchall()
+    for name, gen, rel in bound:
+        if generation(name) == gen:
+            _seen(name, rel)
+    for name in core.instance_names():
+        sync(name)
+
+
 def export(folder: Path) -> dict:
-    """Take a consistent copy of the archive and publish it as a checked folder."""
+    """Take in what is new, then publish a consistent copy of the archive as a checked folder."""
     try:
         folder = _export_destination(folder)
+        _take_all_in()
         stem = os.fsencode(folder.name)[:220].decode(errors="ignore")
-        part = folder.with_name(f".{stem}.part-{secrets.token_hex(8)}")
+        part = folder.with_name(f"{stem} (unfinished {secrets.token_hex(4)})")       # in sight, if a kill leaves it
         archive_folder._mkdir(part)
         try:
             with _export_snapshot() as db:
@@ -1460,27 +1481,38 @@ def _restore_target() -> int:
         raise Unavailable("the archive here cannot be read; put a backup back or move archive.db away first.") from e
 
 
+def _without_erased(rows: dict) -> tuple[dict, set[str], set[tuple[str, str]]]:
+    """What of a folder would come in, and what was deleted for good: the folder's own, and here."""
+    ids, excluded = _erased(_path())
+    counts = _folder_counts(rows, ids)
+    counts["left out because deleted here"] = len(rows["documents"]) - counts["documents"]
+    return counts, ids, excluded
+
+
 def _restore_preview(folder: Path) -> tuple[dict, int]:
     rows, _ = _read_folder(folder)
-    count = _restore_target()
-    ids, _ = _erased(_path())
-    counts = _folder_counts(rows, ids)
-    counts["documents deleted here"] = len(rows["documents"]) - counts["documents"]
-    return counts, count
+    return _without_erased(rows)[0], _restore_target()
 
 
 def restore_folder(source: Path) -> dict:
+    """Put an exported folder in the place of an archive without documents, which keeps the folders it follows."""
     rows, text = _read_folder(source)
-    if count := _restore_target():
-        raise Refused(f"the archive here already has {count} document(s).")
     try:
         with _held(fcntl.LOCK_EX):
             if count := _restore_target():
                 raise Refused(f"the archive here already has {count} document(s).")
             _clear_parts()
-            ids, excluded = _erased(_path())
-            counts = _folder_counts(rows, ids)
-            counts["documents deleted here"] = len(rows["documents"]) - counts["documents"]
+            counts, ids, excluded = _without_erased(rows)
+            followed = []
+            if _path().exists():
+                with closing(_open(_path())) as db:
+                    followed = db.execute("SELECT generation, path FROM folder").fetchall()
+            for doc in rows["documents"]:
+                if doc["id"] in ids:
+                    excluded.add((doc["binding"]["generation"], _path_sha(doc["binding"]["path"])))
+            rows["documents"] = [d for d in rows["documents"] if d["id"] not in ids]
+            used = {d["section"] for d in rows["documents"]}
+            rows["sections"] = [s for s in rows["sections"] if s["id"] in used]
             part = _root() / f".part-{secrets.token_hex(6)}"
             try:
                 _new_part(part)
@@ -1489,14 +1521,12 @@ def restore_folder(source: Path) -> dict:
                     for table in _TABLES:
                         db.execute(table)
                     db.execute(f"PRAGMA user_version={SCHEMA}")
-                    omitted = [d for d in rows["documents"] if d["id"] in ids]
-                    rows["documents"] = [d for d in rows["documents"] if d["id"] not in ids]
                     _insert_rows(db, rows, text)
-                    for doc in omitted:
-                        b = doc["binding"]
-                        excluded.add((b["generation"], _path_sha(b["path"])))
+                    db.executemany("INSERT OR IGNORE INTO folder VALUES (?, ?)", followed)
                     _keep_erased(db, ids, excluded)
                     db.execute("COMMIT")
+                _note_erased([d["id"] for d in rows["deleted"]] +
+                             [f"{e['generation']} {e['path_sha']}" for e in rows["excluded_paths"]])
                 _swap(part)
             finally:
                 _remove_part(part)
@@ -1566,11 +1596,7 @@ def tick(children: dict, start, now: datetime | None = None) -> None:
 
 
 # -- shaft archive ----------------------------------------------------------------------------------------------------
-def command(action: str | None, args: list[str], off: bool = False, yes: bool = False) -> int:
-    return _cli_command(action, args, off, yes)
-
-
-def _cli_command(action: str | None, args: list[str], off: bool, yes: bool, *, dry_run: bool = False) -> int:
+def command(action: str | None, args: list[str], off: bool = False, yes: bool = False, dry_run: bool = False) -> int:
     usage = {"add": (2, 2), "folder": (1, 2), "show": (1, 1), "versions": (1, 2), "trash": (1, 1), "untrash": (1, 1),
              "delete": (1, 1), "moved": (2, 2), "export": (1, 1), "check": (0, 1), "restore": (1, 1)}
     low, high = usage.get(action, (0, 0))
@@ -1584,7 +1610,7 @@ def _cli_command(action: str | None, args: list[str], off: bool, yes: bool, *, d
         return 1
 
 
-def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool = False) -> int:
+def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool) -> int:
     if action == "list":
         found = listing()
         for d in found["documents"]:
@@ -1628,13 +1654,7 @@ def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool =
         for path in _kept():
             print(path)
     elif action == "export":
-        try:
-            folder = _export_destination(Path(args[0]))
-        except OSError as e:
-            raise Unavailable(f"the archive could not be exported ({e}).") from e
-        for name in core.instance_names():
-            sync(name)
-        _print_counts("exported", export(folder))
+        _print_counts("exported", export(Path(args[0])))
     elif action == "check":
         if args:
             counts = check_folder(Path(args[0]).expanduser())

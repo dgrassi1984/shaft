@@ -17,7 +17,7 @@ from . import core, docs
 
 FORMAT = "shaft-document-archive"
 VERSION = 1
-MAX_TEXT = 4 * 1024 ** 2
+MAX_TEXT = 64 * 1024 ** 2             # over all that one document's history may hold
 MAX_MANIFEST = 1024 ** 3
 MANIFEST = "manifest.json"
 SUMS = "SHA256SUMS"
@@ -32,7 +32,7 @@ SCALARS = {
                      author="str", at="time", added="int", removed="int"),
     "binding": dict(doc="doc", instance="name", generation="gen", path="path",
                     epoch="int", legacy="int", problem="str"),
-    "comment": dict(doc="doc", tid="str", path="str", body="str"),
+    "comment": dict(doc="doc", tid="tid", path="str", body="str"),
     "folder": dict(generation="gen", path="folder"),
     "excluded": dict(generation="gen", path_sha="sha"),
     "tombstone": dict(id="doc", at="time"),
@@ -277,15 +277,17 @@ def _valid(value, kind: str) -> bool:
         if kind == "time":
             return bool(datetime.fromisoformat(value))
         if kind == "path":
-            return docs._rel(value) == value
+            return docs._rel(f"{docs.DIR}/{value}") == value          # as stored: a folder may be called notes/docs too
         if kind == "folder":
-            return docs.folder(value) == value
+            return docs.folder(f"{docs.DIR}/{value}") == value
     except (ValueError, docs.Refused):
         return False
     if kind == "str":
         return True
     if kind == "name":
         return bool(core.NAME_RE.fullmatch(value))
+    if kind == "tid":
+        return bool(re.fullmatch(r"c[1-9][0-9]{0,8}", value))
     if kind == "sha":
         return bool(SHA.fullmatch(value))
     return bool(re.fullmatch(kind + "_" + UUID, value))
@@ -328,13 +330,13 @@ def _manifest(data: bytes) -> dict:
     return rows
 
 
-def _readable(body: str) -> bool:
+def readable(body: str) -> bool:
     """Whether a thread has what the apps and the web need to show it."""
     try:
         t = json.loads(body)
         for when in (t["created"], *(p["ts"] for p in t["posts"])):
             datetime.fromisoformat(when)
-        return ((t["anchor"] is None or isinstance(t["anchor"], dict))
+        return (isinstance(t["posts"], list) and (t["anchor"] is None or isinstance(t["anchor"], dict))
                 and all(isinstance(t[k], str) for k in ("doc", "by", "state", "sha"))
                 and all(isinstance(p[k], str) for p in t["posts"] for k in ("pid", "by", "text")))
     except (ValueError, KeyError, TypeError, RecursionError):
@@ -359,7 +361,7 @@ def _references(rows: dict) -> None:
             _bad("document section")
         if binding["doc"] != doc["id"] or any(c["doc"] != doc["id"] for c in doc["comments"]):
             _bad("binding or comment document")
-        if not all(_readable(c["body"]) for c in doc["comments"]):
+        if not all(readable(c["body"]) for c in doc["comments"]):
             raise Invalid(f"{MANIFEST} has a comment that cannot be read.")
         if not any(r["sha"] is not None for r in doc["revisions"]):
             _bad("document text")
@@ -375,9 +377,6 @@ def _references(rows: dict) -> None:
                     _bad("deleted revision size")
             elif size is None or size > MAX_TEXT or sizes.setdefault(sha, size) != size:
                 _bad(f"size of {rev['file']!r}")
-        last = doc["revisions"][-1]
-        if (binding["epoch"], binding["legacy"]) != (last["epoch"], last["legacy"]):
-            _bad("binding's last revision")
 
 
 def _expect(rows: dict) -> dict:

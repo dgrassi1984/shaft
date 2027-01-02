@@ -3754,7 +3754,7 @@ def _dispatch(args, parser) -> int:
         return docs.command(args.name, args.action, args.path, args.file, args.expect_sha, sync=args.sync)
     if args.cmd == "archive":
         from . import archive
-        return archive._cli_command(args.action, args.args, off=args.off, yes=args.yes, dry_run=args.dry_run)
+        return archive.command(args.action, args.args, off=args.off, yes=args.yes, dry_run=args.dry_run)
     if args.cmd == "cycle":
         instance_root(args.name)
         try:

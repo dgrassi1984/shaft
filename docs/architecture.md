@@ -390,7 +390,8 @@ protects against losing it.
 `supervisor/archive.py` exports a verified SQLite snapshot through `supervisor/archive_folder.py`. The folder holds
 the last text in `documents/` or `trash/`, the exact bytes of all versions with text in `history/`, and comments.
 The manifest preserves the archive rows. `excluded.json` lists documents with missing changes. `SHA256SUMS` covers
-the manifest and all the other files. The export is checked before it is published.
+the manifest and all the other files. The export is checked before it is published. What the folder
+says was deleted for good is also noted beside the archive, so it stays deleted if the archive is lost again.
 
 A folder restore checks the files and the store constraints before replacing an empty or missing archive. It uses
 the same verified swap as a backup restore. IDs and generations survive, so a restored document keeps following

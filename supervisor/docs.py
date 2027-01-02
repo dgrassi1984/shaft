@@ -49,7 +49,7 @@ def _rel(path: str) -> str:
 def folder(path: str) -> str:
     """A folder inside notes/docs/ ("" is notes/docs/ itself), checked as _rel checks a document's: a document in it
     still fits the four levels."""
-    p = str(path).strip().strip("/")
+    p = str(path).strip("/ \t\n")
     p = "" if p == DIR else p.removeprefix(DIR + "/")
     parts = p.split("/") if p else []
     if not all(NAME.match(x) and x not in (".", "..") for x in parts) or len(parts) > 3:
