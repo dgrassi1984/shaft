@@ -48,6 +48,17 @@
   "meetings_unfiled": false,
   "archive": {
     "all": null,
+    "everything": false,
+    "covers": [
+      {
+        "instance": "ledger",
+        "documents": 0
+      },
+      {
+        "instance": "wisp",
+        "documents": 0
+      }
+    ],
     "sections": []
   },
   "claude_notes": true,
