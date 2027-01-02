@@ -6,7 +6,6 @@ struct InstanceOrdersSection: View {
     @Binding var confirmingDrop: StandingOrder?
     @State private var dictation = FieldDictation()
     @State private var finishing = false
-    @State private var cancelled = false
 
     private var canAdd: Bool {
         !finishing && !store.busy && store.orders != nil && !store.isDraftTooLong
@@ -26,10 +25,6 @@ struct InstanceOrdersSection: View {
                     DictateButton(dictation, text: draftBinding, instance: store.instance)
                 }
                 .disabled(store.busy || finishing)
-                .onDisappear {
-                    cancelled = true
-                    dictation.stopNow()
-                }
                 if store.isDraftTooLong {
                     Text("\(store.draftLength) of \(store.maxText) characters")
                         .font(.footnote)
@@ -112,11 +107,10 @@ struct InstanceOrdersSection: View {
 
     private func add() {
         guard canAdd else { return }
-        cancelled = false
         finishing = true
         Task {
             defer { finishing = false }
-            guard await dictation.finishForSend(timeout: .seconds(4)), !cancelled, store.canAdd else { return }
+            guard await dictation.finishForSend(timeout: .seconds(4)), store.canAdd else { return }
             await store.add()
         }
     }

@@ -52,9 +52,11 @@ struct ReturnSendsPinTests {
     @Test func commentsAndPageMessagesSendOnReturn() throws {
         let comment = try source("Documents/CommentViews.swift")
         #expect(comment.contains(".returnSends(submitIfAny)"))
-        #expect(comment.contains("ReplyField(placeholder: \"Your comment\", text: $text,"))
+        #expect(comment.contains("ReplyField(placeholder: \"Your comment\", text: $entry.text,"))
         let page = try source("Artifacts/PageMessageSheet.swift")
         #expect(page.contains(".returnSends(submit)"))
+        // Cmd-Return goes another way, a keyboard shortcut, which gets a held key's repeats.
+        for sheet in [comment, page] { #expect(sheet.contains("if NSApp.keyRepeats { return }")) }
         #expect(page.contains("onKey: { _ in submit() }"))
         #expect(page.contains("private func submit() {\n        guard canSend else { return }"))
         #expect(page.contains("private var canSend: Bool {\n        draft.ready && "))

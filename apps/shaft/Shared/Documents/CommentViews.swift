@@ -521,11 +521,9 @@ struct CommentComposer: View {
     let target: String?
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
+    @State private var entry = Entry()
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var sending = CommentDelivery.now
-    /// Sent once: a second tap or ⌘↩ before the sheet is gone would post it twice (each with its own post id).
-    @State private var submitted = false
     @State private var dictation = FieldDictation()
     @FocusState private var focused: Bool
     #if os(iOS)
@@ -533,6 +531,18 @@ struct CommentComposer: View {
     @ScaledMetric(relativeTo: .body) private var line: CGFloat = 22
     @State private var focusRequest = 0
     #endif
+
+    /// What is written, kept until it is sent even when the sheet goes first: Send may be waiting for dictation's last words.
+    @MainActor @Observable
+    final class Entry {
+        var text = ""
+        /// Sent once: a second tap or ⌘↩ before the sheet is gone would post it twice (each with its own post id).
+        var submitted = false
+        @ObservationIgnored var gone = false
+    }
+
+    private var text: String { entry.text }
+    private var submitted: Bool { entry.submitted }
 
     private var instance: String {
         (docs as? DocumentsStore)?.instance ?? screen?.instance ?? (docs as? ArtifactsStore)?.instance ?? ""
@@ -582,6 +592,7 @@ struct CommentComposer: View {
         .uxScreen("comment.compose")
         .background(Color.canvas)
         .onAppear(perform: start)
+        .onDisappear { entry.gone = true }
         .staysThroughQuit()
         #else
         NavigationStack {
@@ -603,6 +614,7 @@ struct CommentComposer: View {
             .onAppear(perform: start)
         }
         .presentationDetents([.medium, .large])
+        .onDisappear { entry.gone = true }
         #endif
     }
 
@@ -616,7 +628,7 @@ struct CommentComposer: View {
             }
             HStack(alignment: .bottom, spacing: Design.Space.s4) {
                 field
-                DictateButton(dictation, text: $text, instance: instance, startsAtOnce: draft.dictates)
+                DictateButton(dictation, text: $entry.text, instance: instance, startsAtOnce: draft.dictates)
             }
                 .padding(Design.Space.s12)
                 .elevatedBlock()
@@ -661,7 +673,7 @@ struct CommentComposer: View {
             .hidden()
             .frame(maxWidth: .infinity, minHeight: 92, maxHeight: 216, alignment: .topLeading)
             .overlay {
-                TextEditor(text: $text)
+                TextEditor(text: $entry.text)
                     .font(.body)
                     .foregroundStyle(Color.textPrimary)
                     .scrollContentBackground(.hidden)
@@ -680,7 +692,7 @@ struct CommentComposer: View {
                 }
             }
         #else
-        ReplyField(placeholder: "Your comment", text: $text, minHeight: line * 5, maxHeight: line * 12,
+        ReplyField(placeholder: "Your comment", text: $entry.text, minHeight: line * 5, maxHeight: line * 12,
                    focusRequest: focusRequest, send: submitIfAny)
             .focused($focused)
         #endif
@@ -702,7 +714,12 @@ struct CommentComposer: View {
     /// ⌘↩, on the Mac and with a keyboard on iPad: sends as the button does, and takes the key even while there is
     /// nothing to send. A disabled button lets it through to the menu bar, where Chat → Send sent the chat's own draft.
     private var sendShortcut: some View {
-        Button("", action: submitIfAny)
+        Button("") {
+            #if os(macOS)
+            if NSApp.keyRepeats { return }
+            #endif
+            submitIfAny()
+        }
             .keyboardShortcut(.return, modifiers: .command)
             .opacity(0)
             .frame(width: 0, height: 0)
@@ -714,7 +731,7 @@ struct CommentComposer: View {
     }
 
     private func start() {
-        if let editing = draft.editing { text = editing.text }
+        if let editing = draft.editing { entry.text = editing.text }
         focus()
     }
 
@@ -727,7 +744,7 @@ struct CommentComposer: View {
 
     /// Also when Send is waiting for dictation's last words: nothing goes after it.
     private func cancel() {
-        submitted = false
+        entry.submitted = false
         dictation.stopNow()
         dismiss()
     }
@@ -751,10 +768,12 @@ struct CommentComposer: View {
     /// Hand off the draft before dismissing. The outbox keeps the same post ID on retry.
     private func submit() {
         guard !submitted else { return }
-        submitted = true
+        entry.submitted = true
         Task {
-            guard await dictation.finishForSend(timeout: .seconds(4)), submitted, !empty else {
-                submitted = false
+            let finished = await dictation.finishForSend(timeout: .seconds(4))
+            // With the sheet gone nobody can press Send again: what is written goes.
+            guard submitted, !empty, finished || entry.gone else {
+                entry.submitted = false
                 return
             }
             submitFinished()
@@ -789,6 +808,6 @@ struct CommentComposer: View {
             }
             return (ok, docs.error?.message)          // a failed write always says why in `error`
         }
-        dismiss()
+        if !entry.gone { dismiss() }
     }
 }

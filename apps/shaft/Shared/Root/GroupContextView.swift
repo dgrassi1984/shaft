@@ -102,7 +102,7 @@ struct GroupContextSheet: View {
                     }
                 }
             }
-            .interactiveDismissDisabled(needsInstructionsSave)
+            .interactiveDismissDisabled(needsInstructionsSave || finishingInstructions)
             .confirmationDialog("Save the instructions?", isPresented: $leaving, titleVisibility: .visible) {
                 Button("Save") { saveInstructions(andDismiss: true) }
                     .disabled(!canSaveInstructions)
@@ -130,7 +130,6 @@ struct GroupContextSheet: View {
         .sheetFrame(minWidth: 560, minHeight: 560)
         .staysThroughQuit()
         .task { await load() }
-        .onDisappear(perform: stopInstructionsDictation)
     }
 
     private var instructionsSection: some View {
@@ -555,7 +554,7 @@ struct DecisionSheet: View {
         }
         .sheetFrame(minWidth: 440, minHeight: 300)
         .staysThroughQuit()
-        .onDisappear(perform: stopDictation)
+        .interactiveDismissDisabled(finishing || saving)          // a refusal is said here
     }
 
     private func stopDictation() {

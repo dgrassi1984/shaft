@@ -435,7 +435,7 @@ struct NativeChromePinTests {
                      "Shared/Settings/InstanceOrdersSection.swift", "Shared/Root/GroupContextView.swift"] {   // Contacts has no field: the operator asks his own instance
             let source = try shared(path)
             #expect(source.contains("DictateButton(dictation, text:"), "\(path) has no 🎙")
-            #expect(source.contains("guard await dictation.finishForSend(timeout: .seconds(4))"), "\(path) sends while it still writes")
+            #expect(source.contains("await dictation.finishForSend(timeout: .seconds(4))"), "\(path) sends while it still writes")
         }
     }
 
@@ -448,6 +448,22 @@ struct NativeChromePinTests {
         #expect(page.contains("guard draft.finishing else { return }"))
         #expect(page.contains("draft.finishing = false\n        dictation.stopNow()\n        cancel()"))
         #expect(page.components(separatedBy: "Button(\"Cancel\", action: stopAndCancel)").count == 3)
+        // With nothing heard, the page's own text does not go in place of his words.
+        #expect(page.contains("guard !dictating || finished && dictation.wroteWords else {\n                draft.heardNothing = true\n                return"))
+        // The page changing under him closes the sheet only once his last words are in the text he can copy.
+        let panel = try shared("Shared/Artifacts/ArtifactsPanel.swift")
+        let wait = try #require(panel.range(of: "await draft.dictation.finishForSend(timeout: .seconds(4))"))
+        let close = try #require(panel.range(of: "pendingPageChange = PageChange(editedText: draft.edited ? draft.text : nil,\n"))
+        #expect(wait.upperBound < close.lowerBound)
+        #expect(panel.contains("wordsMissing: !finished || !draft.dictation.wroteWords"))
+    }
+
+    /// 2027-01-02: a comment sent while dictating was lost when its sheet was swiped down before the last words came.
+    @Test func aCommentWaitingForItsLastWordsOutlivesItsSheet() throws {
+        let field = try shared("Shared/Composer/FieldDictation.swift")
+        #expect(field.contains("if chat == nil, awaited > 0 { return }"))
+        let comment = try shared("Shared/Documents/CommentViews.swift")
+        #expect(comment.contains("guard submitted, !empty, finished || entry.gone else {"))
     }
 
     /// Bug 2026-12-18: the model's name, 🎙 and Send stood beside the field and narrowed it, so a long message wrapped

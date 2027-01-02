@@ -272,7 +272,6 @@ struct WaitingMessageEditor: View {
             .buttonStyle(.plain)
         }
         .onAppear { focused = true }
-        .onDisappear(perform: stopDictation)
     }
 
     private func stopDictation() {

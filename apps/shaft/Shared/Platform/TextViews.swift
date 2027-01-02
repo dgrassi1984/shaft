@@ -67,6 +67,14 @@ enum FieldReturnAction: Equatable {
     }
 }
 
+extension NSApplication {
+    /// The key being handled is one held down: a keyboard shortcut gets its repeats too.
+    var keyRepeats: Bool {
+        guard let event = currentEvent, event.type == .keyDown else { return false }
+        return event.isARepeat
+    }
+}
+
 extension View {
     /// Return in a focused text field or editor, by the composer's rules. With no `queue`, Cmd-Return passes to the shortcuts.
     func returnSends(_ send: @escaping () -> Void, queue: (() -> Void)? = nil) -> some View {

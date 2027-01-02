@@ -16,6 +16,11 @@ final class PageMessageDraft: Identifiable {
     var sending = false { didSet { proposal.sending = sending } }
     /// Send waits for dictation's last words; Cancel, or the page going away, takes it back.
     var finishing = false
+    /// The page changed while he dictated: the sheet goes once his last words are in the text, and sends nothing.
+    var closing = false
+    /// Send found that dictation had heard nothing: the page's own text does not go in place of his words.
+    var heardNothing = false
+    let dictation = FieldDictation()
     var ready = false
     var stateAttempt = 0
 
@@ -38,7 +43,6 @@ struct PageMessageSheet: View {
     let send: @MainActor (String) -> Void
     @FocusState private var focused: Bool
     @State private var textHeight: CGFloat = 216
-    @State private var dictation = FieldDictation()
     /// Dictated words go in at its caret.
     @State private var editor = EditorText()
     #if os(iOS)
@@ -47,6 +51,7 @@ struct PageMessageSheet: View {
     @State private var detent = PresentationDetent.medium
     #endif
 
+    private var dictation: FieldDictation { draft.dictation }
     private let maxEditorHeight: CGFloat = 400
 
     private var title: String { String(localized: "Send to \(instance)?", table: "PageMessage") }
@@ -137,11 +142,18 @@ struct PageMessageSheet: View {
                     RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
                         .strokeBorder(focused ? Color.brand.opacity(0.8) : Color.hairline, lineWidth: focused ? 1.5 : 1)
                 }
-                .disabled(draft.sending || draft.finishing)
+                .disabled(draft.sending || draft.finishing || draft.closing)
                 .onAppear { dictation.editor = editor }
+                .onChange(of: dictation.phase) { _, phase in if phase == .starting { draft.heardNothing = false } }
+                .onChange(of: draft.text) { draft.heardNothing = false }
                 .onChange(of: focused) { if focused { editor.entered = true } }
             if let validation {
                 Text(validation).font(.footnote).foregroundStyle(Color.danger)
+            }
+            if draft.heardNothing {
+                Text("I heard nothing, so the message was not sent. Dictate again, or press Send to send the text as it is.",
+                     tableName: "PageMessage")
+                    .font(.footnote).foregroundStyle(Color.danger)
             }
             if let error = draft.stateError {
                 Text(error).font(.footnote).foregroundStyle(Color.danger)
@@ -184,7 +196,7 @@ struct PageMessageSheet: View {
         #else
         ComposerTextView(text: $draft.text, height: $fieldHeight,
                          placeholder: String(localized: "Message", table: "PageMessage"), maxHeight: maxEditorHeight,
-                         focusRequest: 0, isEditable: !draft.sending && !draft.finishing, onKey: { _ in submit() })
+                         focusRequest: 0, isEditable: !draft.sending && !draft.finishing && !draft.closing, onKey: { _ in submit() })
             .padding(.horizontal, -Design.Composer.horizontalInset)       // its text starts where the words above do
         #endif
     }
@@ -208,7 +220,7 @@ struct PageMessageSheet: View {
     }
 
     private var canSend: Bool {
-        draft.ready && draft.rev != nil && !draft.sending && !draft.finishing
+        draft.ready && draft.rev != nil && !draft.sending && !draft.finishing && !draft.closing
             && (validation == nil || cleaned.isEmpty && dictation.hasPendingAudio)
     }
 
@@ -219,7 +231,12 @@ struct PageMessageSheet: View {
     }
 
     private var sendShortcut: some View {
-        Button("", action: submit)
+        Button("") {
+            #if os(macOS)
+            if NSApp.keyRepeats { return }                      // held since before the page opened this
+            #endif
+            submit()
+        }
             .keyboardShortcut(.return, modifiers: .command)
             .opacity(0)
             .frame(width: 0, height: 0)
@@ -229,11 +246,17 @@ struct PageMessageSheet: View {
     private func submit() {
         guard canSend else { return }
         draft.finishing = true
+        draft.heardNothing = false
+        let dictating = dictation.phase != .idle
         Task {
             let finished = await dictation.finishForSend(timeout: .seconds(4))
             guard draft.finishing else { return }               // cancelled, or closed by the page
             draft.finishing = false
-            if finished, canSend { send(cleaned) }
+            guard !dictating || finished && dictation.wroteWords else {
+                draft.heardNothing = true
+                return
+            }
+            if canSend { send(cleaned) }
         }
     }
 

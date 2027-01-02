@@ -80,6 +80,11 @@ final class FieldDictation {
     @ObservationIgnored private var wroteDictation = false
     @ObservationIgnored private var writingDictation = false
 
+    /// The run that listens, or the last one, put words in the field.
+    private(set) var wroteWords = false
+    /// A send or save waits for its last words: its field going away does not stop it, only its Cancel does.
+    @ObservationIgnored private var awaited = 0
+
     private func clearComposeTiming() {
         firstTypedAt = nil
         wroteDictation = false
@@ -118,6 +123,7 @@ final class FieldDictation {
     private func writeDictation(_ value: String, to target: Binding<String>, caret: (from: Int, to: Int)) {
         writingDictation = true
         defer { writingDictation = false }
+        if !value.isEmpty { wroteWords = true }
         if let chat {
             let main = Self.of(chat)
             if !UXLog.shared.isOn { main.clearComposeTiming() }
@@ -198,6 +204,7 @@ final class FieldDictation {
         let mine = generation
         cancelRefinement()
         problem = nil
+        wroteWords = false
         phase = .starting
         if let other = Self.latest, other !== self { other.stopNow() }
         Self.latest = self
@@ -290,6 +297,8 @@ final class FieldDictation {
 
     /// Flush the local recognizer before sending, then wait for refinement if enabled.
     func finishForSend(timeout floor: Duration) async -> Bool {
+        awaited += 1
+        defer { awaited -= 1 }
         if phase == .listening { _ = beginFinishing() }
         guard phase == .refining, let task = refineTask else {
             if phase != .idle {
@@ -483,6 +492,7 @@ final class FieldDictation {
     func gone() {
         buttons -= 1
         guard buttons <= 0 else { return }
+        if chat == nil, awaited > 0 { return }
         #if os(macOS)
         if chat != nil { return }
         #else
