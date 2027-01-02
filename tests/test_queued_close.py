@@ -51,7 +51,7 @@ class QueuedCloseTest(unittest.TestCase):
         self.state = State(self.root)
         (self.root / ".tmp").mkdir()
         (self.root / "inbox").mkdir()
-        (self.root / "inbox" / MESSAGE).write_text("From: operator\nDate: 2026-11-01\n\nCheck the shed.")
+        self.seed_operator_message()
         values = {name: default for name, (_, default) in config.FIELDS.items()}
         values.update(NAME="test", WORKSPACE="off", CONFIDENCE_MODE="noconfirm", FORECAST="off", FIRST_ERROR="off",
                       GOAL_SLATE="off", HANDOFF="off", BRIEFING="off", CURIOSITY_EVERY_CYCLES=0, INBOX_CHARS=4000,
@@ -60,6 +60,10 @@ class QueuedCloseTest(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {"SHAFT_ROOT": str(self.root)}, clear=True))
         self.told = []
         self.description = ""
+
+    def seed_operator_message(self):
+        # Each cycle needs an operator source for its promise and archives the message it reads.
+        (self.root / "inbox" / MESSAGE).write_text("From: operator\nDate: 2026-11-01\n\nCheck the shed.")
 
     def queue(self, *files):
         for file in files:
@@ -407,6 +411,7 @@ class QueuedCloseTest(unittest.TestCase):
         for rows, closed in (([row(READY)], "accepted"), ([row(READY), row(WAITING, "invalid")], "draft")):
             with self.subTest(closed):
                 self.told.clear()
+                self.seed_operator_message()
                 self.queue(READY, WAITING)
                 episode = self.cycle(finish(rows, commitments=[bad, PROMISE]), steps=1)
                 noted = episode["finish"].pop("commitments")
@@ -496,6 +501,7 @@ class QueuedCloseTest(unittest.TestCase):
                        finish([row("unknown.md")], what_happened="Went home.")):
             with self.subTest(second=second):
                 self.told.clear()
+                self.seed_operator_message()
                 self.queue(READY)
                 before = len(self.promises())
                 episode = self.cycle(finish([row(READY)], commitments=[PROMISE]) + second, steps=3)
