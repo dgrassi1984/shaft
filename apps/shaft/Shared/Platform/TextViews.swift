@@ -92,7 +92,9 @@ extension View {
                 if press.phase == .down { send() }
             case .newLine:
                 guard let editor else { return .ignored }
-                editor.insertNewlineIgnoringFieldEditor(nil)
+                // A text field's editor refuses a typed line break; a TextEditor's ignores the command.
+                if editor.isFieldEditor { editor.insertNewlineIgnoringFieldEditor(nil) }
+                else { editor.insertText("\n", replacementRange: editor.selectedRange()) }
             }
             return .handled
         }
