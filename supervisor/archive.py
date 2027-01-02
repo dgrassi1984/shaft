@@ -1088,6 +1088,13 @@ def numbered(doc: str, first: int, end: int) -> list[dict]:
             "WHERE r.doc=? AND r.legacy>=? AND r.legacy<? ORDER BY r.n", (doc, first, end))]
 
 
+def began_again(doc: str) -> bool:
+    """Whether it had versions before those that doc_history numbers now."""
+    with _db() as db:
+        return bool(db.execute("SELECT 1 FROM revision r JOIN binding b ON b.doc=r.doc WHERE r.doc=? AND r.epoch<b.epoch",
+                               (doc,)).fetchone())
+
+
 def erased(ids: set[str]) -> set[str]:
     """Those of these documents that were deleted for good."""
     if not ids:

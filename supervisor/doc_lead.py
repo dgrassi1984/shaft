@@ -699,39 +699,59 @@ def _key(part: str) -> str:
 
 
 def _lines(text: str) -> Counter:
-    """How many times each line that says something is there, however it is spaced."""
-    return Counter(_key(" ".join(x.split())) for x in text.splitlines() if re.search(r"\w", x))
+    """How many times each line is there, however it is spaced."""
+    return Counter(_key(line) for x in text.splitlines() if (line := " ".join(x.split())))
 
 
 def _words(text: str) -> dict[str, set[str]]:
-    """{line: its words}, as _lines has the lines."""
-    return {_key(" ".join(x.split())): {_key(w) for w in words} for x in text.splitlines() if (words := re.findall(r"\w+", x))}
+    """{line: its words}, as _lines has the lines. One without words is its own only word."""
+    return {_key(line): {_key(w) for w in re.findall(r"\w+", line) or [line]}
+            for x in text.splitlines() if (line := " ".join(x.split()))}
+
+
+def _within(few: dict[str, set[str]], many: dict[str, set[str]], until: float) -> set[str]:
+    """Those of `few` whose words are all in one of `many`."""
+    often = Counter(w for words in few.values() for w in words)
+    by: dict[str, list[str]] = {}
+    for x, words in few.items():                                 # each found by its rarest word
+        by.setdefault(min(words, key=lambda w: (often[w], w)), []).append(x)
+    found: set[str] = set()
+    for words in many.values():
+        docs.in_time(until)
+        for w in words & by.keys():
+            docs.in_time(until)
+            found |= {x for x in by[w] if few[x] <= words}
+    return found
 
 
 def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str, new: str, until: float) -> str:
     """Why a job's text asks the operator first, whatever it was written from, or "": a line they added that is there would
     go, or one they took away that is not there would be back, perhaps with more in it. Who added and who took away is read
     from all the versions, once: what came out is kept, as digests, with the number of the last one looked at. Lines of a
-    job's text that they took (_accept) stay the job's."""
+    job's text that they took (_accept) stay the job's. Of a version that is missing nobody knows who wrote it, nor what
+    was taken away in it: the lines after it are theirs, and any new one asks until they took a text."""
     path = _folder("jobs", gen) / f"yours-{_key(one['doc'] + one['era'])}.json"
     try:
         kept = json.loads(path.read_text())
     except (FileNotFoundError, ValueError):
         kept = {}
     first, n = rows[0]["id"] if rows else 1, kept.get("n", 0)
+    said = rows[0].get("said", {}) if rows else {}
 
     def since(n: int) -> list[dict]:
-        return [*(archive.numbered(one["doc"], n, first) if first > max(n, 1) else []), *(r for r in rows if r["id"] >= n)]
+        old = archive.numbered(one["doc"], n, first) if first > max(n, 1) else []
+        return [*({**r, **said.get(str(r["id"]), {})} for r in old), *(r for r in rows if r["id"] >= n)]
     todo = since(n)
     if n and (not todo or (todo[0]["id"], todo[0]["sha"]) != (n, kept["sha"])):        # not the history it was read from
         kept, n = {}, 0
         todo = since(0)
     added, gone = set(kept.get("added", [])), {x: set(words) for x, words in kept.get("gone", {}).items()}
-    # Of versions that are missing nobody knows who wrote them
-    before, last, lost = "", None, bool(todo) and todo[0]["id"] > 1
+    blind = kept.get("blind", False)
+    before, last, lost, at = "", None, not n and archive.began_again(one["doc"]), n or 1
     try:
         for row in todo:
             docs.in_time(until)
+            lost, at = lost or row["id"] > at, row["id"] + 1
             if row["id"] == n:
                 before, last = _base_text(name, rel, row["sha"]), row
                 before, lost = before or "", before is None
@@ -744,29 +764,28 @@ def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str,
                 continue
             a, b = _lines(before), _lines(text)
             come, went = {x for x in b if b[x] > a[x]}, {x for x in a if a[x] > b[x]}
+            took = "accepted" in row
+            theirs = lost or row["by"] == "operator" or len(row.get("took", ())) > row.get("inherited", 0)
+            back = come & gone.keys()
+            if took:                                             # they said yes to it, also to one with more in it
+                back |= _within(gone, {x: words for x, words in _words(text).items() if x in come}, until)
             added -= {x for x in went if not b[x]}
-            theirs = lost or row["by"] == "operator" or bool(row.get("took"))
             if theirs:
-                added |= come if "accepted" not in row else come & set(row["accepted"])
-            if come and gone:
-                back = [words for x, words in _words(text).items() if x in come]
-                gone = {x: words for x, words in gone.items() if not any(words <= k for k in back)}
-            if theirs and "accepted" not in row:
+                added |= come & set(row["accepted"]) if took and not lost else come
+            gone = {x: words for x, words in gone.items() if x not in back}
+            if theirs and not took:
                 gone |= {x: words for x, words in _words(before).items() if x in went}
+            blind = (blind or lost) and not took
             before, last, lost = text, row, False
         a, b = _lines(now), _lines(new)
-        if any(b[x] < a[x] for x in added & a.keys()):
-            return "yours"
-        for x, its in _words(new).items():
-            docs.in_time(until)
-            if b[x] > a[x] and any(words <= its for words in gone.values()):
-                return "yours"
-        return ""
+        come = {x: words for x, words in _words(new).items() if b[x] > a[x]}
+        return "yours" if any(b[x] < a[x] for x in added & a.keys()) or come and (blind or lost) \
+            or _within(gone, come, until) else ""
     except docs.TooMuch:
         return "costly"                                          # the next time goes on from here
     finally:
         if last is not None and last["id"] != n:
-            _save_json(path, {"doc": one["doc"], "n": last["id"], "sha": last["sha"], "added": sorted(added),
+            _save_json(path, {"doc": one["doc"], "n": last["id"], "sha": last["sha"], "added": sorted(added), "blind": blind,
                               "gone": {x: sorted(words) for x, words in gone.items()}})
 
 
@@ -1161,7 +1180,7 @@ def _accept(name: str, pid: str, expect: str | None) -> int:
             raise Changed(f"{docs.DIR}/{one['path']} changed since you looked")
         try:
             if merged != text:
-                its = _lines(data.decode())                      # of a job's text only what it does not say is the operator's
+                its = _lines(data.decode()) + _lines(text)       # what is new and the job's text does not say is the operator's
                 docs.write(name, one["path"], merged, sha,
                            {"accepted": [x for x in _lines(merged) if not its[x]]} if one["job"] else None)
             break
@@ -1189,11 +1208,11 @@ def discard(name: str, pid: str) -> None:
 def _answered(name: str, one: dict, data: bytes) -> None:
     with _state(name) as (gen, _):
         _proposal(name, one["id"])                               # or a newer text of its job is there by now
-        if one["job"] and not _unfit(data):                      # of an earlier time that it led: nothing reads it then
+        if one["job"]:                                           # of an earlier time that it led: nothing reads it then
             kept = _job_kept(gen, one, one["job"])
-            _keep_job(gen, one, one["job"], kept, text=data.decode(), answers=kept.get("answers", 0) + 1,
-                      n=next((r["id"] for r in reversed(doc_history.rows(name, one["path"]))), 0), since=one["n"],
-                      **{"from": None})
+            _keep_job(gen, one, one["job"], kept, **{"from": None}, answers=kept.get("answers", 0) + 1, **({} if _unfit(data) else {
+                "text": data.decode(), "since": one["n"],
+                "n": next((r["id"] for r in reversed(doc_history.rows(name, one["path"]))), 0)}))
         _unlink(gen, one["id"])
 
 
