@@ -400,7 +400,7 @@ SPECS = {
         "run",
         "Run a shell command (zsh) inside your folder, in a stricter sandbox: it can read your folder and the "
         "system, write only to notes/, plugins/, skills/, tests/, shaft/, .tmp/, your Python environment "
-        "(.venv/, .uv/) and your browser profile (.browser/). It reaches the public internet through a proxy the "
+        "(.venv/, .uv/), your browser profile (.browser/) and the shared folders you may change. It reaches the public internet through a proxy the "
         "supervisor runs (HTTPS_PROXY is set: uv, pip, curl, git and Python's HTTP libraries use it; localhost, "
         "the LAN and the tailnet are not reachable). Your Python is yours: `uv` is installed — e.g. `uv python install 3.13`, `uv venv --python "
         "3.13 .venv`, `uv pip install PyJWT[crypto]`. Once .venv/ exists, `python3` here, your plugins and your "
@@ -991,7 +991,9 @@ SPECS["browser_act"] = _spec(
     "browser_act", "Act on a tab using refs from browser_look. Consequential actions make an approval card and do nothing yet. "
     "For the operator's own tabs and show, quote his own words asking to use the tab in asked. Use password with account "
     "to fill your saved password. Use click or press with the same account to submit it. Fill the password last: while "
-    "one is filled in, every other action on the page asks him first.",
+    "one is filled in, every other action on the page asks him first, also after a sign-in if the site never loads another "
+    "page. When the whole sign-in or sign-up is finished, never in the middle, open the site again with browser_open and "
+    "go on there: a new tab does not ask for that. If it is not signed in, go back to the first tab; never sign up again.",
     {"tab": {"type": "string"}, "action": {"type": "string", "enum": ["click", "type", "press", "select", "scroll", "back", "show", "password"]},
      "ref": {"type": "integer"}, **{key: {"type": "string"} for key in ("text", "key", "option", "asked", "account")}}, ["tab", "action"])
 SPECS["account_new"] = _spec(
@@ -1845,12 +1847,12 @@ class Broker:
         from .core import tool_access
         self.unreadable = ""                   # why nothing may start with this broker (runner.check_settings)
         try:
-            self.disabled, granted = tool_access(name)   # switched off by the operator: not offered, and refused
+            self.disabled, granted, writable = tool_access(name)   # switched off by the operator: not offered, and refused
         except ValueError as e:
-            self.disabled, granted, self.unreadable = set(), {}, str(e)
+            self.disabled, granted, writable, self.unreadable = set(), {}, set(), str(e)
         # What this broker, and the sandbox profile made from it, keep for as long as they live (runner._access). The
         # grants are not here: each is read again on every call.
-        self.access = dict(secrets_env), set(self.disabled), dict(granted)
+        kept = dict(secrets_env), set(self.disabled), dict(granted)
         self.unavailable: dict[str, str] = {}   # tool -> why it is refused in this kind of run (a scheduled job's)
         self.run_kind = None
         self.run_started = None
@@ -1867,6 +1869,9 @@ class Broker:
         # trial replays, never a battery exam (its control arm has no such folder). Checked again here: a folder
         # deleted or moved since it was granted is logged and left out, not handed to the sandbox.
         self.shared: dict[str, Path] = self._shared_folders(name, granted) if (root is None if share is None else share) else {}
+        # Those of them it may also change. Never in a copy: a trial replay changes nothing of the operator's.
+        self.shared_write: dict[str, Path] = self._writable_folders(name, writable) if root is None else {}
+        self.access = *kept, set(self.shared_write) if root is None else set(writable)
         # The operator's mail, calendars, Drive and Google Chat, by the same rule: its own runs and trial
         # replays, never a battery exam. A grant is read again on every call, so a revoke holds from the next call.
         self.grants_allowed = root is None if share is None else bool(share)
@@ -1951,14 +1956,34 @@ class Broker:
     @staticmethod
     def _shared_folders(name: str, shared: dict[str, Path]) -> dict[str, Path]:
         """label -> folder, each checked again. A folder left out keeps its label: the others' do not shift."""
-        from .core import check_shared_folder, log
+        from .core import leads_elsewhere, check_shared_folder, log
         out = {}
         for label, granted in shared.items():
             try:
+                if leads_elsewhere(granted):
+                    raise ValueError(f"it now leads to {Path(granted).resolve()}")
                 out[label] = check_shared_folder(granted)
             except ValueError as e:
                 log(f"{name}: shared folder {granted} left out of this run — {e} (shaft share {name} off {granted})")
         return out
+
+    def _writable_folders(self, name: str, labels: set[str]) -> dict[str, Path]:
+        from .core import check_shared_write, log
+        out = {}
+        for label in self.shared:
+            if label in labels:
+                try:
+                    check_shared_write(self.shared[label])
+                    out[label] = self.shared[label]
+                except ValueError as e:
+                    log(f"{name}: shared folder {self.shared[label]} is read-only in this run — {e}")
+        return out
+
+    def shared_vars(self) -> dict[str, str]:
+        """What a run's environment says of the operator's folders: SHAFT_SHARED, and SHAFT_SHARED_WRITE, a JSON list of
+        the labels it may also change (absent for none; an older template does not read it)."""
+        return ({"SHAFT_SHARED": self.shared_env()} if self.shared else {}) \
+            | ({"SHAFT_SHARED_WRITE": json.dumps(list(self.shared_write))} if self.shared_write else {})
 
     def shared_env(self) -> str:
         """SHAFT_SHARED: the folders this run may read, as a JSON object label -> path; "" for none. One folder
@@ -3797,7 +3822,7 @@ class Broker:
         now = [t for i, t in enumerate(turns) if i >= clear and (i > last or (i in answered and t.get("after") == last))]
         # A reply to what a page proposed rests on no words of his, even ones that reached it (page_message.py).
         own = [] if self.page_reply or any(t.get("page") for t in now) else [
-            t for t in now if superseded.is_his(t) and superseded.lines(t["shown"], False)]
+            web_chat.whole(t) for t in now if superseded.is_his(t) and superseded.lines(t["shown"], False)]
         if require_words and not own:
             raise PermissionError("the operator has written no words of his own in this reply")
         return cid, chat, own
@@ -3815,6 +3840,12 @@ class Broker:
         last = max((i for i, t in enumerate(turns) if t["role"] == "assistant"), default=-1)
         return any(t.get("page") for t in turns[last + 1:])
 
+    def _message_began(self) -> str:
+        """When the message this reply answers began, if the operator said it in pieces (web_chat.message_began)."""
+        from . import web_chat
+        chat = web_chat.load(cid) if self.talk_id and (cid := self._own_thread()) else None
+        return web_chat.message_began(chat) if chat else ""
+
     def _request_context(self, chat, since):
         from . import superseded
         turns = chat.get("turns") or []
@@ -3823,7 +3854,7 @@ class Broker:
         quoted = "\n".join(q for t in since if (q := superseded.lines(t["shown"], True)))
         context = [{"role": "operator" if t["role"] == "user" else "instance",
                     "text": ((t.get("shown") if t["role"] == "user" else t.get("content")) or "")[:1500]}
-                   for t in turns[clear:] if not any(t is x for x in since)
+                   for t in turns[clear:] if not any(t is x.get("turn", x) for x in since)
                    and (superseded.is_his(t) or t["role"] == "assistant" and not t.get("retried"))][-8:]
         return asked, quoted, context
 
@@ -4185,7 +4216,7 @@ class Broker:
         env_dirs = pyenv.path_dirs(root, self.env_root)     # a broken app runtime: this run's error, before any file
         try:
             profile = sandbox.run_profile(root, HOME, self.shared, egress_port=self.egress.port, env_root=self.env_root,
-                                          job_state=self.run_confined_to)
+                                          job_state=self.run_confined_to, shared_write=self.shared_write)
         except RunRefused as e:
             _refused(self.name, e)
             raise
@@ -4201,8 +4232,7 @@ class Broker:
                "TMPPREFIX": str(home / "zsh"),   # zsh's here-document files (default /tmp/zsh: not writable here)
                "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "TERM": "dumb",
                **self.sandbox_env(), **pyenv.uv_env(root)}
-        if self.shared:
-            env["SHAFT_SHARED"] = self.shared_env()
+        env.update(self.shared_vars())
         if (granted := self.mail_env()):
             env["SHAFT_MAIL"] = granted
         if (granted := self.gdrive_env()):
@@ -7691,7 +7721,7 @@ class Broker:
         if self._only_a_page_asked():
             raise outbox.Refused("not sent: a page wrote the message you are answering, not the operator. He sends the "
                                  "draft from its card")
-        if why := outbox.sendable(draft, self.talk_id, self.turn):
+        if why := outbox.sendable(draft, self.talk_id, self.turn, self._message_began()):
             note = outbox.edited_note(self.name, draft) if draft["state"] == "sent" else ""
             raise outbox.Refused(f"not sent: {why}" + ("\n\n" + note if note else ""))
         alias = draft["account"]
@@ -8245,7 +8275,10 @@ class Broker:
             raise ValueError(f"{rel}: no such file")
         if real.stat().st_size > IMAGE_FILE_MAX:
             raise ValueError(f"{rel}: {size_text(real.stat().st_size)}, more than {size_text(IMAGE_FILE_MAX)}")
-        return rel, real.read_bytes()
+        try:      # no link followed any more: the instance may write here, and swap one in after the check above
+            return rel, safe_read_bytes(base, real.relative_to(base).as_posix(), limit=IMAGE_FILE_MAX)
+        except (OSError, UnsafePath, ValueError):
+            raise ValueError(f"{rel}: it changed while being read; try again") from None
 
     def _describe_image(self, path: str, question: str = "", zone=None) -> str:
         rel, raw = self._image_file(path)

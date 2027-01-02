@@ -424,7 +424,7 @@ struct ComposerView: View {
     }
     #endif
 
-    /// Folder… (+ menu): share a folder with the instance, read-only, and name it in the message as shared/<label>/.
+    /// Folder… (+ menu): name a folder in the message as shared/<label>/. New shares start read-only.
     /// The server's own Mac (whatever address it is paired at: LocalServer) picks it in the open panel; anywhere else the
     /// folder is on another machine, so ShareFolderSheet offers the folders already shared and a server path.
     private func addFolder() {
@@ -444,7 +444,7 @@ struct ComposerView: View {
             panel.allowsMultipleSelection = true
             panel.canCreateDirectories = false
             panel.prompt = String(localized: "Share")
-            panel.message = String(localized: "Choose folders \(screen.instance) may read. It can never change them.")
+            panel.message = String(localized: "Choose folders \(screen.instance) may read. New shares are read-only. You can allow changes in Settings → Access.")
             let chat = chat
             panel.begin { response in
                 guard response == .OK, !panel.urls.isEmpty else { return }

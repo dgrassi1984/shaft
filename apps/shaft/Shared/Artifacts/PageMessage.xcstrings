@@ -11,6 +11,36 @@
         }
       }
     },
+    "I heard nothing, so the comment was not sent. Dictate again, or send it as it is.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non ho sentito nulla, quindi il commento non è stato inviato. Detta di nuovo, o invialo così com'è."
+          }
+        }
+      }
+    },
+    "I heard nothing, so the message was not sent. Dictate again, or press Send to send the text as it is.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non ho sentito nulla, quindi il messaggio non è stato inviato. Detta di nuovo, o premi Invia per inviare il testo così com'è."
+          }
+        }
+      }
+    },
+    "I heard nothing. Dictate again, or write your comment.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non ho sentito nulla. Detta di nuovo, o scrivi il commento."
+          }
+        }
+      }
+    },
     "Long message: it continues below. Scroll to read all of it.": {
       "localizations": {
         "it": {
@@ -31,12 +61,12 @@
         }
       }
     },
-    "Send (⌘↩)": {
+    "Send (↩)": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Invia (⌘↩)"
+            "value": "Invia (↩)"
           }
         }
       }
@@ -57,6 +87,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Inviato. %1$@ risponde in “%2$@”."
+          }
+        }
+      }
+    },
+    "The last words you dictated may be missing.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le ultime parole che hai dettato possono mancare."
           }
         }
       }

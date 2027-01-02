@@ -1201,7 +1201,8 @@ struct LaterItemView: View {
             VStack(alignment: .trailing, spacing: Design.Space.s4) {
                 VStack(alignment: .leading, spacing: Design.Space.inTurn) {
                     if showsEditor {
-                        WaitingMessageEditor(text: message.text, hasAttachments: !message.attachments.isEmpty) {
+                        WaitingMessageEditor(instance: screen.instance, text: message.text,
+                                             hasAttachments: !message.attachments.isEmpty) {
                             await screen.chat.recycle(message, $0)
                         } dismiss: {
                             editing = false

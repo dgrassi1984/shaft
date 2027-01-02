@@ -57,7 +57,7 @@ def own_files(name: str) -> list[Path]:
     exact = [s / f"{name}.sb", *s.glob(f"{name}-reply-*.sb"), s / f"core-changed-{name}", s / f"manual-wake-{name}.log", s / f"talk-history-{name}",
              s / f"update-{name}.log", s / f"update-queued-{name}", s / f"update-held-{name}",
              s / f"update-retry-{name}.json", s / f"backfill-value-{name}.log",
-             s / "locks" / f"recap-{name}.lock", s / "conversations" / name, s / "replying" / name,
+             s / "locks" / f"recap-{name}.lock", s / "conversations" / name, s / "replying" / name, s / "preparing" / name,
              s / "judgments" / f"{name}.jsonl", s / "judgments" / f"{name}-second.jsonl",
              s / "judgments" / f"{name}-unsampled.jsonl", s / "judgments" / f"{name}-surprise-baseline.jsonl",
              s / "judgments" / f"{name}-surprise-baseline-cross-judge.jsonl", s / "judgments" / f"{name}-surprise-control.jsonl",

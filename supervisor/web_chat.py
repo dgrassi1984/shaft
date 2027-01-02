@@ -847,6 +847,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
     last_answer = max((k for k, t in enumerate(turns) if t["role"] != "user" and not t.get("retried")
                        and not t.get("reaction_only")), default=-1)
     items = []
+    cut, _ = _went_on(chat)
     listened = None                              # what the device measured of the spoken turn last shown (voice_heard)
     for k, t in enumerate(turns):
         if t.get("hidden"):                      # the opening (opening): the instance read it, the operator never wrote it
@@ -878,7 +879,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
         read = reads.get(feedback.key({"kind": "chat", "chat": chat["id"], "k": k}))
         items.append({"key": f"a{k}", "type": "assistant", **({"receipt": read} if read else {}),
                       **({"maps": boxes} if boxes else {}), "k": k, "ts": t["ts"], "content": t.get("content") or "",
-                      **({"spoken": _spoken_item(position)} if position is not None else {}),
+                      **({"spoken": _spoken_item(position, k in cut)} if position is not None else {}),
                       **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
                       "activity": list(t.get("activity") or []), "incomplete": bool(t.get("content") and t.get("note")),
                       **({"model": chatmodel.shown(t["model"])} if t.get("model") else {}),
@@ -1419,7 +1420,7 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
     runs on one model: only the first messages that share theirs go, the others wait for that reply to end. `beside`:
     messages the same reply answers too; a queue on another model waits for it whole. What a page proposed goes alone: a
     reply to it never holds words of the operator's written before (page_message.py)."""
-    from . import chatmodel, doc_comments, deck_history
+    from . import chatmodel, doc_comments, deck_history, spoken_words
     waiting = chat.get("queued") or []
     if not waiting:
         return False
@@ -1457,9 +1458,15 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
         turn["via"] = "voice"
         if any(t.get("via") != "voice" for t in queued):
             turn["all_spoken"] = False
+        if len({(t.get("surface") or {}).get("on") for t in queued}) > 1:
+            turn["screens_mixed"] = True           # not all of it was said where the last was (_said_in_car)
         from . import manner
         if merged := manner.merge([t.get("manner") for t in queued if t.get("via") == "voice" and t.get("manner")]):
             turn["manner"] = merged
+        if len(queued) > 1 and any(spoken_words.starts_anew(t.get("shown", "")) for t in queued):
+            turn["own"] = True                     # one of them stands alone: no part of a longer message (_said_in_car)
+        if went_on := _goes_on(chat, turn):
+            turn["went_on"] = went_on
     if turn.get("page"):                           # what waits of his own goes with his next message
         chat["turns"].append(turn)
         chat["queued"] = waiting[len(queued):]
@@ -1816,8 +1823,10 @@ def warm_voice(chat: dict, text: str = "", over: bool = False, *, changed: bool 
     `changed`: a spoken answer was interrupted, so the open session needs the updated history. `stale`: asked last thing
     before the request, which waits up to two minutes: nothing may wait for it, so no lock is held. `surface`: the
     screen he talks from, so what is prepared is what the reply will ask for (in_cowork)."""
-    from . import voices
+    from . import spoken_words, voices
     name = chat["instance"]
+    if text and (surface or {}).get("on", "carplay") in ("carplay", "iphone"):     # memory is searched for what the reply will be asked
+        text = " ".join(filter(None, (not spoken_words.starts_anew(text) and _may_go_on(chat).get("said"), text)))
     try:
         so_far = [] if over else _api_messages(chat, voiced=True)
         messages = [m for m in so_far if m["role"] == "system"]
@@ -1904,7 +1913,148 @@ def _valid_spoken(turn: dict) -> dict | None:
     return position
 
 
-def _spoken_text(turn: dict, omit_remainder: bool) -> str:
+# How soon the operator goes on after a message said in the car, for the two to be one; and how long a turn takes to come
+# beside its words, its pause and transcription with it. Later, or in doubt, it is a message of its own.
+GOES_ON_WITHIN_S = 3
+GOES_ON_TAKES_S = 5
+GOES_ON_WORDS_PER_S = 1.5
+_cut_here: dict[str, str] = {}      # chat -> the reply talked over in the Talk open now; forgotten when it closes
+
+
+def _said_in_car(turn: dict) -> bool:
+    return (turn["role"] == "user" and turn.get("via") == "voice" and turn.get("all_spoken", True) and not turn.get("page")
+            and "after" not in turn and not turn.get("screens_mixed") and not turn.get("own")
+            and (turn.get("surface") or {}).get("on") == "carplay")
+
+
+def _may_go_on(chat: dict) -> dict:
+    """{said, began, cut}: what the operator had said, when they began it and when they spoke again, if what they say now
+    may complete it: in the car a pause ends the message, and they had only stopped to think. Only in the same open Talk,
+    within GOES_ON_WITHIN_S, and before a word of the answer was heard. {} otherwise."""
+    from . import spoken_words
+    turns = chat.get("turns") or []
+    seen = [t for t in turns if not (t.get("retried") or t.get("hidden"))]
+    if len(seen) < 2 or seen[-1]["role"] == "user" or any(c["turn"] >= len(turns) for c in chat.get("clears") or []):
+        return {}
+    asked, cut = seen[-2:]
+    position = _valid_spoken(cut)
+    at = asked.get("sent_at") or asked["ts"]
+    if (not _said_in_car(asked) or len(seen) > 2 and seen[-3]["role"] == "user" or not position
+            or position["why"] != "speech" or position["text"].strip() or not position.get("at")
+            or cut.get("note") and cut.get("note_kind") != "stopped" or cut.get("talk_closed")
+            or not cut.get("reply_id") or _cut_here.get(chat["id"]) != cut["reply_id"]
+            or spoken_words.stands_alone(asked.get("shown", ""))
+            or not 0 <= _seconds(at, position["at"]) <= GOES_ON_WITHIN_S):
+        return {}
+    earlier = asked.get("went_on") or {}
+    return {"said": f"{earlier.get('said', '')} {asked['shown'].strip()}".strip(), "began": earlier.get("began") or at,
+            "cut": position["at"]}
+
+
+def _goes_on(chat: dict, turn: dict) -> dict:
+    """What `turn`, about to be added, completes: {said, began}, kept on it as `went_on`; {} when it is a message of its
+    own. Decided once, as it comes."""
+    from . import spoken_words
+    words, first = turn.get("shown", ""), _may_go_on(chat)
+    if (not first or not _said_in_car(turn) or spoken_words.starts_anew(words)
+            or not 0 <= _seconds(first["cut"], turn.get("sent_at") or turn["ts"])
+            <= GOES_ON_TAKES_S + len(words.split()) / GOES_ON_WORDS_PER_S):
+        return {}
+    return {k: first[k] for k in ("said", "began")}
+
+
+def whole(turn: dict) -> dict:
+    """An operator's message as it is to be judged: one that completes another is the whole of it, from when it began
+    (superseded.py, broker._request_turns). A condition in its first words holds, and what was made since is not older."""
+    went_on = turn.get("went_on")
+    if not went_on:
+        return turn
+    return {**turn, "shown": f"{went_on['said']} {turn['shown'].strip()}".strip(), "ts": went_on["began"],
+            "sent_at": went_on["began"], "turn": turn}
+
+
+def _seconds(start: str, end: str) -> float:
+    try:
+        return (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
+    except (TypeError, ValueError):
+        return -1
+
+
+def _went_on(chat: dict) -> tuple[set[int], dict[int, str]]:
+    """The answers cut because the operator had not finished (_goes_on), and what was said before each message that goes
+    on, by its index. The turns stay as they were sent."""
+    cut, before, last = set(), {}, None
+    for k, t in enumerate(chat.get("turns") or []):
+        if t.get("retried") or t.get("hidden"):
+            continue
+        if t["role"] != "user":
+            last = k
+            continue
+        if said := (t.get("went_on") or {}).get("said"):
+            before[k] = said
+            if last is not None:
+                cut.add(last)
+        last = None
+    return cut, before
+
+
+def message_began(chat: dict) -> str:
+    """Since when what was made is unknown to the operator, though they have spoken again ("" when they know of it): the
+    message being answered was said in pieces, or in the car over answers of which they had heard nothing ("ok" then
+    confirms none of them). Not once that Talk was closed, nor for a plain order to send."""
+    from . import spoken_words
+    seen = [t for t in chat.get("turns") or [] if not (t.get("retried") or t.get("hidden"))]
+    began, back = "", False
+    while True:
+        while seen and seen[-1]["role"] != "user":
+            seen.pop()
+        said = []                                  # what one reply answers: often one message
+        while seen and seen[-1]["role"] == "user":
+            said.insert(0, seen.pop())
+        if not said:
+            return began
+        if pieces := next((g["began"] for t in said if (g := t.get("went_on"))), ""):
+            return pieces
+        if back:
+            began = said[0].get("sent_at") or said[0]["ts"]
+        elif spoken_words.says_to_send(" ".join(t.get("shown", "") for t in said)):
+            return ""
+        in_car = all(t.get("via") == "voice" and (t.get("surface") or {}).get("on") == "carplay" for t in said)
+        if not in_car or not seen or seen[-1].get("talk_closed") or _was_heard(seen):
+            return began
+        back = True
+
+
+def _was_heard(turns: list[dict]) -> bool:
+    """Whether anything of the last answer is known to have been heard aloud. Not known, as without a network: no."""
+    answer = turns[-1]
+    if position := _valid_spoken(answer):
+        return bool(position["text"].strip())
+    asked = next((t for t in reversed(turns) if t["role"] == "user"), {})
+    return bool(answer.get("position_reported") or asked.get("heard"))
+
+
+def queued_whole(chat: dict, turn: dict) -> dict:
+    """A message still waiting, as whole(): one said in the car may turn out to complete the one being answered. Until it
+    goes it counts as said with it, so never as newer than what was recorded from its first words."""
+    from . import spoken_words
+    last = next((t for t in reversed(chat.get("turns") or []) if t["role"] == "user"), None)
+    if last is None or not _said_in_car({"role": "user", **turn}) or spoken_words.starts_anew(turn.get("shown", "")):
+        return turn
+    at = (last.get("went_on") or {}).get("began") or last.get("sent_at") or last["ts"]
+    return {**turn, "ts": at, "sent_at": at}
+
+
+def _whole(before: str, turn: dict) -> str:
+    """The content of a message that goes on with what was said `before` it, from the start."""
+    shown, content = turn.get("shown", "").strip(), turn["content"]
+    if shown and not content.startswith(shown) and (at := content.find(f"\n\n{shown}")) >= 0:
+        return f"{content[:at]}\n\n{before} {content[at + 2:]}"       # after what the screen showed (deck.looking)
+    return f"{before} {content}".strip()
+
+
+def _spoken_text(turn: dict, omit_remainder: bool, went_on: bool = False) -> str:
+    """`went_on`: the operator had not finished their message (_went_on)."""
     from . import web_md
     position = _valid_spoken(turn)
     if position is None:
@@ -1924,6 +2074,8 @@ def _spoken_text(turn: dict, omit_remainder: bool) -> str:
                  if any(web_md._FENCE.match(line) or web_md._is_table(lines, i) for i, line in enumerate(lines))
                  else "")
     opening = ("The sound broke off here: nothing after this was heard." if position["why"] == "sound"
+               else "Interrupted here: the operator had not finished, and went on speaking before any of this was heard. "
+                    "Their next message is the whole of it, from the start: answer that, as one message." if went_on
                else f"Interrupted here: the operator {action} {when}.")
     marker = f"[{opening}{estimate}{announced}{written}]"
     result = f"{text}\n\n{marker}" if text else marker
@@ -1937,13 +2089,18 @@ def _spoken_text(turn: dict, omit_remainder: bool) -> str:
 # so doing the work again could do it twice.
 NOT_SPOKEN_NOTE = (
     "If the operator says they had not spoken when an answer of yours was interrupted aloud, what you were given as their "
-    "message after it was your own voice heard back, not their words: do not act on it. Say the rest of that answer from "
+    "message after it was your own voice heard back, not their words (where it was given whole, only what comes after "
+    "what they had said before): do not act on it. Say the rest of that answer from "
     "where it stopped, without starting over (read_thread shows what was written). If work of that answer was stopped "
     "too, do not go on with it or repeat any of it yet: say what you know had been started, and that something more may "
     "have been, then ask whether to go on. Before you go on, check what was really done wherever you can.")
 
 
-def _work_stopped(turn: dict) -> str:
+WENT_ON_WORK = ("[Their whole message may ask again for what was already started or done here: I do not do it twice. Where "
+                "the result is not known I check first, and if I cannot check I ask.]")
+
+
+def _work_stopped(turn: dict, finished: bool = False) -> str:
     """Said to the instance under an answer talked over or stopped while it was still at work: what it had started, as far
     as the stream told before it closed. Names only: the arguments may hold a secret. A call that returned may still have
     failed or been held."""
@@ -1963,6 +2120,9 @@ def _work_stopped(turn: dict) -> str:
                 waiting[0][1] = "returned" if mark == "✓" else "failed"
     more = f"{len(calls) - 8} earlier ones, then " if len(calls) > 8 else ""
     began = more + "; ".join(f"{call} ({how})" for call, how in calls[-8:]) if calls else "nothing I know of"
+    if finished:
+        return (f"[The work of this answer was finished. Called in it: {began}. A call that only put a card before the "
+                "operator has done nothing yet.]")
     return f"[The work of this answer was stopped there too. Started by then: {began}. Something more may have been.]"
 
 
@@ -1993,6 +2153,9 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         line = reactions.note(reacted.get(reactions.key(target)), name)
         return f"{text}\n{line}" if line else text
     own = []
+    cut, before = _went_on(chat)
+    if voiced and _may_go_on(chat):              # prepared while they speak: most often it is the rest
+        cut.add(max(k for k, t in enumerate(turns) if t["role"] != "user" and not t.get("retried")))
     for k, t in enumerate(turns):
         position = _valid_spoken(t)
         if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only")
@@ -2010,6 +2173,8 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         text = REACTION_ONLY_TEXT if t.get("reaction_only") else t["content"]
         if fresh:                      # the answer as the instance wrote it, for plan session reuse (planchannel._select)
             text = t.get("written") or t.get("tag", "") + text
+        if k in before:
+            text = _whole(before[k], t)
         if voiced and t.get("marked"):  # the same, with its tone marks (tones)
             text = t["marked"]
         if position is not None:
@@ -2020,9 +2185,11 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
                              and not u.get("hidden") and (j > k or (isinstance(u.get("after"), int)
                                                                     and k <= u["after"] < len(turns)))]
                 omit_remainder = (bool(following) or voiced) and all(u.get("all_spoken", u.get("via") == "voice") for u in following)
-            text = _spoken_text(t, omit_remainder)
-            if t.get("note_kind") == "stopped" and position["why"] in ("speech", "stop"):
-                text += "\n\n" + _work_stopped(t)
+            text = _spoken_text(t, omit_remainder, k in cut)
+            if k in cut or t.get("note_kind") == "stopped" and position["why"] in ("speech", "stop"):
+                text += "\n\n" + _work_stopped(t, finished=not t.get("note"))
+            if k in cut:
+                text += "\n\n" + WENT_ON_WORK
         elif text.strip() and t["role"] == "assistant" and t.get("note"):
             text += "\n\n" + _cut_off(t)
         who = _turn_sender(name, t)
@@ -2483,9 +2650,9 @@ def _retry_request(turns: list[dict], reply: dict | None, upto: int) -> tuple[st
     asked = [turns[i] for i in idx]
     if len(asked) <= 1:
         t = asked[0] if asked else original
-        request = t.get("shown", t.get("content", ""))     # a queued batch is one turn, and may pass MAX_TEXT
+        request = whole(t).get("shown", t.get("content", ""))     # a queued batch is one turn, and may pass MAX_TEXT
         return request if len(request) <= MAX_TEXT else "", original, idx
-    shown = [t.get("shown", t.get("content", "")).strip() for t in asked]
+    shown = [whole(t).get("shown", t.get("content", "")).strip() for t in asked]
     request = "\n\n".join(shown)
     if not all(shown) or any(t.get("attachments") for t in asked) or len(request) > MAX_TEXT:
         request = ""
@@ -2544,9 +2711,11 @@ def _renew_talk(cid: str) -> None:
     _talk_live[cid] = time.monotonic() + TALK_LIVE_S
 
 
-def _talked_over(cid: str, position: dict) -> None:
+def _talked_over(cid: str, position: dict, request: tuple[object, bool] | None) -> None:
     if position["why"] == "speech":
         _renew_talk(cid)
+        if not (request and request[1]):          # Talk is still open
+            _cut_here[cid] = position["reply"]
 
 
 def _voice_reply_heard(chat: dict, k: int, turn: dict, asked: list[dict], following: list[dict], live: bool) -> bool:
@@ -2656,11 +2825,13 @@ def _apply_voice_position(turn: dict, position: dict) -> None:
     turn.pop("reaction_only", None)
 
 
-def _spoken_item(position: dict) -> dict:
+def _spoken_item(position: dict, went_on: bool = False) -> dict:
     tail = " ".join(position["text"].split()[-8:])
     line = f"Interrupted aloud after “…{tail}”" if tail else "Interrupted before any of it was heard aloud"
     if position["why"] == "sound":
         line = f"The sound broke off after “…{tail}”" if tail else "The sound broke off before any of it was heard aloud"
+    if went_on:
+        line = "You went on speaking: answered together with what you said next"
     return {**{k: position[k] for k in ("chars", "exact", "why")}, "line": line}
 
 
@@ -2709,6 +2880,7 @@ def schedule_voice_warm(chat: dict, text: str, over: bool, surface: dict | None 
     if over:
         with _lock(cid):
             _talk_live.pop(cid, None)
+            _cut_here.pop(cid, None)
             if current := load(cid):
                 _close_talk(current)
     elif text or not in_cowork(chat, surface):
@@ -2736,7 +2908,7 @@ def voice_position(name: str, cid: str, position: dict) -> bool:
         turn = next((t for t in reversed(chat["turns"]) if t.get("reply_id") == position["reply"]), None)
         if turn is not None:
             if _valid_spoken(turn) is None and not turn.get("position_reported"):
-                _talked_over(cid, position)
+                _talked_over(cid, position, request)
                 _apply_voice_position(turn, {**position, "at": _now()})
                 save(chat)
                 _warm_after_position(chat, turn, request)
@@ -2745,7 +2917,7 @@ def voice_position(name: str, cid: str, position: dict) -> bool:
         if chat["state"] != "replying" or relay is None or relay.id != position["reply"]:
             return False
         if relay.position is None:
-            _talked_over(cid, position)
+            _talked_over(cid, position, request)
             relay.position = {**position, "at": _now(), "warm_request": request}
         return True
 
@@ -3417,7 +3589,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
         if messages.sent_mid(name, mid):          # the same message, sent for its next cycle before its answer was lost
             return c or {}, f"already sent to {name} for its next cycle"
         reopened = folded = False
-        resent = None
+        resent, began = None, ""
         again = _failed_pick(c, text)
         if retry_of.isdigit() and c and c.get("state") != "replying" and not files:
             with _lock(c["id"]):
@@ -3432,6 +3604,8 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
                     save(c)
                     k = int(retry_of)                  # the words sent again are as unsure as they were
                     resent = _files_of([c["turns"][i] for i in c["turns"][k].get("asked") or [k - 1]])
+                    began = next((g["began"] for i in c["turns"][k].get("asked") or [k - 1]
+                                  if (g := c["turns"][i].get("went_on"))), "")
                     unsure = unsure or any(UNSURE_NOTE in c["turns"][i].get("content", "").split("\n")   # not in a photo's code
                                            for i in c["turns"][k].get("asked") or [k - 1])
         if reopened:                              # the welcome asked for again: no message of the operator's
@@ -3445,6 +3619,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
                                **({"pictures": pictures, "attachment_note": attachment_note}
                                   if pictures or attachment_note else {}),
                                **({"resent": resent} if resent and resent["attachments"] else {}),
+                               **({"began": began} if began else {}),
                                **({"again": again} if again else {}))
         except BaseException:
             if folded:                            # the message was not sent: what Retry folded stays in the thread
@@ -3747,8 +3922,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
           manner: dict | None = None, surface: dict | None = None, unsure: bool = False,
           codes: dict[int, list[tuple[str, str, bool]]] | None = None,
           pictures: list[tuple[str, Path]] | None = None, attachment_note: str = "",
-          resent: dict | None = None, page: dict | None = None) -> tuple[dict, str]:
-    """`again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now. `resent`: the
+          resent: dict | None = None, page: dict | None = None, began: str = "") -> tuple[dict, str]:
+    """`began`: when the message a Retry sends again, whole, was begun, if it was said in pieces (_goes_on). `again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now. `resent`: the
     files that message brought (_files_of). `page`: what a page proposed (send_page_message)."""
     from . import chatmodel, deck, deck_history, manner as spoken_manner, messages, doc_comments, voices
     text = text.strip()
@@ -3852,6 +4027,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                 turn["content"] += "\n\n" + waiting
             if not any(t["role"] == "user" for t in chat["turns"]):
                 turn["content"] += "\n\n" + DOCS_NOTE
+            if went_on := ({"said": "", "began": began} if began else _goes_on(chat, turn)):
+                turn["went_on"] = went_on
             if chat["state"] == "replying":
                 turn.update(_on_model([chat["reply"]]))      # the running reply's: it answers this too
                 manner_note = (spoken_manner.lines(turn["manner"])

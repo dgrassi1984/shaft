@@ -323,6 +323,18 @@ class FillTest(Base):
         self.entering("copy.md", lambda: intake.leave_out("wisp", "folder", "f", True))
         self.assertEqual((self.of("wisp"), self.why()["copy.md"]), ({}, "doubt"))
 
+    def test_a_copy_stays_out_when_the_one_let_in_is_taken_back_as_it_enters(self):
+        """f/a.md did not enter, yet it was counted as in: g.md, its copy, entered."""
+        text = " ".join(f"word{n}" for n in range(40)) + "\n"
+        intake.leave_out("wisp", "folder", "f", True)
+        self.doc(text, "f/a.md")
+        intake.leave_out("wisp", "document", "f/a.md", False)
+        self.doc(text, "g.md")
+        real = archive._new
+        with mock.patch.object(archive, "_new", lambda *args: sorted(real(*args), key=lambda d: d["path"])):
+            self.entering("f/a.md", lambda: intake.leave_out("wisp", "folder", "f", True))
+        self.assertEqual((self.of("wisp"), self.why()["g.md"]), ({}, "doubt"))
+
     def test_what_the_scan_writes_of_a_file_hides_nothing_the_operator_says_of_it(self):
         """a.md was held in doubt by the scan, then left out by the operator: its copy entered."""
         old, text = (" ".join(f"{w}{n}" for n in range(40)) + "\n" for w in ("old", "new"))

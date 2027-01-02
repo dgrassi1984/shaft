@@ -16,7 +16,7 @@ is granting it to the instance and to anyone who can put text in front of it.
 
 | Boundary | How | Limits |
 |---|---|---|
-| Filesystem | Each run executes under macOS `sandbox-exec` (`supervisor/sandbox.py`). Writes are limited to the instance's own folder (minus `secrets/`, `config.env`, `drive.md` and `shaft-docs/`), permitted devices and the image tools' temporary files; the broker's `run` tool may write less. Each shared folder appears as `shared/<label>/` and is read-only. An instance can have multiple shares. On a Mac-app install, `~/SHAFT/.runtime/bin` and `~/SHAFT/.runtime/python` are read-only too: the uv and Python 3.12 the app installed, which the instance's agent, plugins and tests run on (`sandbox._runtime_reads`; never uv's cache, never a write; only real folders inside an unlinked `.runtime` — a link there gets no rule and its runtime is not used, `core.runtime_dir`). Your home folder, `/private/tmp`, `/Users/Shared`, `/Volumes` and the per-user temp and cache folder are closed; if macOS does not say where that per-user folder is, the run refuses to start. | `sandbox-exec` is a containment layer, not a virtual machine, and Apple marks it deprecated. |
+| Filesystem | Each run executes under macOS `sandbox-exec` (`supervisor/sandbox.py`). Writes are limited to the instance's own folder (minus `secrets/`, `config.env`, `drive.md` and `shaft-docs/`), permitted devices and the image tools' temporary files; the broker's `run` tool may write less. Each shared folder appears as `shared/<label>/` and is read-only unless the operator allows writing in that folder, and only there ([shared folders](docs/safety.md#shared-folders)). An instance can have multiple shares. On a Mac-app install, `~/SHAFT/.runtime/bin` and `~/SHAFT/.runtime/python` are read-only too: the uv and Python 3.12 the app installed, which the instance's agent, plugins and tests run on (`sandbox._runtime_reads`; never uv's cache, never a write; only real folders inside an unlinked `.runtime` — a link there gets no rule and its runtime is not used, `core.runtime_dir`). Your home folder, `/private/tmp`, `/Users/Shared`, `/Volumes` and the per-user temp and cache folder are closed; if macOS does not say where that per-user folder is, the run refuses to start. | `sandbox-exec` is a containment layer, not a virtual machine, and Apple marks it deprecated. |
 | Supervisor code and state | Instances cannot write `supervisor/`, `.supervisor/`, their `config.env` or `drive.md`. Each live run imports its `shaft` package from a read-only copy of its last approved code. | Plugins and the broker's `run` tool execute the writable working tree; what they changed is gated when the run settles. |
 | Self-changes | Changes to the instance's code paths (`shaft/`, `tests/`, `plugins/`, `.python-version`, `requirements.txt`) and the config lines it set through the broker must pass the test gate. A failed check reverts them. | If the gate cannot run at all (its sandbox cannot be built), nothing is reverted: the change stays unsettled and the run is refused until a later gate settles it. Memory, notes and other non-code files are not gated. |
 | Journal and core | The journal must stay append-only: a rewrite is replaced by the previous text. Once a core personality exists, another core change within 72 hours is put back. | If `memory/` is a link or a write fails, the supervisor records a note instead of restoring. A first core, or a change from an empty core, is kept. |
@@ -142,8 +142,9 @@ or Tailscale Funnel.
   download link, such as an Excel export, saves a file when you click it; one naming a web address is fetched by the
   browser, as a link the frame follows already is) and `default-src
   'none'` (nothing loaded), served only as a frame of the web UI (opened on its own it is refused); the apps load it
-  as a string in a web view with no persistent storage, a rule list that blocks every load and two script handlers,
-  one that only takes the text you selected and one that keeps the page's own state (below), never with the bearer, and open a link it follows only after you confirm the address. A page can still follow a
+  as a string in a web view with no persistent storage, a rule list that blocks every load and handlers for selection
+  and page state (below). The web view has no bearer, and the apps open a link only after you confirm the address.
+  A page can still follow a
   link inside its own frame, so it can show you another site there; what it holds is its instance's, which the
   instance could send anywhere itself.
 
@@ -156,6 +157,9 @@ or Tailscale Funnel.
   one of its artifact frames, and both check only its shape (three strings within a comment anchor's limits). The
   page's own code can send the same report, so at most it can propose a quote, which you see in the comment before
   sending it.
+
+  The apps add a Copy code button in an isolated WebKit content world. Only that world's main frame can call the
+  clipboard handler. The button requires a trusted click and consumes it before the artifact's gesture handler.
 
   It also adds `artifacts.STATE_JS`, `SHAFT.state`: a page asks the web UI's frame parent or the apps' `shaftState`
   handler to read or keep one JSON object (at most 256 keys, 256 KB). The page never names which artifact it is: the

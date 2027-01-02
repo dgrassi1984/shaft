@@ -48,3 +48,36 @@ enum UpdateFeed: Equatable {
         }
     }
 }
+
+struct UpdateReminder {
+    enum Outcome {
+        case dismiss
+        case skip
+        case install
+    }
+
+    private(set) var ready: String?
+    private var outcome: Outcome?
+
+    /// Whether an update found by itself opens the dialog: right after the app opens, or on an idle Mac. Otherwise it would
+    /// come up behind, or over what is being done. The sidebar row is there either way, and opens it.
+    static func opensDialog(immediateFocus: Bool, speaking: Bool) -> Bool { immediateFocus && !speaking }
+
+    mutating func found(_ displayVersion: String, userInitiated: Bool) {
+        if !userInitiated { ready = displayVersion }
+    }
+
+    mutating func record(_ outcome: Outcome) {
+        self.outcome = outcome
+    }
+
+    /// The feed offers nothing newer: a version put off before was withdrawn, or is installed by now.
+    mutating func foundNothing() {
+        ready = nil
+    }
+
+    mutating func finish(successfully: Bool) {
+        if successfully, outcome == .skip || outcome == .install { ready = nil }
+        outcome = nil
+    }
+}

@@ -386,6 +386,7 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
 
     func make() -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        CodeCopy.install(in: configuration)
         configuration.userContentController.add(WeakHandler(bridge), name: "shaftEditor")
         configuration.userContentController.addUserScript(WKUserScript(source: Self.links, injectionTime: .atDocumentStart,
                                                                        forMainFrameOnly: true))

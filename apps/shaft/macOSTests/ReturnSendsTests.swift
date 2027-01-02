@@ -43,6 +43,20 @@ struct ReturnSendsTests {
     }
 
     @Test func returnSendsAndShiftReturnEditsAtTheCaret() async throws {
+        try await pressesReturn { text, send in
+            TextField("Reply", text: text, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(1...4)
+                .returnSends(send)
+        }
+    }
+
+    /// 2027-01-02: Return in a comment, or in a page's message, was a new line.
+    @Test func returnSendsFromAnEditorToo() async throws {
+        try await pressesReturn { text, send in TextEditor(text: text).returnSends(send) }
+    }
+
+    private func pressesReturn(@ViewBuilder in field: (Binding<String>, @escaping () -> Void) -> some View) async throws {
         let app = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 240, height: 100),
                               styleMask: .borderless, backing: .buffered, defer: false)
@@ -52,10 +66,7 @@ struct ReturnSendsTests {
         var text = "abcd"
         var sends = 0
         let host = NSHostingView(rootView:
-            TextField("Reply", text: Binding(get: { text }, set: { text = $0 }), axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(1...4)
-                .returnSends { sends += 1 }
+            field(Binding(get: { text }, set: { text = $0 }), { sends += 1 })
         )
         window.contentView = host
         // The window only hosts the field. Its events are dispatched locally.
@@ -108,6 +119,36 @@ struct ReturnSendsTests {
         try #require(editor.hasMarkedText())
         try pressReturn()
         #expect(sends == 2)
+    }
+
+    /// 2027-01-02: Cmd-Return held since before a page opened its message: a keyboard shortcut gets the repeats, and one
+    /// of them would have sent it once the sheet took keys.
+    @Test func aHeldCommandReturnDoesNotSendFromItsShortcut() async throws {
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 240, height: 100),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var sends = 0, repeats = 0
+        window.contentView = NSHostingView(rootView:
+            Button("") { if NSApp.keyRepeats { repeats += 1 } else { sends += 1 } }
+                .keyboardShortcut(.return, modifiers: .command))
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+
+        func press(held: Bool) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                                      windowNumber: window.windowNumber, context: nil, characters: "\r",
+                                                      charactersIgnoringModifiers: "\r", isARepeat: held, keyCode: 36))
+            NSApplication.shared.postEvent(event, atStart: true)
+            let next = try #require(NSApplication.shared.nextEvent(matching: .keyDown, until: .distantPast,
+                                                                   inMode: .default, dequeue: true))
+            _ = window.performKeyEquivalent(with: next)
+        }
+        try press(held: true)
+        #expect(sends == 0)
+        #expect(repeats == 1)
+        try press(held: false)
+        #expect(sends == 1)
     }
 
     private func editableView(in view: NSView) -> NSView? {

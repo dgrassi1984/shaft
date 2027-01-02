@@ -521,13 +521,32 @@ struct CommentComposer: View {
     let target: String?
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
+    @State private var entry = Entry()
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var sending = CommentDelivery.now
-    /// Sent once: a second tap or ⌘↩ before the sheet is gone would post it twice (each with its own post id).
-    @State private var submitted = false
     @State private var dictation = FieldDictation()
     @FocusState private var focused: Bool
+    #if os(iOS)
+    /// A line of the text.
+    @ScaledMetric(relativeTo: .body) private var line: CGFloat = 22
+    @State private var focusRequest = 0
+    #endif
+
+    /// What is written, kept until it is sent even when the sheet goes first: Send may be waiting for dictation's last words.
+    @MainActor @Observable
+    final class Entry {
+        var text = ""
+        /// Sent once: a second tap or ⌘↩ before the sheet is gone would post it twice (each with its own post id).
+        var submitted = false
+        /// Send found that dictation had heard nothing: the first one says so, the next sends what is written.
+        var heardNothing = false
+        /// Not on screen: it comes back from under something that covered it, or it was closed.
+        @ObservationIgnored var gone = false
+        @ObservationIgnored var started = false
+    }
+
+    private var text: String { entry.text }
+    private var submitted: Bool { entry.submitted }
 
     private var instance: String {
         (docs as? DocumentsStore)?.instance ?? screen?.instance ?? (docs as? ArtifactsStore)?.instance ?? ""
@@ -554,7 +573,7 @@ struct CommentComposer: View {
     var body: some View {
         #if os(macOS)
         // A compact sheet sized to what it holds (no scroll view, no minimum height): its title in line with the
-        // fields, the field growing as it is written, the actions at its foot. Return writes a new line; ⌘↩ sends.
+        // fields, the field growing as it is written, the actions at its foot.
         VStack(alignment: .leading, spacing: 0) {
             Text(title)
                 .font(.headline)
@@ -564,7 +583,7 @@ struct CommentComposer: View {
                 .padding(.bottom, Design.Space.s12)
             fields
             SheetFooter {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
                 sendButton.compactPrimary()
             }
             .background { sendShortcut }
@@ -577,6 +596,8 @@ struct CommentComposer: View {
         .uxScreen("comment.compose")
         .background(Color.canvas)
         .onAppear(perform: start)
+        .onAppear { entry.gone = false }
+        .onDisappear { entry.gone = true }
         .staysThroughQuit()
         #else
         NavigationStack {
@@ -591,13 +612,15 @@ struct CommentComposer: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
                 ToolbarItem(placement: .confirmationAction) { sendButton }
             }
             .background { sendShortcut }
             .onAppear(perform: start)
         }
         .presentationDetents([.medium, .large])
+        .onAppear { entry.gone = false }
+        .onDisappear { entry.gone = true }
         #endif
     }
 
@@ -611,7 +634,7 @@ struct CommentComposer: View {
             }
             HStack(alignment: .bottom, spacing: Design.Space.s4) {
                 field
-                DictateButton(dictation, text: $text, instance: instance, startsAtOnce: draft.dictates)
+                DictateButton(dictation, text: $entry.text, instance: instance, startsAtOnce: draft.dictates)
             }
                 .padding(Design.Space.s12)
                 .elevatedBlock()
@@ -622,8 +645,16 @@ struct CommentComposer: View {
                         .strokeBorder(focused ? Color.brand.opacity(0.8) : Color.hairline, lineWidth: focused ? 1.5 : 1)
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { focused = true }
+                .onTapGesture(perform: focus)
                 .disabled(submitted)
+                .onChange(of: text) { entry.heardNothing = false }
+                .onChange(of: dictation.phase) { _, phase in if phase == .starting { entry.heardNothing = false } }
+            if entry.heardNothing {
+                Text(empty ? "I heard nothing. Dictate again, or write your comment."
+                     : "I heard nothing, so the comment was not sent. Dictate again, or send it as it is.",
+                     tableName: "PageMessage")
+                    .font(.footnote).foregroundStyle(Color.danger)
+            }
             if draft.editing == nil {
                 #if os(macOS)
                 // One row, as a Mac form lays a labelled control out: the Mac's segments keep their own width.
@@ -643,8 +674,9 @@ struct CommentComposer: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The comment's text, 5 lines tall at first and growing to 12 as it is written. On the Mac a text view, where
-    /// Return writes a new line (a text field's Return ended the editing and the next key replaced the whole text).
+    /// The comment's text, 5 lines tall at first and growing to 12 as it is written. Return sends and Option-Return is a
+    /// new line, as in the chat; on the on-screen keyboard Return is a new line. A text view on both: a text field's
+    /// Return ends the editing, and what is typed next is lost or replaces the whole text.
     @ViewBuilder
     private var field: some View {
         #if os(macOS)
@@ -655,11 +687,12 @@ struct CommentComposer: View {
             .hidden()
             .frame(maxWidth: .infinity, minHeight: 92, maxHeight: 216, alignment: .topLeading)
             .overlay {
-                TextEditor(text: $text)
+                TextEditor(text: $entry.text)
                     .font(.body)
                     .foregroundStyle(Color.textPrimary)
                     .scrollContentBackground(.hidden)
                     .focused($focused)
+                    .returnSends(submitIfAny)
                     .accessibilityLabel("Your comment")
             }
             .overlay(alignment: .topLeading) {
@@ -673,11 +706,8 @@ struct CommentComposer: View {
                 }
             }
         #else
-        TextField("Your comment", text: $text, axis: .vertical)
-            .textFieldStyle(.plain)
-            .font(.body)
-            .foregroundStyle(Color.textPrimary)
-            .lineLimit(5...12)
+        ReplyField(placeholder: "Your comment", text: $entry.text, minHeight: line * 5, maxHeight: line * 12,
+                   focusRequest: focusRequest, send: submitIfAny)
             .focused($focused)
         #endif
     }
@@ -692,22 +722,46 @@ struct CommentComposer: View {
     private var sendButton: some View {
         Button(action) { submit() }
             .disabled(submitted || (empty && !dictation.hasPendingAudio))
-            .help(String(localized: "\(action) (⌘↩)"))
+            .help(String(localized: "\(action) (↩)"))
     }
 
     /// ⌘↩, on the Mac and with a keyboard on iPad: sends as the button does, and takes the key even while there is
     /// nothing to send. A disabled button lets it through to the menu bar, where Chat → Send sent the chat's own draft.
     private var sendShortcut: some View {
-        Button("") { if !empty || dictation.hasPendingAudio { submit() } }
+        Button("") {
+            #if os(macOS)
+            if NSApp.keyRepeats { return }
+            #endif
+            submitIfAny()
+        }
             .keyboardShortcut(.return, modifiers: .command)
             .opacity(0)
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
     }
 
+    private func submitIfAny() {
+        if !empty || dictation.hasPendingAudio { submit() }
+    }
+
     private func start() {
-        if let editing = draft.editing { text = editing.text }
+        if !entry.started, let editing = draft.editing { entry.text = editing.text }
+        entry.started = true
+        focus()
+    }
+
+    private func focus() {
         focused = true
+        #if os(iOS)
+        focusRequest += 1
+        #endif
+    }
+
+    /// Also when Send is waiting for dictation's last words: nothing goes after it.
+    private func cancel() {
+        entry.submitted = false
+        dictation.stopNow()
+        dismiss()
     }
 
     /// The three ways it can go, side by side; a menu at accessibility sizes, where the segments would cut their words.
@@ -729,10 +783,19 @@ struct CommentComposer: View {
     /// Hand off the draft before dismissing. The outbox keeps the same post ID on retry.
     private func submit() {
         guard !submitted else { return }
-        submitted = true
+        entry.submitted = true
+        entry.heardNothing = false
+        let dictating = dictation.phase != .idle
+        // At once: an iPhone accepts its suggestion for the last words when the field is disabled.
+        guard dictating else { return submitFinished() }
         Task {
-            guard await dictation.finishForSend(timeout: .seconds(4)), !empty else {
-                submitted = false
+            let finished = await dictation.finishForSend(timeout: .seconds(4))
+            guard submitted else { return }                     // cancelled
+            let heard = !dictating || finished && dictation.wroteWords
+            // With the sheet gone nobody can press Send again: what is written goes.
+            guard !empty, heard || entry.gone else {
+                entry.heardNothing = !heard
+                entry.submitted = false
                 return
             }
             submitFinished()
@@ -767,6 +830,6 @@ struct CommentComposer: View {
             }
             return (ok, docs.error?.message)          // a failed write always says why in `error`
         }
-        dismiss()
+        if !entry.gone { dismiss() }
     }
 }
