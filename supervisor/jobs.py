@@ -553,9 +553,16 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
         try:
             out, err = proc.communicate(json.dumps(job["args"]), timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            out, err = proc.communicate()
-            timed_out = True
+            with contextlib.suppress(OSError):                   # refused when nothing but its own ended process is there
+                os.killpg(proc.pid, signal.SIGKILL)
+            try:
+                out, err = proc.communicate(timeout=LAST_WORDS_S)
+            except subprocess.TimeoutExpired as e:               # one it started in a session of its own holds its output
+                out, err = ((part or b"").decode(errors="replace") for part in (e.stdout, e.stderr))
+                proc.stdout.close()
+                proc.stderr.close()
+            # It may have ended by itself, and only what it left behind held its output: what it gave stays
+            timed_out = proc.wait() == -signal.SIGKILL
         hold = True                                              # it is over: what it gave is not lost for a stop
         code = proc.returncode
     except BaseException:
@@ -634,6 +641,7 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
 
 
 CHECKPOINT = "checkpoint.json"
+LAST_WORDS_S = 5                   # for what a stopped job had written
 
 
 def _checkpointed(root: Path, plugin: str, since_ns: int) -> bool:
@@ -805,15 +813,29 @@ def _publish(name: str, root: Path, job: dict, begun: dict[str, str] = {}) -> li
     target atomically (never a half-written note for a cycle to read). The targets published; a problem reaches the
     instance's inbox once (until it changes). `begun`: as _publishing gave it."""
     plugin = job["plugin"]
-    if not job["publishes"]:
-        return []
     e = entry(name, plugin)
+    if not job["publishes"]:
+        if e.get("publishing"):
+            _update(name, plugin, publishing=None, standing=None)
+        return []
     last = e.get("published") if isinstance(e.get("published"), dict) else {}
     # {target: the digests it was about to have}, kept until what is published is said, below. Found here only after a kill:
     # the target may have that text already, and then what was published last is not there any more
     unsure = dict(e["publishing"]) if isinstance(e.get("publishing"), dict) else {}
     from . import archive, doc_lead, docs
+    unsure = {t: d for t, d in unsure.items() if t in job["publishes"]}
+    # {target: {digest: the file that was there just before it}}: while it still is, that text never got there
+    stood = {t: dict(m) for t, m in (e.get("standing") or {}).items() if t in unsure and isinstance(m, dict)}
     now, done, problems = {}, [], []
+
+    def doubts() -> dict:
+        left = {t: d for t, d in unsure.items() if d}
+        return {"publishing": left or None, "standing": {t: {d: stood[t][d] for d in left[t] if d in stood[t]}
+                                                         for t in left if t in stood} or None}
+
+    def said(target: str) -> None:                               # at once: the next one may take long, or be killed
+        unsure.pop(target, None)
+        _update(name, plugin, published={**last, **now}, **doubts())
     for target, source in job["publishes"].items():
         if target in last:
             now[target] = last[target]
@@ -829,27 +851,41 @@ def _publish(name: str, root: Path, job: dict, begun: dict[str, str] = {}) -> li
             problems.append(f"{target}: its source .jobs/{plugin}/{source} cannot be read ({err})")
             continue
         digest = hashlib.sha256(data).hexdigest()
+        # A run that was killed may have put this very text there. What stands there now is neither that, nor the file that
+        # stood there before it: someone changed it since, and this text was published
+        was = stood.get(target, {}).get(digest)
+        if last.get(target) != digest and digest in unsure.get(target, []) and _document(target) not in doc_lead.leading(name) \
+                and (stands := _stands(root, target)) != digest \
+                and (was is not None or stands not in (*unsure[target], last.get(target, "none"))) \
+                and (now_there := _standing(root, target)) != was and (was, now_there) != ("", "none"):
+            if stands:
+                now[target] = digest
+                said(target)
+            _leads(doc_lead.job_over, name, target, plugin)
+            continue
         # Of a document that the archive leads nothing is replaced: what goes in there is compared with what it holds
         if last.get(target) == digest and not (target in unsure and (_document(target) in doc_lead.leading(name)
                                                                      or (stands := _stands(root, target)) in unsure[target])):
             if target in unsure and stands:                      # someone changed it since: what it has from now on is theirs
-                del unsure[target]
+                said(target)
             _leads(doc_lead.job_over, name, target, plugin)
             continue
-        held = unsure.get(target, [])
+        held, before = unsure.get(target, []), stood.get(target, {})
         try:
+            stood[target] = {**before, digest: _standing(root, target)}
             unsure[target] = [*(d for d in held if d != digest), digest][-20:]
-            _update(name, plugin, publishing=unsure)
+            _update(name, plugin, publishing=unsure, standing=stood)
             _put_document(name, root, target, data, plugin, last.get(target, ""), begun.get(target, ""))
         except (OSError, UnsafePath, docs.Refused, archive.Refused) as err:
             if _document(target) not in doc_lead.leading(name):
-                unsure[target] = held                            # it is not there: only a kill leaves that unknown
+                unsure[target], stood[target] = held, before     # it is not there: only a kill leaves that unknown
             problems.append(f"{target}: not written ({err})")
             continue
-        _leads(doc_lead.job_over, name, target, plugin)
         now[target], done = digest, done + [target]
+        said(target)
+        _leads(doc_lead.job_over, name, target, plugin)
     key = hashlib.sha256("\n".join(problems).encode()).hexdigest()[:16] if problems else None
-    _update(name, plugin, published=now, publishing={t: d for t, d in unsure.items() if d and t not in done} or None, publish_problem=key)
+    _update(name, plugin, published=now, publish_problem=key, **doubts())
     if problems and key != e.get("publish_problem"):
         _deliver(name, "scheduler", f"My scheduled job {plugin} ran, but did not publish:\n\n"
                  + "\n".join(f"- {p}" for p in problems))
@@ -938,6 +974,23 @@ def _stands(root: Path, rel: str) -> str:
         return "none"
     except (TooBig, OSError, UnsafePath):
         return ""
+
+
+def _standing(root: Path, rel: str) -> str:
+    """The very file there: its text, and that it is not another with the same text. "" as _stands."""
+    digest = _stands(root, rel)
+    if digest in ("", "none"):
+        return digest
+    parts = Path(rel).parts
+    try:
+        fd = dir_beneath(root, parts[:-1])
+        try:
+            st = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+        finally:
+            os.close(fd)
+    except (OSError, UnsafePath):
+        return ""
+    return f"{digest} {st.st_ino} {st.st_mtime_ns}"
 
 
 def _replace_beneath(root: Path, rel: str, data: bytes, known=None) -> str | None:
