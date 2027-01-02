@@ -1951,6 +1951,26 @@
         }
       }
     },
+    "More": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Altro"
+          }
+        }
+      }
+    },
+    "Who Can See This Document": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chi può vederlo"
+          }
+        }
+      }
+    },
     "Folders": {
       "localizations": {
         "it": {

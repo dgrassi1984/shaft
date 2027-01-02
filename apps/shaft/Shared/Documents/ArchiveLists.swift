@@ -326,7 +326,10 @@ struct ArchiveDocumentRows: View {
                         let origin = String(localized: "from \(doc.instance)", table: "DocumentArchive")
                         Text(verbatim: "\(day) · \(origin)").font(.footnote).foregroundStyle(Color.textTertiary)
                     }
-                    if let matches = passages[doc.id] {
+                    // A first heading found again says only what the title above it does.
+                    if let matches = passages[doc.id]?.filter({
+                        ($0.before + $0.match + $0.after).trimmingCharacters(in: .whitespacesAndNewlines) != doc.shownTitle
+                    }) {
                         ForEach(matches.indices, id: \.self) { index in
                             Text(archivePassage(matches[index])).font(.footnote).foregroundStyle(Color.textSecondary)
                         }

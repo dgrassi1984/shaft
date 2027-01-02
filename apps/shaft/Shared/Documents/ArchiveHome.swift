@@ -1,7 +1,7 @@
 import SHAFTKit
 import SwiftUI
 
-struct ArchiveHome: View {
+struct ArchiveHome<Actions: View>: View {
     let client: APIClient
     let archive: DocumentArchive?
     let browser: ArchiveBrowser?
@@ -11,6 +11,8 @@ struct ArchiveHome: View {
     let searchFocus: Int
     let preparingExport: Bool
     let refresh: @MainActor () async -> Void
+    /// Beside the title, where there is no bar above it to hold them.
+    @ViewBuilder let actions: () -> Actions
 
     @Environment(\.archiveVisible) private var visible
     @Environment(\.pageChrome) private var chrome
@@ -39,7 +41,11 @@ struct ArchiveHome: View {
 
     var body: some View {
         archiveScroll {
-            Text("Archive", tableName: "DocumentArchive").archiveHeading()
+            HStack {
+                Text("Archive", tableName: "DocumentArchive").archiveHeading()
+                Spacer(minLength: Design.Space.s12)
+                if active { actions().buttonStyle(.borderless) }
+            }
             searchField.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             LoadWarnings(read.failure, retry: refresh)
             if preparingExport {
@@ -165,15 +171,12 @@ struct ArchiveHome: View {
 
     @ViewBuilder
     private func recent(_ documents: [ArchivedDocument]) -> some View {
-        #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .phone {
+        // One card to a row would push the topics off the screen.
+        if narrow {
             ArchiveDocumentRows(documents: Array(documents.prefix(3)), recent: true)
         } else {
             recentCards(documents)
         }
-        #else
-        recentCards(documents)
-        #endif
     }
 
     private func recentCards(_ documents: [ArchivedDocument]) -> some View {
@@ -188,7 +191,7 @@ struct ArchiveHome: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Design.Space.s16)
-                    .frame(minHeight: cardHeight)
+                    .frame(minHeight: documents.contains { $0.about?.isEmpty == false } ? cardHeight : cardHeight * 0.7)
                     .background(Color.elevated, in: .rect(cornerRadius: Design.Radius.card))
                     .overlay {
                         RoundedRectangle(cornerRadius: Design.Radius.card).strokeBorder(Color.hairline)
@@ -203,6 +206,13 @@ struct ArchiveHome: View {
     private func tiles<Tiles: View>(@ViewBuilder _ contents: () -> Tiles) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 210 : (width >= 700 ? 185 : 132)),
                                      spacing: Design.Space.s12)], spacing: Design.Space.s12, content: contents)
+    }
+
+    private var narrow: Bool {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone { return true }
+        #endif
+        return width > 0 && width < 2 * 235 + Design.Space.s12     // two cards
     }
 
     private func topicTile(_ title: Text, count: Int, route: ArchiveRoute) -> some View {

@@ -49,6 +49,8 @@ struct ArchivePageLink<Title: View>: View {
 }
 
 struct ArchivePageTitle<Actions: View>: ViewModifier {
+    /// The Mac's home page has nothing to go back to: a bar above it would hold only the menu.
+    var shown = true
     @ViewBuilder let actions: () -> Actions
     @Environment(\.archivePages) private var pages
     @Environment(\.archiveVisible) private var visible
@@ -57,7 +59,7 @@ struct ArchivePageTitle<Actions: View>: ViewModifier {
     func body(content: Content) -> some View {
         #if os(macOS)
         content.safeAreaInset(edge: .top, spacing: 0) {
-            HStack(spacing: Design.Space.s12) {
+            if shown { HStack(spacing: Design.Space.s12) {
                 if visible && chrome != .hidden {
                     if let back = pages?.back {
                         Button(action: back) {
@@ -77,7 +79,7 @@ struct ArchivePageTitle<Actions: View>: ViewModifier {
             .buttonStyle(.borderless)
             .padding(.horizontal, Design.Space.gutter)
             .frame(height: Design.Header.height)
-            .background(Color.canvas)
+            .background(Color.canvas) }
         }
         #else
         content.toolbar {

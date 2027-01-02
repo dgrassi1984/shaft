@@ -241,7 +241,7 @@ struct ArchiveMoveSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Text("Cancel", tableName: "DocumentArchive") }
-                        .disabled(working)
+                        .disabled(working && preview != nil)     // only while it moves: a slow list can be left
                 }
                 if let preview {
                     ToolbarItem(placement: .confirmationAction) {
@@ -252,7 +252,7 @@ struct ArchiveMoveSheet: View {
             }
         }
         .sheetFrame(minWidth: 480, minHeight: 420)
-        .interactiveDismissDisabled(working)
+        .interactiveDismissDisabled(working && preview != nil)
         .task { loadSections() }
     }
 
