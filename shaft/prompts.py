@@ -880,6 +880,9 @@ def _system_prompt(state, cfg, mode_note: str, tools: str | None = None, at: dat
         if "archive_save" in tools:
             abilities += (" Where you may change one, archive_save makes your edits to the version you read, or leaves them "
                           "for the operator to decide.")
+        if "archive_label" in tools:
+            abilities += (" There archive_label puts labels on a document (collections, tags, people, dates) and archive_link "
+                          "links it to another or cites words of it. I use the labels that are there before I make new ones.")
     if tools and "gchat_search" in tools and os.environ.get("SHAFT_GCHAT"):
         abilities += GCHAT.format(operator=cfg.OPERATOR_NAME, grants=", ".join(os.environ["SHAFT_GCHAT"].split(",")))
         if "gchat_draft" in tools:
