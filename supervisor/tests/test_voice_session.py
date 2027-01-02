@@ -877,6 +877,7 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
         try:
             with mock.patch.object(runner, "model_server", return_value=None), \
                     mock.patch.object(runner, "knows_beside", return_value=True), \
+                    mock.patch.object(api, "PREPARE_BESIDE", True), \
                     mock.patch.object(api, "memory_short", return_value=False), mock.patch.object(alongside, "log"):
                 yield went
         finally:

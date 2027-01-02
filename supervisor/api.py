@@ -95,7 +95,7 @@ PREPARE_TYPED, _ = knob(
     "SHAFT_PREPARE_TYPED", "on", core.on_off, "prepare a typed session while the operator writes in the apps",
     group="Runs and conversations", services=("api",))
 PREPARE_BESIDE, _ = knob(
-    "SHAFT_PREPARE_BESIDE_CYCLE", "on", core.on_off, "prepare a typed session also while a cycle of the instance runs, where "
+    "SHAFT_PREPARE_BESIDE_CYCLE", "off", core.on_off, "prepare a typed session also while a cycle of the instance runs, where "
     "SHAFT_CYCLES_WHILE_TYPING lets the cycle go on beside a typed reply and the Mac has memory to spare; off: a message "
     "written during a cycle starts its process when it is sent", group="Runs and conversations", services=("api",))
 PREPARE_BESIDE_WAIT_S = 3        # a cycle lets the instance go within a poll or two, or is at a step that cannot
