@@ -15,6 +15,9 @@ struct GroupContextSheet: View {
     let target: GroupContextTarget
     @State private var context: GroupContextStore
     @State private var instructions = ""
+    @State private var dictation = FieldDictation()
+    @State private var finishingInstructions = false
+    @State private var cancelledInstructions = false
     /// The instructions the text field started from: what is unsaved is what differs from them.
     @State private var loaded: String?
     @State private var link = ""
@@ -49,6 +52,8 @@ struct GroupContextSheet: View {
     }
 
     private var unsaved: Bool { loaded != nil && instructions != loaded }
+    private var needsInstructionsSave: Bool { unsaved || dictation.hasPendingAudio }
+    private var canSaveInstructions: Bool { needsInstructionsSave && !finishingInstructions && !context.saving }
 
     var body: some View {
         NavigationStack {
@@ -91,13 +96,17 @@ struct GroupContextSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { if unsaved { leaving = true } else { dismiss() } }
+                    Button("Done") {
+                        if needsInstructionsSave { leaving = true }
+                        else { discardAndLeave() }
+                    }
                 }
             }
-            .interactiveDismissDisabled(unsaved)
+            .interactiveDismissDisabled(needsInstructionsSave || finishingInstructions)
             .confirmationDialog("Save the instructions?", isPresented: $leaving, titleVisibility: .visible) {
-                Button("Save") { Task { if await saveInstructions() { dismiss() } } }
-                Button("Discard Changes", role: .destructive) { dismiss() }
+                Button("Save") { saveInstructions(andDismiss: true) }
+                    .disabled(!canSaveInstructions)
+                Button("Discard Changes", role: .destructive, action: discardAndLeave)
                 Button("Cancel", role: .cancel) {}
             }
             .sheet(item: $picking) { kind in
@@ -109,8 +118,8 @@ struct GroupContextSheet: View {
                 if case .success(let url) = result { upload(url) }
             }
             .sheet(item: $writing) { entry in
-                DecisionSheet(title: entry.title, group: context.content?.group.name ?? "", text: entry.text,
-                              kind: entry.kind, name: entry.name, reference: entry.reference,
+                DecisionSheet(title: entry.title, instance: target.instance, group: context.content?.group.name ?? "",
+                              text: entry.text, kind: entry.kind, name: entry.name, reference: entry.reference,
                               confirming: entry.confirming) { text, name in
                     let saved = await entry.save(context, text, name)
                     await store.refreshThreads(target.instance)
@@ -125,11 +134,19 @@ struct GroupContextSheet: View {
 
     private var instructionsSection: some View {
         Section {
-            TextField("For example: use version 3 of the plan; amounts in thousands of euros.", text: $instructions, axis: .vertical)
-                .lineLimit(3...12)
-                .labelsHidden()
-                .accessibilityLabel("Instructions")
-            if unsaved { Button("Save") { Task { await saveInstructions() } }.rowTextButton() }
+            HStack(alignment: .bottom, spacing: Design.Space.s4) {
+                TextField("For example: use version 3 of the plan; amounts in thousands of euros.", text: $instructions, axis: .vertical)
+                    .lineLimit(3...12)
+                    .labelsHidden()
+                    .accessibilityLabel("Instructions")
+                DictateButton(dictation, text: $instructions, instance: target.instance)
+            }
+            .disabled(finishingInstructions)
+            if needsInstructionsSave {
+                Button("Save") { saveInstructions() }
+                    .rowTextButton()
+                    .disabled(!canSaveInstructions)
+            }
         } header: {
             Text("Instructions")
         }
@@ -259,13 +276,34 @@ struct GroupContextSheet: View {
         if loaded == nil, let content = context.content { (instructions, loaded) = (content.instructions, content.instructions) }
     }
 
+    private func stopInstructionsDictation() {
+        cancelledInstructions = true
+        dictation.stopNow()
+    }
+
+    private func discardAndLeave() {
+        stopInstructionsDictation()
+        dismiss()
+    }
+
     /// A refusal keeps the typed text: it is compared with what the other device saved only when saved again.
-    @discardableResult private func saveInstructions() async -> Bool {
-        let text = instructions
-        let saved = await context.setInstructions(text)
-        if saved { (instructions, loaded) = (context.content?.instructions ?? text, context.content?.instructions ?? text) }
-        await store.refreshThreads(target.instance)
-        return saved
+    private func saveInstructions(andDismiss: Bool = false) {
+        guard canSaveInstructions else { return }
+        cancelledInstructions = false
+        finishingInstructions = true
+        Task {
+            defer { finishingInstructions = false }
+            guard await dictation.finishForSend(timeout: .seconds(4)), !cancelledInstructions else { return }
+            guard unsaved else {
+                if andDismiss { discardAndLeave() }
+                return
+            }
+            let text = instructions
+            let saved = await context.setInstructions(text)
+            if saved { (instructions, loaded) = (context.content?.instructions ?? text, context.content?.instructions ?? text) }
+            await store.refreshThreads(target.instance)
+            if saved, andDismiss, !cancelledInstructions { dismiss() }
+        }
     }
 
     func change(_ change: @escaping (GroupContextStore) async -> Bool) {
@@ -427,6 +465,7 @@ enum GroupEntryKind {
 /// what was decided, one written anew, or one being corrected. `save` answers why it was refused, nil once saved.
 struct DecisionSheet: View {
     let title: LocalizedStringKey
+    let instance: String
     let group: String
     let kind: GroupEntryKind
     let reference: String?
@@ -434,28 +473,33 @@ struct DecisionSheet: View {
     let save: @MainActor (String, String) async -> APIError?
     @State private var text: String
     @State private var name: String
+    @State private var dictation = FieldDictation()
+    @State private var finishing = false
+    @State private var cancelled = false
     @State private var saving = false
     @State private var problem: String?
     @Environment(\.dismiss) private var dismiss
 
-    init(title: LocalizedStringKey, group: String, text: String, kind: GroupEntryKind = .decision,
+    init(title: LocalizedStringKey, instance: String, group: String, text: String, kind: GroupEntryKind = .decision,
          name: String = "", reference: String? = nil, confirming: Bool = false,
          save: @escaping @MainActor (String, String) async -> APIError?) {
-        (self.title, self.group, self.kind, self.reference, self.confirming, self.save) =
-            (title, group, kind, reference, confirming, save)
+        (self.title, self.instance, self.group, self.kind, self.reference, self.confirming, self.save) =
+            (title, instance, group, kind, reference, confirming, save)
         _text = State(initialValue: text)
         _name = State(initialValue: name)
     }
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var valid: Bool {
+    private func valid(allowPendingAudio: Bool = false) -> Bool {
         guard trimmed.unicodeScalars.count <= kind.limit else { return false }
         if kind == .person {
             return !trimmedName.isEmpty && trimmedName.unicodeScalars.count <= 200 && !trimmedName.contains(where: \.isNewline)
         }
-        return !trimmed.isEmpty
+        return !trimmed.isEmpty || (allowPendingAudio && dictation.hasPendingAudio)
     }
+
+    private var canConfirm: Bool { !saving && !finishing && valid(allowPendingAudio: true) }
 
     var body: some View {
         NavigationStack {
@@ -467,8 +511,12 @@ struct DecisionSheet: View {
                     if kind == .person {
                         TextField("Name", text: $name)
                     }
-                    TextField(kind.field, text: $text, axis: .vertical).lineLimit(4...14)
-                        .labelsHidden().accessibilityLabel(Text(kind.field))
+                    HStack(alignment: .bottom, spacing: Design.Space.s4) {
+                        TextField(kind.field, text: $text, axis: .vertical).lineLimit(4...14)
+                            .labelsHidden().accessibilityLabel(Text(kind.field))
+                        DictateButton(dictation, text: $text, instance: instance)
+                    }
+                    .disabled(finishing)
                 } footer: {
                     VStack(alignment: .leading, spacing: Design.Space.s4) {
                         Text("Every thread in \u{201C}\(group)\u{201D} gets it, from its next reply.")
@@ -492,20 +540,40 @@ struct DecisionSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        stopDictation()
+                        dismiss()
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(kind == .decision || confirming ? "Confirm" : "Save", action: confirm)
-                        .disabled(!valid || saving)
+                        .disabled(!canConfirm)
                 }
             }
         }
         .sheetFrame(minWidth: 440, minHeight: 300)
         .staysThroughQuit()
+        .interactiveDismissDisabled(finishing || saving)          // a refusal is said here
+    }
+
+    private func stopDictation() {
+        cancelled = true
+        dictation.stopNow()
     }
 
     private func confirm() {
-        saving = true
+        guard canConfirm else { return }
+        cancelled = false
+        finishing = true
         Task {
+            guard await dictation.finishForSend(timeout: .seconds(4)), !cancelled else {
+                finishing = false
+                return
+            }
+            finishing = false
+            guard valid() else { return }
+            saving = true
             if let refused = await save(trimmed, trimmedName) {
                 problem = refused.message
                 saving = false

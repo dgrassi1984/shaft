@@ -24,6 +24,11 @@ struct ReplyField: View {
     /// Its place among the fields the keyboard can go to.
     var focused: FocusState<Int?>.Binding?
     var index = 0
+    /// How tall it is at least, and how tall it grows before it scrolls (iOS).
+    var minHeight: CGFloat = 0
+    var maxHeight: CGFloat = 180
+    /// Each new value gives it the keyboard (iOS).
+    var focusRequest = 0
     var send: () -> Void
     #if os(iOS)
     @Environment(\.isEnabled) private var isEnabled
@@ -37,9 +42,9 @@ struct ReplyField: View {
     private var field: some View {
         #if os(iOS)
         // Not a TextField: a hardware Return ends its editing even when it is handled, and what is typed next is lost.
-        ComposerTextView(text: $text, height: $height, placeholder: String(localized: placeholder), maxHeight: 180,
-                         focusRequest: 0, isEditable: isEnabled, onKey: { _ in send() })
-            .frame(height: height)
+        ComposerTextView(text: $text, height: $height, placeholder: String(localized: placeholder), maxHeight: maxHeight,
+                         focusRequest: focusRequest, isEditable: isEnabled, onKey: { _ in send() })
+            .frame(height: max(height, minHeight))
             .padding(.horizontal, -Design.Composer.horizontalInset)       // its text starts where a TextField's does
             .padding(.vertical, -Design.Composer.textInset)
         #else
@@ -62,8 +67,16 @@ enum FieldReturnAction: Equatable {
     }
 }
 
+extension NSApplication {
+    /// The key being handled is one held down: a keyboard shortcut gets its repeats too.
+    var keyRepeats: Bool {
+        guard let event = currentEvent, event.type == .keyDown else { return false }
+        return event.isARepeat
+    }
+}
+
 extension View {
-    /// Return in a focused text field, by the composer's rules. With no `queue`, Cmd-Return passes to the shortcuts.
+    /// Return in a focused text field or editor, by the composer's rules. With no `queue`, Cmd-Return passes to the shortcuts.
     func returnSends(_ send: @escaping () -> Void, queue: (() -> Void)? = nil) -> some View {
         // Keypad Enter arrives as U+0003.
         onKeyPress(keys: [.return, "\u{3}"], phases: [.down, .repeat]) { press in
@@ -78,7 +91,8 @@ extension View {
                 // A held Return is swallowed: its repeats would edit the text while Send waits for dictation.
                 if press.phase == .down { send() }
             case .newLine:
-                guard let editor else { return .ignored }
+                // A TextEditor writes its own line, and SwiftUI undoes one written into it from here.
+                guard let editor, editor.isFieldEditor else { return .ignored }
                 editor.insertNewlineIgnoringFieldEditor(nil)
             }
             return .handled
@@ -276,6 +290,7 @@ final class ComposerUITextView: UITextView {
         let option = UIKeyCommand(input: "\r", modifierFlags: .alternate, action: #selector(newLine))
         send.discoverabilityTitle = String(localized: "Send")
         for command in [send, queue, ctrlQueue, shift, option] { command.wantsPriorityOverSystemBehavior = true }
+        for command in [send, queue, ctrlQueue] { command.repeatBehavior = .nonRepeatable }   // a held key sends once
         return [send, queue, ctrlQueue, shift, option]
     }
 

@@ -229,7 +229,8 @@ struct ChatScreen: View {
         #endif
         .sheet(item: $screen.deciding) { deciding in
             DecisionSheet(title: deciding.kind == .question ? "Save as Open Question" : "Confirm a Decision",
-                          group: deciding.group.name, text: deciding.text, kind: deciding.kind) { text, _ in
+                          instance: screen.instance, group: deciding.group.name,
+                          text: deciding.text, kind: deciding.kind) { text, _ in
                 let context = GroupContextStore(client: store.client, instance: chat.instance, group: deciding.group.id)
                 let saved = if deciding.kind == .question { await context.addQuestion(text, cid: deciding.cid) }
                             else { await context.addDecision(text, cid: deciding.cid) }

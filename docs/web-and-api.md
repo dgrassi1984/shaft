@@ -1317,7 +1317,9 @@ set by `SHAFT_APP_API_FIXTURES`.
   The answer is the conversation's own draft, so **Open Chat** shows it in the composer and **Close** keeps it there;
   **Send** sends it to that conversation and marks it read. On a hardware keyboard, Return or Cmd-Return sends and
   Shift- or Option-Return adds a line. Return on the on-screen keyboard adds a line. A thread that has ended has no Reply.
-  The same Return, Shift-Return and Option-Return keys work when typing an **Other…** answer to a choice question.
+  The same Return, Shift-Return and Option-Return keys work when typing an **Other…** answer to a choice question,
+  a comment on a document or a page, and the message a page wrote for you to send. That one takes no Return in its first
+  moment on screen, nor one held down since before: the page opened it, not you.
 - **🎙 beside every Reply and Comment (apps).** Wherever a Reply or a Comment button shows over a message, a card, a
   selection, a comment thread or an artifact, a microphone stands beside it: it does the same and starts dictating
   into the new answer or comment at once (the selection and long-press menus offer **Dictate Reply** and
