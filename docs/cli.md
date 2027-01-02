@@ -753,8 +753,11 @@ shaft archive show|versions ID [N]
 shaft archive trash|untrash ID
 shaft archive delete ID --yes
 shaft archive moved ID PATH
-shaft archive backup|backups|check
-shaft archive restore BACKUP --yes
+shaft archive backup|backups
+shaft archive export FOLDER
+shaft archive check [FOLDER]
+shaft archive restore BACKUP|FOLDER --dry-run
+shaft archive restore BACKUP|FOLDER --yes
 shaft config <name> [set KEY=VALUE…|unset KEY…] [--expect KEY=VALUE] [--expect-unset KEY]
 shaft drive <name> [set --file F|remove] --expect-sha SHA
 shaft drive <name> proposals
@@ -809,9 +812,18 @@ store.
 all their versions and comments after their file or their instance is gone. `add` prints the document's id, which the
 other verbs take. `folder` keeps a folder of `notes/docs/` (all of it without FOLDER): its documents enter now and new
 ones by themselves, until `--off`. `versions ID N` prints that version. `delete` works only from the trash. `moved`
-says which file a document continues in. `check` reads all of the archive back. `restore` puts a file listed by
-`backups` in the archive's place, without the documents deleted for good since, keeps what was there in
-`.supervisor/archive/before/` for four weeks, and then takes in again what the documents' histories still have.
+says which file a document continues in. `check` reads all of the archive back. Restoring a file listed by
+`backups` keeps the previous archive in `.supervisor/archive/before/` for four weeks and takes in what the
+documents' histories still have. Documents deleted for good here stay deleted.
+
+`export FOLDER` takes in recent changes and writes a new folder. Open its Markdown files without SHAFT. It must be in
+an existing folder where no instance can read: in your home folder or on another disk, outside SHAFT's own folder, any
+shared one and the cloud drives. An export that was killed leaves a folder whose name ends in `(unfinished …)`: delete
+it. An export leaves 10 GB free on SHAFT's disk, or is refused. `check FOLDER` checks all the files and reports the counts. `restore FOLDER --dry-run` also reports what would
+come in, what would be left out, and whether the local archive is empty. A dry run with BACKUP verifies the backup and
+prints its counts. `restore FOLDER --yes` needs an archive with no documents, including in the trash. A missing
+archive file is fine. It goes on keeping the folders it kept already. If the file is damaged, put a backup back or
+move `archive.db` away first. Documents deleted for good here stay deleted.
 
 `shaft config` edits instance configuration in one write and commit. Expected values prevent concurrent edits
 from being overwritten. `shaft settings` lists supervisor settings with their source and default, or edits

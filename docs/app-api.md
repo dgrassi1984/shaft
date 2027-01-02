@@ -2127,6 +2127,11 @@ Every route answers `503 archive_unavailable` when the archive cannot be opened 
 "backup": {at, kept, bytes}}`, the last changed first. `instance` in a section is null once its instance was deleted.
 `backup.at` is the last good backup's time or null, `kept` how many there are, `bytes` the archive's size.
 
+**`GET /app/v1/archive/export`** prepares the whole portable archive and streams it as an `application/zip` attachment
+with a `Content-Length` and one top-level folder named `SHAFT archive YYYY-MM-DD`. Allow up to ten minutes for the
+first byte. A second export while one is in progress, also of `shaft archive export`, receives `409 busy`. A disk without
+room for it gets `409 refused`. A client that takes nothing for two minutes is dropped.
+
 A `document`:
 
 | Field | Type | Notes |

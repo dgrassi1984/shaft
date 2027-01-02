@@ -109,6 +109,10 @@ extension APIClient {
         try await get("/app/v1/archive")
     }
 
+    public func downloadArchive(to destination: URL) async throws {
+        try await download("/app/v1/archive/export", to: destination, timeout: 600)
+    }
+
     public func archiveDoc(_ id: String) async throws -> ArchivedDocumentDetail {
         try await get("/app/v1/archive/doc", query: [URLQueryItem(name: "id", value: id)])
     }

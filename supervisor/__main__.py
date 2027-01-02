@@ -3081,12 +3081,14 @@ def _main(argv: list[str]) -> int:
     p.add_argument("--sync", action="store_true")
     p = sub.add_parser("archive", help="the document archive: list; add INSTANCE PATH; folder INSTANCE [FOLDER] [--off] (new "
                                        "documents there enter by themselves); show ID; versions ID [N]; trash, untrash or "
-                                       "delete ID; moved ID PATH; backup; backups; check; restore BACKUP")
+                                       "delete ID; moved ID PATH; backup; backups; export FOLDER; check [FOLDER]; "
+                                       "restore FOLDER or BACKUP [--dry-run | --yes]")
     p.add_argument("action", nargs="?", choices=["list", "add", "folder", "show", "versions", "trash", "untrash", "delete",
-                                                 "moved", "backup", "backups", "check", "restore"])
+                                                 "moved", "backup", "backups", "export", "check", "restore"])
     p.add_argument("args", nargs="*")
     p.add_argument("--off", action="store_true")
     p.add_argument("--yes", action="store_true")
+    p.add_argument("--dry-run", action="store_true", help="check a restore and show what it would do")
     p = sub.add_parser("cycle", help="start one cycle of an idle instance now, including one in a quiet conversation, "
                                      "detached (as shaft top's c and the web UI do); refused if it is paused or already awake")
     p.add_argument("name")
@@ -3752,7 +3754,7 @@ def _dispatch(args, parser) -> int:
         return docs.command(args.name, args.action, args.path, args.file, args.expect_sha, sync=args.sync)
     if args.cmd == "archive":
         from . import archive
-        return archive.command(args.action, args.args, off=args.off, yes=args.yes)
+        return archive.command(args.action, args.args, off=args.off, yes=args.yes, dry_run=args.dry_run)
     if args.cmd == "cycle":
         instance_root(args.name)
         try:

@@ -880,11 +880,24 @@ class BackupTest(Base):
                 with self.assertRaisesRegex(archive.Unavailable, "gone or empty"):
                     use()
 
-    def test_a_restore_stopped_half_way_is_never_taken_for_an_archive(self):
+    def test_a_restore_stopped_half_way_leaves_the_archive_or_plainly_none(self):
         kept = archive.backup()
         real = os.replace
-        with mock.patch.object(os, "replace", side_effect=OSError("stopped")), self.assertRaises(OSError):
-            archive.restore(kept)
+        with mock.patch.object(os, "replace", side_effect=OSError("stopped")):
+            with self.assertRaises(OSError):
+                archive.restore(kept)
+            self.assertEqual(self.texts(self.id), ["a\n"])
+            # A file that cannot be opened keeps its journal, and neither is ever left beside the other's
+            archive._path().with_name("archive.db-journal").write_bytes(b"its journal")
+            opened = archive._open
+
+            def unreadable(path):
+                if path == archive._path():
+                    raise archive.Unavailable("unreadable")
+                return opened(path)
+
+            with mock.patch.object(archive, "_open", unreadable), self.assertRaises(OSError):
+                archive.restore(kept)
         with self.assertRaisesRegex(archive.Unavailable, "gone or empty"):
             archive.listing()
         self.assertIs(os.replace, real)

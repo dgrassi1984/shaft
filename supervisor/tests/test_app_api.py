@@ -5,6 +5,7 @@ decodes (supervisor/tests/app_api_fixtures/, SHAFT_UPDATE_FIXTURES=1 rewrites th
 from __future__ import annotations
 
 import base64
+import io
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
@@ -13,6 +14,7 @@ import re
 import shutil
 import socket
 import stat
+import subprocess
 import tempfile
 import threading
 import time
@@ -2694,6 +2696,92 @@ class DocsTest(AppTest):
         archive._path().write_bytes(b"broken" * 999)
         self.error(self.api("/app/v1/archive"), 503, "archive_unavailable")
         self.assertIsNone(self.get("/app/v1/docs/wisp")["archive"])
+
+    def archive_export_staging(self):
+        from supervisor import archive
+        self.enterContext(mock.patch.object(archive, "KEEP_FREE", 0))
+        return archive._root() / "download"
+
+    def check_archive_zip(self, body, filename, documents):
+        staging = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        zipped = staging / filename
+        zipped.write_bytes(body)
+        unpacked = staging / "unpacked"
+        subprocess.run(["/usr/bin/ditto", "-x", "-k", str(zipped), str(unpacked)], check=True)
+        [folder] = unpacked.iterdir()
+        self.assertEqual(folder.name, zipped.stem)
+        from supervisor import archive
+        self.assertEqual(archive.check_folder(folder)["documents"], documents)
+
+    def test_archive_export_streams_a_checked_zip_with_one_content_length(self):
+        staging = self.archive_export_staging()
+        path = "/app/v1/archive/export"
+        self.doc("plan.md", "# Plan\n")
+        self.get("/app/v1/archive/add", method="POST", data={"instance": "wisp", "path": "plan.md"})
+        response = self.api(path)
+        self.assertEqual(response.status, 200, response.body)
+        self.addCleanup(response.stream.close)
+        [zipped] = staging.iterdir()
+        self.assertRegex(zipped.name, r"^SHAFT archive \d{4}-\d{2}-\d{2}\.zip$")
+        self.assertEqual(stat.S_IMODE(staging.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(zipped.stat().st_mode), 0o600)
+
+        handler = web.Handler.__new__(web.Handler)
+        handler.path, handler.command = path, "GET"
+        handler.requestline, handler.request_version = f"GET {path} HTTP/1.1", "HTTP/1.1"
+        handler.headers, handler.wfile, handler.connection = {"Accept-Encoding": "gzip"}, io.BytesIO(), mock.Mock()
+        with (mock.patch.object(web, "respond", return_value=response),
+              mock.patch.object(web, "_client_gone", return_value=False)):
+            handler._serve("GET")
+        handler.connection.settimeout.assert_called_once_with(120)
+        head, _, body = handler.wfile.getvalue().partition(b"\r\n\r\n")
+        self.assertEqual([line for line in head.splitlines() if line.startswith(b"Content-Length:")],
+                         [f"Content-Length: {len(body)}".encode()])
+        self.assertIn(b"Content-Type: application/zip\r\n", head + b"\r\n")
+        self.assertIn(f'Content-Disposition: attachment; filename="{zipped.name}"'.encode(), head)
+        self.assertFalse(staging.exists())
+        self.check_archive_zip(body, zipped.name, 1)
+
+    def test_archive_export_of_an_unused_archive_is_valid(self):
+        from supervisor import archive
+        staging = self.archive_export_staging()
+        self.assertFalse(archive._started())
+        response = self.api("/app/v1/archive/export")
+        self.assertEqual(response.status, 200, response.body)
+        self.addCleanup(response.stream.close)
+        body = b"".join(response.stream)
+        filename = response.headers["Content-Disposition"].split('"')[1]
+        self.assertFalse(staging.exists())
+        self.assertFalse(archive._started())
+        self.check_archive_zip(body, filename, 0)
+
+    def test_archive_export_closes_and_unlocks_on_abandonment_or_failure(self):
+        from supervisor import archive
+        staging = self.archive_export_staging()
+        path = "/app/v1/archive/export"
+        self.error(self.api(path, method="HEAD"), 405, "method")
+        self.error(self.api(path, bearer=False), 401, "unpaired")
+        for start_reading in (False, True):
+            with self.subTest(start_reading=start_reading):
+                response = self.api(path)
+                self.assertEqual(response.status, 200, response.body)
+                self.addCleanup(response.stream.close)
+                if start_reading:
+                    self.assertTrue(next(response.stream))
+                self.error(self.api(path), 409, "busy")
+                response.stream.close()
+                self.assertFalse(staging.exists())
+
+        with mock.patch.object(archive, "_fill", side_effect=archive.Unavailable("The archive could not be exported.")):
+            self.error(self.api(path), 503, "archive_unavailable")
+        self.assertFalse(staging.exists())
+        response = self.api(path)
+        self.assertEqual(response.status, 200, response.body)
+        self.addCleanup(response.stream.close)
+        handler = mock.Mock()
+        handler.wfile.write.side_effect = BrokenPipeError
+        web.Handler._pour(handler, response.stream)
+        self.assertFalse(staging.exists())
 
     def test_favorites_star_list_and_go_with_a_deletion(self):
         """A star on a document: listed as `favorite` on every list, idempotent both ways, only on a document that is

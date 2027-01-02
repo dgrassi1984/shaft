@@ -376,6 +376,7 @@ class Response:
     # A response written as it is made (app SSE or speech): Handler writes each piece at once, with
     # no Content-Length, then closes the connection; a client that left is noticed at the next piece (Handler._pour).
     stream: Iterator[bytes] | None = None
+    stall_s: float | None = None     # a stream whose client takes nothing for this long ends, when holding it costs others
     # A server restart waits for its POST response before it can stop this process.
     _after_send: Callable[[], None] | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -2877,6 +2878,8 @@ class Handler(BaseHTTPRequestHandler):
                 for one in v if isinstance(v, list) else [v]:
                     self.send_header(k, one)
             if r.stream is not None:
+                if r.stall_s:
+                    self.connection.settimeout(r.stall_s)
                 self._pour(r.stream, chunked=chunked_audio)
                 return
             self.send_header("Content-Length", str(len(r.body)))
@@ -2957,8 +2960,9 @@ def serve() -> int:
     if not allowed_logins():
         print("no SHAFT_API_LOGINS — run: shaft api on (it records your tailnet login), or shaft api on --local")
         return 2
-    from . import web_chat
+    from . import archive, web_chat
     from .version import record_service
+    archive.clear_exports()                      # a download the previous web server was making
     web_chat.reap()                              # replies the previous web server was relaying are over
     record_service("web", {"port": PORT, "https_port": HTTPS_PORT})
     from . import web_alerts

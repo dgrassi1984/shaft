@@ -12,6 +12,8 @@ struct DocumentArchiveScreen: View {
     @State private var query = ""
     @State private var read = ReadState()
     @State private var generation = 0
+    @State private var preparingExport = false
+    @State private var saver = DocumentSaver()
 
     init(client: APIClient, initialDocumentID: String? = nil, open: @escaping (SidebarPin) -> Void,
          unavailable: @escaping () -> Void) {
@@ -52,7 +54,13 @@ struct DocumentArchiveScreen: View {
                         }
                     }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        backupFooter(archive.backup)
+                        VStack(spacing: 0) {
+                            if preparingExport {
+                                DocumentStatus(text: String(localized: "Preparing the archive…", table: "DocumentArchive"),
+                                               color: Color.textSecondary)
+                            }
+                            backupFooter(archive.backup)
+                        }
                     }
                 } else if read.isPending(hasRows: false) {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -66,9 +74,12 @@ struct DocumentArchiveScreen: View {
             .refreshable { await refresh() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { Task { await refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                }
+                #if os(macOS)
+                // A sheet on the Mac shows one primary action only, of a group too: the two are one item.
+                ToolbarItem(placement: .primaryAction) { HStack { actions }.fixedSize() }
+                #else
+                ToolbarItemGroup(placement: .primaryAction) { actions }
+                #endif
             }
             .navigationDestination(for: String.self) { id in
                 ArchivedDocumentView(id: id, client: client, open: open, changed: refresh, closeArchive: { dismiss() })
@@ -76,6 +87,42 @@ struct DocumentArchiveScreen: View {
         }
         .sheetFrame(minWidth: 620, minHeight: 640)
         .task { await refresh() }
+        .task(id: preparingExport) {
+            if preparingExport { await prepareExport() }
+        }
+        .documentExport(saver)
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        Button { preparingExport = true } label: {
+            Label {
+                Text("Export Archive…", tableName: "DocumentArchive")
+            } icon: {
+                Image(systemName: "square.and.arrow.up")
+            }
+        }
+        .disabled(preparingExport || saver.file != nil || archive?.documents.isEmpty != false)
+        Button { Task { await refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+    }
+
+    private func prepareExport() async {
+        defer { preparingExport = false }
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).zip")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            try await client.downloadArchive(to: url)
+            // Mapped, not read: the archive can be large. The mapping outlives the file's name, so the file goes now,
+            // and nothing that closes while the system saves can take it away.
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            try Task.checkCancellation()
+            saver.save(data, name: String(localized: "SHAFT archive", table: "DocumentArchive") + ".zip")
+        } catch {
+            guard !Task.isCancelled, let failure = APIError.from(error) else { return }
+            saver.problem = failure.status == 404
+                ? String(localized: "Update SHAFT on the server to export the archive.", table: "DocumentArchive")
+                : failure.message
+        }
     }
 
     private func rows(_ documents: [ArchivedDocument]) -> some View {

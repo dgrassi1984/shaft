@@ -2510,6 +2510,32 @@ def _archive(req: Request) -> Response:
                        "backup": {**found["backup"], "at": at and stamp(at)}})
 
 
+def _archive_zip_pieces(resources, file):
+    try:
+        yield  # Start the generator before handing it off, so close() always releases the resources.
+        while piece := file.read(64 * 1024):
+            yield piece
+    finally:
+        resources.close()
+
+
+def _archive_export(req: Request) -> Response:
+    """All of it in clear: for a paired device's bearer only, as every route here, and noted in the log."""
+    from . import archive
+    who = _who(req)
+    with contextlib.ExitStack() as resources, _archive_refusals():
+        try:
+            filename, file, length = resources.enter_context(archive.export_zip())
+        except archive.Busy as e:
+            raise Refusal(409, "busy", str(e)) from None
+        headers = {"Content-Type": "application/zip", "Content-Disposition": f'attachment; filename="{filename}"',
+                   "Content-Length": str(length)}
+        stream = _archive_zip_pieces(resources.pop_all(), file)
+        next(stream)
+        log(f"app api: {who} downloads the whole document archive ({length} bytes)")
+        return Response(200, b"", headers, stream=stream, stall_s=120)
+
+
 def _archive_doc(req: Request) -> Response:
     from . import archive
     with _archive_refusals():
@@ -5674,6 +5700,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/feedback/{N}", {"POST": _feedback}),
     (rf"/chat/{N}/react", {"POST": _react}),
     (r"/archive", {"GET": _archive}),
+    (r"/archive/export", {"GET": _archive_export}),
     (r"/archive/doc", {"GET": _archive_doc}),
     (r"/archive/versions", {"GET": _archive_versions}),
     (r"/archive/version", {"GET": _archive_version}),

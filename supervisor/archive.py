@@ -21,16 +21,20 @@ import os
 import secrets
 import shutil
 import sqlite3
+import stat
 import sys
 import time
+import unicodedata
+import zipfile
 import zlib
 from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import core, docs
+from . import archive_folder, core, docs
 
 SCHEMA = 1
+KEEP_FREE = 10 * 10 ** 9            # what an export leaves on SHAFT's own disk
 DAILY, WEEKLY = 7, 4               # backups kept: the last of each of 7 days, and of each of 4 weeks
 BACKUP_HOUR = 3
 STALE = timedelta(days=3)          # with no good backup for this long, the operator is told
@@ -146,8 +150,8 @@ def _held(how: int):
 
 def _intake(wait: float = 5):
     """Held from reading a document's file, history and comments until they are in the archive: what was read earlier never
-    lands on what was read later, nor after the document was trashed or its instance deleted. Taken after
-    doc_history.lock, never before it."""
+    lands on what was read later, nor after the document was trashed, its instance deleted or a backup put back. Taken
+    after doc_history.lock and before _held, never the other way round."""
     return _locked("intake", fcntl.LOCK_EX, wait, "the archive is taking in other changes: try again in a moment")
 
 
@@ -800,10 +804,7 @@ def purge(doc: str) -> None:
         db.execute("INSERT INTO tombstone VALUES (?, ?)", (doc, _now()))
     _taken.pop(doc, None)
     try:
-        with _tombstones().open("a") as f:
-            f.write(f"{doc} {gen} {_path_sha(rel)}\n")
-            f.flush()
-            fcntl.fcntl(f.fileno(), fcntl.F_FULLFSYNC)
+        _note_erased([f"{doc} {gen} {_path_sha(rel)}"])
     except OSError as e:                                         # the archive has it too: this is for a lost archive
         _log(f"archive: could not note a deletion beside it: {e}")
     from . import doc_search
@@ -814,8 +815,16 @@ def purge(doc: str) -> None:
 
 
 def _tombstones() -> Path:
-    """What was deleted for good, a line each (id, generation, digest of its path): also known once the archive is lost."""
+    """What was deleted for good, a line each: also known once the archive is lost. Each has the document's id, the
+    generation and digest of a path that must not enter by itself, or all three."""
     return _root() / "deleted"
+
+
+def _note_erased(lines: list[str]) -> None:
+    with _tombstones().open("a") as f:
+        f.writelines(line + "\n" for line in lines)
+        f.flush()
+        fcntl.fcntl(f.fileno(), fcntl.F_FULLFSYNC)
 
 
 def _erase(db, doc: str, gen: str, rel: str) -> None:
@@ -856,12 +865,14 @@ def _move(name: str, gen: str, doc: str, old: str, rel: str) -> None:
             raise Busy("its last versions are still being copied: try again in a moment")
         with _db() as db:
             _, sha, _, at, _ = _head(db, doc)
-            epoch, = db.execute("SELECT epoch FROM binding WHERE doc=?", (doc,)).fetchone()
+            row = db.execute("SELECT epoch FROM binding WHERE doc=? AND path=?", (doc, old)).fetchone()
+        if row is None:
+            raise Busy("it was moved meanwhile: try again")
         same = [r for r in doc_history.rows(name, rel) if r["sha"] == sha]
         first = next((r for r in same if r["at"] >= at), same[-1] if same else None)
         if first is None:
             raise Refused(f"{docs.DIR}/{rel} never had this document's last text: add it to the archive as one of its own")
-        epoch, rows, problem = _versions(name, rel, epoch + 1, first["id"] - 1, ())
+        epoch, rows, problem = _versions(name, rel, row[0] + 1, first["id"] - 1, ())
         with _db(write=True) as db:
             if db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
                 raise Refused(f"{docs.DIR}/{rel} is already another document of the archive")
@@ -1071,19 +1082,6 @@ def backup_state() -> dict:
     return {"at": at and at.astimezone(timezone.utc).isoformat(timespec="seconds"), "kept": len(kept), "bytes": size}
 
 
-def _readable(body: str) -> bool:
-    """Whether a thread has what the apps and the web need to show it."""
-    try:
-        t = json.loads(body)
-        for when in (t["created"], *(p["ts"] for p in t["posts"])):
-            datetime.fromisoformat(when)
-        return ((t["anchor"] is None or isinstance(t["anchor"], dict))
-                and all(isinstance(t[k], str) for k in ("doc", "by", "state", "sha"))
-                and all(isinstance(p[k], str) for p in t["posts"] for k in ("pid", "by", "text")))
-    except (ValueError, KeyError, TypeError):
-        return False
-
-
 def verify(path: Path) -> dict:
     """Read all of an archive file back: {"documents", "versions", "comments"}, or Refused with what is wrong."""
     try:
@@ -1108,7 +1106,7 @@ def verify(path: Path) -> dict:
             for doc, in db.execute("SELECT id FROM document").fetchall():
                 if _head(db, doc) is None or not db.execute("SELECT 1 FROM binding WHERE doc=?", (doc,)).fetchone():
                     raise Refused(f"{path.name} is damaged: a document is not whole")
-            if not all(_readable(body) for body, in db.execute("SELECT body FROM comment")):
+            if not all(archive_folder.readable(body) for body, in db.execute("SELECT body FROM comment")):
                 raise Refused(f"{path.name} is damaged: a comment does not read back")
             return {k: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                     for k, t in (("documents", "document"), ("versions", "revision"), ("comments", "comment"))}
@@ -1132,8 +1130,16 @@ def _sync_folder(path: Path) -> None:
         os.close(fd)
 
 
+def _new_part(path: Path) -> None:
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+
+
 def _copy_db(path: Path, to: Path) -> None:
-    os.close(os.open(to, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+    _new_part(to)
     with closing(_open(path)) as db, closing(sqlite3.connect(to)) as out:
         db.backup(out)
 
@@ -1142,6 +1148,7 @@ def backup(now: datetime | None = None) -> Path:
     """A copy of the archive as it is, which counts only once all of it was read back. Then the old ones go."""
     if not _path().exists():
         raise Refused("nothing is in the archive yet")
+    clear_exports()
     folder, now = _backups(), now or datetime.now()
     folder.mkdir(mode=0o700, exist_ok=True)
     final = folder / f"archive-{now:%Y%m%d-%H%M%S}.db"
@@ -1185,7 +1192,8 @@ def _before() -> Path:
 def _clear_parts() -> None:
     """Copies left by a restore that was killed. Its caller holds the archive, so none is being made."""
     for left in _root().glob(".part-*"):
-        left.unlink(missing_ok=True)
+        if not left.name.startswith(".part-export-"):            # clear_exports
+            left.unlink(missing_ok=True)
 
 
 def _erased(path: Path) -> tuple[set[str], set[tuple[str, str]]]:
@@ -1194,13 +1202,19 @@ def _erased(path: Path) -> tuple[set[str], set[tuple[str, str]]]:
         lines = [l.split() for l in _tombstones().read_text().splitlines()]
     except FileNotFoundError:
         lines = []
-    ids = {l[0] for l in lines if len(l) == 3}
+    ids = {l[0] for l in lines if len(l) in (1, 3)}
     try:
         with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
             return ids | {i for i, in db.execute("SELECT id FROM tombstone")}, set(
                 db.execute("SELECT generation, path_sha FROM excluded"))
     except sqlite3.Error:                                        # lost or damaged: the lines are all there is
-        return ids, {(l[1], l[2]) for l in lines if len(l) == 3}
+        return ids, {(l[-2], l[-1]) for l in lines if len(l) in (2, 3)}
+
+
+def _check_backup(source: Path) -> dict:
+    if source.exists() and not source.is_file():
+        raise Refused(f"{source} is not a regular backup file.")
+    return verify(source)
 
 
 def restore(source: Path) -> dict:
@@ -1208,54 +1222,414 @@ def restore(source: Path) -> dict:
     archive/before/, for as long as a backup is kept; the documents then take in again what their files' histories still
     have."""
     source = Path(source)
-    verify(source)
-    with _held(fcntl.LOCK_EX):
+    if source.is_dir():
+        return restore_folder(source)
+    _check_backup(source)
+    with _intake(60), _held(fcntl.LOCK_EX):
         _clear_parts()
         part = _root() / f".part-{secrets.token_hex(6)}"
         try:
             shutil.copyfile(source, part)
             part.chmod(0o600)
-            path, journal = _path(), _path().with_name(_path().name + "-journal")
+            path = _path()
             if path.exists():
                 _set_mark()
                 with suppress(sqlite3.Error, Unavailable), closing(_open(path)) as db:
-                    db.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()      # an interrupted write is undone first
-            ids, excluded = _erased(path)
+                    db.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()      # undo an interrupted write first
             with closing(_open(part)) as db:
                 db.execute("BEGIN IMMEDIATE")
-                for doc, gen, rel in db.execute("SELECT doc, generation, path FROM binding").fetchall():
-                    if doc in ids:
-                        _erase(db, doc, gen, rel)
-                db.executemany("INSERT OR IGNORE INTO tombstone VALUES (?, ?)", [(doc, _now()) for doc in sorted(ids)])
-                db.executemany("INSERT OR IGNORE INTO excluded VALUES (?, ?)", sorted(excluded))
+                _keep_erased(db, *_erased(path))
                 db.execute("COMMIT")
-            counts = verify(part)
-            _sync_file(part)
-            if path.exists():
-                aside = _before() / f"restore-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
-                aside.mkdir(mode=0o700, parents=True)
-                if journal.exists():
-                    os.link(journal, aside / journal.name)
-                os.link(path, aside / path.name)
-                for folder in (aside, aside.parent, _root()):
-                    _sync_folder(folder)
-                # Stopped from here on, the archive is plainly missing: never the old file without its journal, nor
-                # the new one with it
-                path.unlink()
-                _sync_folder(_root())
-            journal.unlink(missing_ok=True)
-            _sync_folder(_root())
-            os.replace(part, path)
-            _mark().touch(mode=0o600)
-            _sync_folder(_root())
+            counts = _swap(part)
         except sqlite3.Error as e:
             raise Unavailable(f"the backup could not be prepared: {e}") from e
         finally:
-            for suffix in ("", "-journal"):
-                part.with_name(part.name + suffix).unlink(missing_ok=True)
+            _remove_part(part)
+    _restored(source)
+    return counts
+
+
+def _keep_erased(db, ids: set[str], excluded: set[tuple[str, str]]) -> None:
+    for doc, gen, rel in db.execute("SELECT doc, generation, path FROM binding").fetchall():
+        if doc in ids:
+            _erase(db, doc, gen, rel)
+    db.executemany("INSERT OR IGNORE INTO tombstone VALUES (?, ?)", [(doc, _now()) for doc in sorted(ids)])
+    db.executemany("INSERT OR IGNORE INTO excluded VALUES (?, ?)", sorted(excluded))
+
+
+def _remove_part(part: Path) -> None:
+    for suffix in ("", "-journal"):
+        part.with_name(part.name + suffix).unlink(missing_ok=True)
+
+
+def _restored(source: Path) -> None:
     _taken.clear()
     _comments.clear()
     _log(f"archive put back from {source.name}")
+
+
+def _swap(part: Path) -> dict:
+    counts = verify(part)
+    _sync_file(part)
+    path, journal = _path(), _path().with_name(_path().name + "-journal")
+    _set_mark()
+    if path.exists():
+        aside = _before() / f"restore-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
+        aside.mkdir(mode=0o700, parents=True)
+        if journal.exists():
+            os.link(journal, aside / journal.name)
+        os.link(path, aside / path.name)
+        for folder in (aside, aside.parent, _root()):
+            _sync_folder(folder)
+        if journal.exists():
+            # Of a file nobody could read. It must go before the new file lands, and never leave the old one without it:
+            # a stop here leaves a missing archive.
+            path.unlink()
+            _sync_folder(_root())
+    journal.unlink(missing_ok=True)
+    _sync_folder(_root())
+    os.replace(part, path)
+    _sync_folder(_root())
+    return counts
+
+
+# -- portable folders -------------------------------------------------------------------------------------------------
+def _export_destination(folder: Path) -> Path:
+    """Where no instance reads: the sandbox closes the operator's own places, and opens some folders inside them."""
+    from . import sandbox
+    folder = Path(folder).expanduser()
+    if os.path.lexists(folder):
+        raise Refused(f"{folder} already exists.")
+    if not folder.parent.is_dir():
+        raise Refused(f"{folder.parent} must be an existing folder.")
+    resolved = folder.resolve()
+    parents = [parent.stat() for parent in resolved.parents]
+
+    def inside(root):
+        root = Path(root).resolve()
+        if resolved.is_relative_to(root):
+            return True
+        try:
+            st = root.stat()
+        except FileNotFoundError:
+            # A grant may name a vanished folder that this export would recreate on a case-insensitive disk.
+            names = [unicodedata.normalize("NFC", str(p)).casefold() for p in (resolved, root)]
+            return names[0] == names[1]
+        return any(os.path.samestat(st, parent) for parent in parents)
+
+    if any(inside(root) for root in (core.PROJECT, core.INSTANCES, core.SUP_DIR, core.RUNTIME)):
+        raise Refused(f"{folder} is inside SHAFT's own folders; choose another place.")
+    if any(inside(core.HOME / "Library" / cloud) for cloud in ("CloudStorage", "Mobile Documents")):
+        raise Refused(f"{folder} is in a cloud drive, where an instance with access to that drive could read it; "
+                      "choose a folder that stays on this Mac or on another disk.")
+    for name in core.instance_names():
+        if any(inside(shared) for shared in core.shared_folders(name).values()):
+            raise Refused(f"{folder} is inside a folder shared with {name}; choose another place.")
+    if not any(inside(root) for root in (core.HOME, *sandbox.OUTSIDE_HOME)) and not inside(sandbox.user_folder()):
+        raise Refused(f"instances could read {folder}; choose a place in your home folder or on another disk.")
+    return resolved
+
+
+@contextmanager
+def _export_snapshot():
+    if not _started():
+        with _nothing() as db:
+            yield db
+        return
+    part = _root() / f".part-export-{secrets.token_hex(8)}"
+    try:
+        with _held(fcntl.LOCK_SH):
+            if not _filled():
+                raise Unavailable("the archive's file is gone or empty; put a backup back first.")
+            _copy_db(_path(), part)
+        verify(part)
+        with closing(sqlite3.connect(f"{part.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            yield db
+    finally:
+        _remove_part(part)
+
+
+def _export_rows(db) -> dict:
+    db.row_factory = sqlite3.Row
+
+    def rows(table, order):
+        return [dict(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY {order}")]
+
+    documents = {d["id"]: dict(d, revisions=[], comments=[]) for d in rows("document", "id")}
+    for b in rows("binding", "doc"):
+        documents[b["doc"]]["binding"] = b
+    for c in rows("comment", "doc, tid, path"):
+        documents[c["doc"]]["comments"].append(c)
+    for row in db.execute("SELECT r.*, b.bytes AS size FROM revision r LEFT JOIN blob b ON r.sha=b.sha "
+                          "ORDER BY r.doc, r.n"):
+        rev = dict(row)
+        documents[rev["doc"]]["revisions"].append(dict(rev, file=archive_folder._history(rev)))
+    return dict(format=archive_folder.FORMAT, version=archive_folder.VERSION, exported=_now(),
+                sections=rows("section", "id"), documents=list(documents.values()),
+                folders=rows("folder", "generation, path"),
+                excluded_paths=rows("excluded", "generation, path_sha"), deleted=rows("tombstone", "id"))
+
+
+def _publish_export(part: Path, folder: Path) -> None:
+    """Under its name all at once. Making the folder first is what never replaces one: a folder takes the place only of
+    an empty one. It works on every disk, as macOS's exclusive rename does not."""
+    folder.mkdir(mode=0o700)
+    try:
+        os.rename(part, folder)
+    except OSError:
+        with suppress(OSError):
+            folder.rmdir()
+        raise
+    try:
+        _sync_folder(folder.parent)
+    except OSError:
+        os.rename(folder, part)
+        raise
+
+
+@contextmanager
+def _exporting():
+    """One export at a time, in any process: what the one before left, killed, is then nobody's."""
+    def clear():
+        if (folder := _root() / "download").exists():
+            shutil.rmtree(folder)
+        for left in _root().glob(".part-export-*"):
+            left.unlink(missing_ok=True)
+
+    with _locked("export", fcntl.LOCK_EX, 0, "another export of the archive is going on: try again when it is over"):
+        try:
+            clear()
+        except OSError as e:
+            raise Unavailable(f"what an earlier export left could not be removed ({e}).") from e
+        try:
+            yield
+        finally:
+            try:
+                clear()
+            except OSError as e:                # the export itself went well, or has its own error to tell
+                core.log(f"archive: the export's own copies could not be removed: {e}")
+
+
+def clear_exports() -> None:
+    """The copies in clear of an export that was killed, never of one going on."""
+    if _root().is_dir():
+        try:
+            with _exporting():
+                pass
+        except Busy:
+            pass
+        except (Unavailable, OSError) as e:     # never in the way of the web server's start or the backup
+            core.log(f"archive: {e}")
+
+
+def _need_room(folder: Path, times: int) -> None:
+    """Refuse before anything is written. `times`: how many copies of the exported folder there are at once."""
+    with _db() as db:
+        files, size = db.execute("SELECT COUNT(*), COALESCE(SUM(b.bytes), 0) FROM revision r JOIN blob b ON b.sha=r.sha").fetchone()
+        docs_, last = db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(b.bytes), 0) FROM document d JOIN blob b ON b.sha=(SELECT sha FROM revision "
+            "WHERE doc=d.id AND sha IS NOT NULL ORDER BY n DESC LIMIT 1)").fetchone()
+        said, = db.execute("SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) FROM comment").fetchone()
+    # A comment is escaped twice in the manifest; each file takes whole blocks, and a row of the manifest.
+    need = times * (size + last + 8 * said + (4096 + os.statvfs(folder).f_frsize) * (files + docs_))
+    own, wanted = _root().stat().st_dev, {}
+    for place, more in ((_root(), _path().stat().st_size if _path().exists() else 0), (folder, need)):
+        dev = place.stat().st_dev
+        wanted[dev] = place, wanted.get(dev, (place, 0))[1] + more
+    for dev, (place, more) in wanted.items():
+        if shutil.disk_usage(place).free < more + (KEEP_FREE if dev == own else 0):
+            raise Refused(f"there is not enough free space: the export takes up to {more / 10 ** 9:.1f} GB"
+                          + (f", and {KEEP_FREE / 10 ** 9:.0f} GB must stay free on this disk." if dev == own else "."))
+
+
+def _take_all_in() -> None:
+    """What the files hold now, also when nothing has noticed the change yet."""
+    with _db() as db:
+        bound = db.execute("SELECT b.instance, b.generation, b.path FROM binding b JOIN document d ON d.id=b.doc "
+                           "WHERE d.trashed IS NULL").fetchall()
+    for name, gen, rel in bound:
+        if generation(name) == gen:
+            _seen(name, rel)
+    for name in core.instance_names():
+        sync(name)
+
+
+def _fill(folder: Path) -> dict:
+    with _export_snapshot() as db:
+        archive_folder.write(folder, _export_rows(db), lambda sha: _blob(db, sha))
+    return check_folder(folder)
+
+
+def export(folder: Path) -> dict:
+    """Take in what is new, then publish a consistent copy of the archive as a checked folder."""
+    try:
+        folder = _export_destination(folder)
+        with _exporting():
+            _take_all_in()
+            _need_room(folder.parent, 1)
+            stem = os.fsencode(folder.name)[:220].decode(errors="ignore")
+            part = folder.with_name(f"{stem} (unfinished {secrets.token_hex(4)})")   # in sight, if a kill leaves it
+            archive_folder._mkdir(part)
+            try:
+                counts = _fill(part)
+                _export_destination(folder)
+                _publish_export(part, folder)
+                return counts
+            finally:
+                if part.exists():
+                    shutil.rmtree(part)
+    except FileExistsError as e:
+        raise Refused(f"{e.filename} already exists.") from e
+    except (OSError, sqlite3.Error) as e:
+        raise Unavailable(f"the archive could not be exported ({e}).") from e
+
+
+@contextmanager
+def export_zip():
+    """The same folder as a ZIP: (its name, the open file, its size), there for as long as it is being downloaded."""
+    with _exporting():
+        try:
+            _take_all_in()
+            _need_room(_root(), 2)
+            root = _root() / "download"
+            folder = root / f"SHAFT archive {datetime.now():%Y-%m-%d}"
+            path = folder.with_suffix(".zip")
+            archive_folder._mkdir(root)
+            archive_folder._mkdir(folder)
+            _fill(folder)
+            archive_folder._write(path, b"")
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zipped:
+                for entry in (folder, *sorted(folder.rglob("*"))):
+                    zipped.write(entry, entry.relative_to(root))
+            shutil.rmtree(folder)
+            length = path.stat().st_size
+            file = path.open("rb")
+        except (OSError, sqlite3.Error) as e:
+            raise Unavailable(f"the archive's ZIP could not be prepared ({e}).") from e
+        with file:
+            yield path.name, file, length
+
+
+def _insert_rows(db, rows: dict, text=None) -> None:
+    def insert(table, entries):
+        keys = archive_folder.SCALARS[table]
+        cols = ", ".join(keys)
+        params = ", ".join(":" + k for k in keys)
+        db.executemany(f"INSERT INTO {table} ({cols}) VALUES ({params})", entries)
+
+    insert("section", rows["sections"])
+    insert("folder", rows["folders"])
+    insert("excluded", rows["excluded_paths"])
+    insert("tombstone", rows["deleted"])
+    shas = set()
+    for doc in rows["documents"]:
+        insert("document", [doc])
+        insert("binding", [doc["binding"]])
+        insert("comment", doc["comments"])
+        for rev in doc["revisions"]:
+            sha = rev["sha"]
+            if sha is not None and sha not in shas:
+                db.execute("INSERT INTO blob VALUES (?, ?, ?)",
+                           (sha, rev["size"], zlib.compress(text(sha)) if text is not None else b""))
+                shas.add(sha)
+        insert("revision", doc["revisions"])
+
+
+def _read_folder(folder: Path) -> tuple:
+    try:
+        rows, text = archive_folder.read(folder)
+        with _nothing() as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            _insert_rows(db, rows)
+    except (archive_folder.Invalid, OSError) as e:
+        raise Refused(str(e)) from e
+    except (sqlite3.Error, RecursionError) as e:
+        raise Refused(f"manifest.json has rows that do not fit together ({e}).") from e
+    return rows, text
+
+
+def _folder_counts(rows: dict, ids: set[str] | frozenset[str] = frozenset()) -> dict:
+    documents = [d for d in rows["documents"] if d["id"] not in ids]
+    return {"documents": len(documents), "versions": sum(len(d["revisions"]) for d in documents),
+            "comments": sum(len(d["comments"]) for d in documents),
+            "documents with missing changes": sum(bool(d["binding"]["problem"]) for d in documents)}
+
+
+def check_folder(folder: Path) -> dict:
+    rows, _ = _read_folder(folder)
+    return _folder_counts(rows)
+
+
+def _restore_target() -> int:
+    path = _path()
+    try:
+        if os.path.lexists(path.with_name(path.name + "-wal")):
+            raise Refused("the archive's journal cannot be checked safely.")
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise Refused("the archive file cannot be checked safely.")
+        return verify(path)["documents"]
+    except FileNotFoundError:
+        return 0
+    except (Refused, OSError) as e:
+        raise Unavailable("the archive here cannot be read; put a backup back or move archive.db away first.") from e
+
+
+def _without_erased(rows: dict) -> tuple[dict, set[str], set[tuple[str, str]]]:
+    """What of a folder would come in, and what was deleted for good: the folder's own, and here."""
+    ids, excluded = _erased(_path())
+    counts = _folder_counts(rows, ids)
+    counts["left out because deleted here"] = len(rows["documents"]) - counts["documents"]
+    return counts, ids, excluded
+
+
+def _restore_preview(folder: Path) -> tuple[dict, int]:
+    rows, _ = _read_folder(folder)
+    return _without_erased(rows)[0], _restore_target()
+
+
+def restore_folder(source: Path) -> dict:
+    """Put an exported folder in the place of an archive without documents, which keeps the folders it follows."""
+    rows, text = _read_folder(source)
+    try:
+        with _intake(60), _held(fcntl.LOCK_EX):
+            if count := _restore_target():
+                raise Refused(f"the archive here already has {count} document(s).")
+            _clear_parts()
+            counts, ids, excluded = _without_erased(rows)
+            followed = []
+            if _path().exists():
+                with closing(_open(_path())) as db:
+                    followed = db.execute("SELECT generation, path FROM folder").fetchall()
+                # It was read, so what is left of a journal is none of its own: the new file takes its place at once
+                _path().with_name(_path().name + "-journal").unlink(missing_ok=True)
+            for doc in rows["documents"]:
+                if doc["id"] in ids:
+                    excluded.add((doc["binding"]["generation"], _path_sha(doc["binding"]["path"])))
+            rows["documents"] = [d for d in rows["documents"] if d["id"] not in ids]
+            used = {d["section"] for d in rows["documents"]}
+            rows["sections"] = [s for s in rows["sections"] if s["id"] in used]
+            part = _root() / f".part-{secrets.token_hex(6)}"
+            try:
+                _new_part(part)
+                with closing(_open(part)) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    for table in _TABLES:
+                        db.execute(table)
+                    db.execute(f"PRAGMA user_version={SCHEMA}")
+                    _insert_rows(db, rows, text)
+                    db.executemany("INSERT OR IGNORE INTO folder VALUES (?, ?)", followed)
+                    _keep_erased(db, ids, excluded)
+                    db.execute("COMMIT")
+                _note_erased([d["id"] for d in rows["deleted"]] +
+                             [f"{e['generation']} {e['path_sha']}" for e in rows["excluded_paths"]])
+                _swap(part)
+            finally:
+                _remove_part(part)
+    except archive_folder.Invalid as e:
+        raise Refused(str(e)) from e
+    except (OSError, sqlite3.Error) as e:
+        raise Unavailable(f"the archive could not be restored ({e}).") from e
+    _restored(source)
     return counts
 
 
@@ -1317,21 +1691,21 @@ def tick(children: dict, start, now: datetime | None = None) -> None:
 
 
 # -- shaft archive ----------------------------------------------------------------------------------------------------
-def command(action: str | None, args: list[str], off: bool = False, yes: bool = False) -> int:
+def command(action: str | None, args: list[str], off: bool = False, yes: bool = False, dry_run: bool = False) -> int:
     usage = {"add": (2, 2), "folder": (1, 2), "show": (1, 1), "versions": (1, 2), "trash": (1, 1), "untrash": (1, 1),
-             "delete": (1, 1), "moved": (2, 2), "restore": (1, 1)}
+             "delete": (1, 1), "moved": (2, 2), "export": (1, 1), "check": (0, 1), "restore": (1, 1)}
     low, high = usage.get(action, (0, 0))
-    if not low <= len(args) <= high:
+    if not low <= len(args) <= high or dry_run and (action != "restore" or yes):
         print("see `shaft archive --help`", file=sys.stderr)
         return 2
     try:
-        return _command(action or "list", args, off, yes)
+        return _command(action or "list", args, off, yes, dry_run)
     except (Refused, docs.Refused) as e:
         print(e, file=sys.stderr)
         return 1
 
 
-def _command(action: str, args: list[str], off: bool, yes: bool) -> int:
+def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool) -> int:
     if action == "list":
         found = listing()
         for d in found["documents"]:
@@ -1374,15 +1748,33 @@ def _command(action: str, args: list[str], off: bool, yes: bool) -> int:
     elif action == "backups":
         for path in _kept():
             print(path)
+    elif action == "export":
+        _print_counts("exported", export(Path(args[0])))
     elif action == "check":
-        with _held(fcntl.LOCK_SH):
-            counts = verify(_path())
-        print("everything reads back: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
+        if args:
+            counts = check_folder(Path(args[0]).expanduser())
+        else:
+            with _held(fcntl.LOCK_SH):
+                counts = verify(_path())
+        _print_counts("everything reads back", counts)
     elif action == "restore":
-        if not yes:
-            raise Refused("this puts a backup in the archive's place (what is there now is kept aside): add --yes")
-        counts = restore(Path(args[0]))
-        for name in core.instance_names():
-            sync(name)
-        print("restored: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
+        source = Path(args[0]).expanduser()
+        if dry_run:
+            if source.is_dir():
+                counts, current = _restore_preview(source)
+                _print_counts("the folder would bring in", counts)
+                print(f"the archive here already has {current} document(s)" if current else "the archive here is empty")
+            else:
+                _print_counts("everything reads back", _check_backup(source))
+        else:
+            if not yes:
+                raise Refused("this puts a copy in the archive's place (what is there now is kept aside); add --yes")
+            counts = restore(source)
+            for name in core.instance_names():
+                sync(name)
+            _print_counts("restored", counts)
     return 0
+
+
+def _print_counts(label: str, counts: dict) -> None:
+    print(label + ": " + ", ".join(f"{n} {k}" for k, n in counts.items()))
