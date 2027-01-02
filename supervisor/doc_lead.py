@@ -484,7 +484,10 @@ def _settle(name: str, gen: str, state: dict, live: list[dict], dead: list[Path]
         except (Exception, SystemExit) as e:                     # noqa: BLE001
             failed = True
             doc_history._log(f"archive: {name}/{docs.DIR}/{rel} could not be settled: {type(e).__name__}: {e}")
-            known = known and _keep_start(gen, state, rel, mine or {})
+            began = mine or {}
+            if not live and not explained:                       # or the next writer's end would explain what is there
+                began = {rel: {"base": "unknown", "n": UNKNOWN}}
+            known = _keep_start(gen, state, rel, began) and known
     if not live and not failed:                                  # all that the killed ones left is settled
         for path in dead:
             path.unlink(missing_ok=True)
@@ -496,7 +499,7 @@ def _keep_start(gen: str, state: dict, rel: str, mine: dict) -> bool:
     if rel not in mine or (start := _start(mine[rel])) in (starts := state[rel].get("starts", [])):
         return True
     try:
-        state[rel]["starts"] = [*starts, start]
+        state[rel]["starts"] = [*starts, start]                  # a writer that begins now reads it here
         _save_json(_file(gen), state)
         return True
     except OSError as e:
@@ -597,7 +600,7 @@ def _at(rows: list[dict], start: dict) -> int | None:
 def _from(rows: list[dict], starts: list[dict]) -> tuple[dict, bool]:
     """(the version the instance's text was written from, whether anything was written beside its copy since)."""
     if gone := [s for s in starts if _at(rows, s) is None]:      # older than all that history keeps
-        return gone[0], True
+        return _first(gone), True
     start = _first(starts)
     return start, any(_apart(r) for r in rows if r["id"] > start["n"])
 
@@ -794,13 +797,15 @@ def job_begins(name: str, rel: str, job: str, source: str | None, resumed: bool 
                 start = kept.get("start")
                 if start and any(r.get("run") in start["runs"] for r in doc_history.rows(name, rel)):
                     start = None                                 # killed once its text was a version, before it said so
+                if start and source is None:
+                    start.update(n=UNKNOWN, copy=None)
                 if start is None:
                     others, file = [*live, *_read(dead)], _file_id(name, rel)        # before it is read
                     clean = _sha(name, rel) in ("none", one["base"])
                     known = source is not None and not resumed
                     told = clean or "starts" in one or any(rel in o for o in others)
                     start = {"n": _oldest(rel, one, others)["n"] if known and told else UNKNOWN, "runs": [], "source": source,
-                             "copy": [one["n"], file] if known and clean else None, "answers": kept.get("answers", 0)}
+                             "copy": [one["n"], file] if known and clean and file else None, "answers": kept.get("answers", 0)}
                 _keep_job(gen, one, job, kept, start={**start, "runs": [*start["runs"], run][-50:]})
     return run
 
@@ -813,13 +818,13 @@ def job_over(name: str, rel: str, job: str) -> None:
                 _keep_job(gen, one, job, kept, start=None)
 
 
-def _file_id(name: str, rel: str) -> list[int]:
-    """Another one after any change of the copy, also one that was taken back."""
+def _file_id(name: str, rel: str) -> list[int] | None:
+    """Another one after any change of the copy, also one that was taken back; None without one, which tells nothing."""
     try:
         st = os.lstat(docs._path(name, rel))
         return [st.st_ino, st.st_ctime_ns]
     except FileNotFoundError:
-        return [0, 0]
+        return None
 
 
 def _job_from(name: str, rel: str, kept: dict, run: str, sha: str) -> int:
@@ -830,7 +835,7 @@ def _job_from(name: str, rel: str, kept: dict, run: str, sha: str) -> int:
     if start is None or run not in start["runs"] or start["answers"] != kept.get("answers", 0) \
             or start["source"] == sha:                           # it was there already, and no run of the job wrote it
         return UNKNOWN
-    n = start["copy"][0] if start["copy"] and start["copy"][1] == _file_id(name, rel) else start["n"]
+    n = start["copy"][0] if start.get("copy") and start["copy"][1] == _file_id(name, rel) else start["n"]
     return min(n, kept.get("from", n))
 
 

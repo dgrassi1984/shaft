@@ -3,7 +3,8 @@
 RULES is the whole table: a writer, an act of the operator's, the rule. Every pair is played with a writer that read the
 document before the act and writes after it. The act always takes SECRET away and adds the line RISK; whatever the writer
 then writes, SECRET is not back, RISK is there, and the writer's own words are in the document or wait for the operator.
-Deleting and restoring end the lead first: after them it is "lead again"."""
+Deleting and restoring end the lead first: after them it is "lead again". A document that was released is its instance's
+file again, with a history: there a job writes what it likes, and what the operator had is a version."""
 from __future__ import annotations
 
 import contextlib
@@ -215,6 +216,37 @@ class CrossingsTest(test_doc_lead.LeadTest):
         for n in range(3):
             self.job(OLD.replace("end", f"end, {n}"))
             self.assertEqual((self.now()[0], self.waiting()), (OLD.replace("end", f"end, {n}"), []))
+
+    def test_a_cycle_that_changes_nothing_does_not_answer_for_a_draft_it_found(self):
+        """Bug guarded: a draft from outside could not be settled when a cycle began, and its end made it a version."""
+        save = doc_lead._save_json
+
+        def only_writers(path, what):
+            if "writers" not in path.parts:
+                raise OSError("disk")
+            save(path, what)
+        for twice in (False, True):                              # nor can it be kept in the state that nobody explains it
+            with self.subTest(twice=twice):
+                self.played("edit")
+                self.save(NEW)
+                self.doc(draft := OLD.replace("body", f"body, draft {twice}"))
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(doc_lead, "_settle_one", side_effect=OSError("disk")))
+                    if twice:
+                        stack.enter_context(mock.patch.object(doc_lead, "_save_json", only_writers))
+                    w = self.writer()
+                w.end(True)
+                self.assertEqual((self.now()[0], [t for t, _ in self.waiting()]), (NEW, [draft]))
+
+    def test_a_source_that_cannot_be_read_makes_an_earlier_beginning_unknown(self):
+        self.played("edit")
+        self.save(NEW)
+        self.job(NEW)
+        self.begins()                                            # it failed
+        run = doc_lead.job_begins("wisp", "plan.md", "report", None)
+        self.job(TEXTS[0], run=run)
+        self.check(TEXTS[0])
+        self.assertEqual([t for t, _ in self.waiting()], [TEXTS[0]])
 
     def test_a_job_resumed_once_the_document_led_again_waits(self):
         """Bug guarded: a stopped job went on from what it had read before, and passed for one that had just begun."""

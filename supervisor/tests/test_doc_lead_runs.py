@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import signal
+import time
 import unittest
 from unittest import mock
 
@@ -93,6 +95,93 @@ class JobTest(Led, JobCase):
             self.assertEqual(jobs.run("wisp", "report"), 3)
         self.assertEqual(self.rows()[-1]["skipped"], "it is running already")
         self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+
+    def test_what_a_killed_run_left_at_work_ends_before_the_next(self):
+        """Bug guarded: the plugin outlived its supervisor, and the next run published what it wrote as its own."""
+        self.plugin("report", """
+            import os, time
+            def run():
+                if os.path.exists(".jobs/report/go"):
+                    return ""
+                open(".jobs/report/pid", "w").write(str(os.getpid()))
+                time.sleep(60)
+            """, schedule={"every_minutes": 60})
+        said = self.root / ".jobs/report/pid"
+        supervisor = os.fork()
+        if not supervisor:
+            try:
+                jobs.run("wisp", "report")
+            finally:
+                os._exit(0)
+        try:
+            for _ in range(200):
+                if said.exists() and said.read_text():
+                    break
+                time.sleep(0.1)
+            left = int(said.read_text())
+        finally:
+            os.kill(supervisor, signal.SIGKILL)
+            os.waitpid(supervisor, 0)
+        os.kill(left, 0)                                         # it goes on
+        with jobs._slot("run-wisp-report") as free:
+            self.assertIsNone(free)
+        (self.root / ".jobs/report/go").write_text("")
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        for _ in range(50):
+            try:
+                os.kill(left, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the plugin of the killed run is still at work")
+
+    def test_what_a_job_starts_ends_with_it(self):
+        """Bug guarded: a process that the plugin left behind wrote its file for the next run to publish."""
+        self.plugin("report", """
+            import subprocess
+            def run():
+                left = subprocess.Popen(["/bin/sleep", "60"], stdin=-3, stdout=-3, stderr=-3)
+                open(".jobs/report/pid", "w").write(str(left.pid))
+                return ""
+            """, schedule={"every_minutes": 60})
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        left = int((self.root / ".jobs/report/pid").read_text())
+        for _ in range(50):
+            try:
+                os.kill(left, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        self.fail("it is still at work")
+
+    def test_a_kill_between_two_documents_forgets_neither(self):
+        """Bug guarded: the second one's mark replaced the first's, which then passed for published as before."""
+        self.plugin("report", """
+            def run():
+                text = open(".jobs/report/next").read()
+                for name in ("plan", "other"):
+                    open(f".jobs/report/{name}.md", "w").write(text)
+                return ""
+            """, schedule={"every_minutes": 60, "publishes": {"notes/docs/plan.md": "plan.md", "notes/docs/other.md": "other.md"}})
+        later = self.root / ".jobs/report/next"
+        later.parent.mkdir(parents=True, exist_ok=True)
+        later.write_text(TEXT)
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        self.lead()
+        later.write_text("one\n\ntwo\n\nFOUR\n")
+        put = jobs._put_document
+
+        def killed(name, root, target, *a):
+            if target.endswith("other.md"):
+                raise KeyboardInterrupt
+            return put(name, root, target, *a)
+        with mock.patch.object(jobs, "_put_document", killed), self.assertRaises(KeyboardInterrupt):
+            jobs.run("wisp", "report")
+        self.assertIn("FOUR", self.now()[0])
+        later.write_text(TEXT)
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        self.assertEqual((self.now(), self.waiting()), ((TEXT, TEXT), []))
 
     def test_a_job_killed_before_it_said_what_it_had_published_publishes_the_same_again(self):
         """Bug guarded: it went back to its text from before the kill, which passed for published already."""
