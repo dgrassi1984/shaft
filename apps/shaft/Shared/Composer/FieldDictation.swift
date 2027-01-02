@@ -200,6 +200,13 @@ final class FieldDictation {
         }
     }
 
+    /// Stop the field dictated into before this one, unless a Send there waits for its last words: it has stopped
+    /// listening, and a rating swiped away while it waited was lost when dictation began in another field.
+    private func takeOver() {
+        if let other = Self.latest, other !== self, other.awaited == 0 { other.stopNow() }
+        Self.latest = self
+    }
+
     /// Every start, stop and download takes its turn (`generation`) before its first wait, and gives up after any wait
     /// once a later one has taken it: a stop, a send or the field closing always wins over a start still on its way.
     func start(_ field: Binding<String>, language: VoiceLanguage, client: APIClient? = nil,
@@ -210,8 +217,7 @@ final class FieldDictation {
         problem = nil
         wroteWords = false
         phase = .starting
-        if let other = Self.latest, other !== self { other.stopNow() }
-        Self.latest = self
+        takeOver()
         await release()                                  // a run before this one (a language switch, another field)
         guard mine == generation else { return }
         let audioUse = IOSAudioUse.shared
@@ -543,8 +549,7 @@ final class FieldDictation {
         let mine = generation
         cancelRefinement()
         problem = nil
-        if let other = Self.latest, other !== self { other.stopNow() }
-        Self.latest = self
+        takeOver()
         phase = .downloading(language)
         await release()
         guard mine == generation else { return }

@@ -51,9 +51,15 @@ struct ReturnSendsPinTests {
         let mail = try source("Feed/MailDraftCard.swift")
         #expect(mail.contains("let atSend = edit\n        dictation.hold(binding(\\.text))\n        finishing = true"))
         #expect(mail.contains("let current = atSend.finished(by: edit)"))
-        #expect(mail.contains("guard !finishing || key == \\.text else { return }"))
+        #expect(mail.contains("guard !finishing || key == \\MailEdit.text else { return }"))
         // Cancel while a rating waits for its last words sends nothing.
-        #expect(try source("Chat/ChatSheets.swift").contains("finishForSend(timeout: .seconds(4)), !cancelled else"))
+        let rating = try source("Chat/ChatSheets.swift")
+        #expect(rating.contains("finishForSend(timeout: .seconds(4)), !cancelled else"))
+        #expect(rating.contains("Button(\"Cancel\", action: cancel)"))
+        #expect(rating.contains("cancelled = true\n        dictation.stopNow()"))
+        // Dictation begun in another field leaves a Send that waits alone.
+        #expect(field.contains("other !== self, other.awaited == 0 { other.stopNow() }"))
+        #expect(field.components(separatedBy: "\n        takeOver()\n").count == 3)
         #expect(field.contains("held.wrote(value)"))
     }
 

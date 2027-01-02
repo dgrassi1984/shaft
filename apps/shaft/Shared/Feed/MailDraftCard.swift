@@ -61,7 +61,7 @@ struct MailDraftCard: View {
         Binding(get: { edit[keyPath: key] }, set: {
             // Disabled after Send: what changes an address or the subject then is iOS's correction. Dictation still writes
             // the text, and undoes what iOS changes there.
-            guard !finishing || key == \.text else { return }
+            guard !finishing || key == \MailEdit.text else { return }
             var changed = edit
             changed[keyPath: key] = $0
             var rebased = changed
