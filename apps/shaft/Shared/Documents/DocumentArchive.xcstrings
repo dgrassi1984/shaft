@@ -1951,6 +1951,26 @@
         }
       }
     },
+    "Folders": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cartelle"
+          }
+        }
+      }
+    },
+    "Without a folder": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Senza cartella"
+          }
+        }
+      }
+    },
     "It is not known where this passage is today.": {
       "localizations": {
         "it": {
