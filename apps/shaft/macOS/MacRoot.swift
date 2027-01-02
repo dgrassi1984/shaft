@@ -520,6 +520,10 @@ struct MacChats: View {
         .onChange(of: model.openChat) { restore() }
         // Threads read: the default named by its thread, an ended thread given way.
         .onChange(of: store.threadStates) { settle() }
+        // A server without an archive: its row went from the sidebar, and its screen goes with it.
+        .onChange(of: store.loaded && !store.hasArchive, initial: true) { _, missing in
+            if missing { state.leave(.archive) }
+        }
         // A notification about a reminder or a meeting shows it here (AppDelegate brings the window forward).
         .onChange(of: model.openContacts, initial: true) { _, requested in
             guard requested else { return }

@@ -28,6 +28,7 @@ struct DocumentArchiveScreen: View {
     let client: APIClient
     let layout: ArchiveLayout
     let open: (SidebarPin) -> Void
+    let file: ArchiveFilePage?
 
     @Environment(\.pageChrome) private var pageChrome
     #if os(macOS)
@@ -81,8 +82,9 @@ struct DocumentArchiveScreen: View {
     }
 
     init(client: APIClient, layout: ArchiveLayout = .sheet, initialDocumentID: String? = nil,
-         open: @escaping (SidebarPin) -> Void) {
+         file: ArchiveFilePage? = nil, open: @escaping (SidebarPin) -> Void) {
         self.client = client
+        self.file = file
         self.layout = layout
         self.open = open
         _path = State(initialValue: initialDocumentID.map { [ArchiveRoute.document($0)] } ?? [])
@@ -173,7 +175,7 @@ struct DocumentArchiveScreen: View {
             listColumn
                 .modifier(ArchivePushes { route in
                     ArchivePushedPage(page: ArchivePage(route: route, client: client, open: open, changed: refresh,
-                                                        canShare: archive.map { $0.canShare == true }))
+                                                        canShare: archive.map { $0.canShare == true }, file: file))
                 })
                 .navigationTitle(Text("Archive", tableName: "DocumentArchive"))
                 .uxSearchable(text: $query, prompt: searchPrompt)
@@ -743,6 +745,7 @@ struct ArchivedDocumentView: View {
     @State private var writeProblem: String?
     @State private var resultMessage: String?
     @State private var generation = 0
+    @State private var reading = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -774,7 +777,8 @@ struct ArchivedDocumentView: View {
         .refreshable { await load() }
         .task { await load() }
         // While it is being opened, that request reads it anyway, and must be the last one to do its work.
-        .onChange(of: pass) { if !writing, !opening { Task { await load() } } }
+        // One slower than the time between two is left to end: begun again each time, it never would.
+        .onChange(of: pass) { if !writing, !opening, reading == 0 { Task { await load() } } }
         .task(id: opening) {
             guard opening else { return }
             defer { opening = false }
@@ -1019,6 +1023,8 @@ struct ArchivedDocumentView: View {
 
     private func load(openLive: Bool = false) async {
         generation += 1
+        reading += 1
+        defer { reading -= 1 }
         let request = generation
         do {
             let result = try await client.archiveDoc(id)
