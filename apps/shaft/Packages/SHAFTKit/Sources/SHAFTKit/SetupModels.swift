@@ -175,6 +175,7 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var drive: [DriveGrant]
     /// Documents the instance may propose changes to, nil on older servers.
     public var docs: [DocGrant]?
+    public var archive: ArchiveAccess?
     public var chat: [ChatGrant]
     public var meetings: [MeetingGrant]?
     public var meetingsUnfiled: Bool?
@@ -444,6 +445,7 @@ public struct AccessGrant: Codable, Sendable, Equatable {
     public var what: String?
     public var all: Bool?
     public var writable: Bool?
+    public private(set) var level: ArchiveLevel?
     public var signed: Bool? = nil
     public private(set) var app: String?
     public private(set) var unfiled: Bool?
@@ -456,6 +458,13 @@ public struct AccessGrant: Codable, Sendable, Equatable {
         self.what = what
         self.all = all
         self.writable = writable
+    }
+
+    public static func archive(section: String?, level: ArchiveLevel?) -> AccessGrant {
+        var grant = AccessGrant(grant: "archive", action: level == nil ? "revoke" : "grant",
+                                what: section, all: section == nil ? true : nil)
+        grant.level = level
+        return grant
     }
 
     /// Adds a folder it may read (`share <n> <folder>`).

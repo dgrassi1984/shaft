@@ -384,7 +384,7 @@ class AccessTest(unittest.TestCase):
                 mock.patch.object(jobs, "_update", side_effect=lambda name, plugin, **new: kept.update(new)), \
                 mock.patch.object(jobs, "_log_row") as row, mock.patch.object(jobs, "log"), \
                 mock.patch.object(core, "secrets_env", return_value={}), mock.patch.object(runner, "log"):
-            self.assertEqual(jobs._run("wisp", root, job), runner.REFUSED)
+            self.assertEqual(jobs._run("wisp", root, job, None), runner.REFUSED)
             started = datetime.fromisoformat(kept["last_start"])
             self.assertFalse(jobs.due("wisp", job, started + timedelta(seconds=30)))
             path.write_text("{}")

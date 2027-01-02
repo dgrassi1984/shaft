@@ -14,10 +14,14 @@ import hashlib
 import json
 import re
 import shutil
+import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from . import core, docs
 from .deck_history import _index, _write
+
+COUNT_S = 1        # telling which lines a version changed may take this long
 
 MAX_VERSIONS = 100                 # a document
 MAX_BYTES = 20_000_000             # a document, its versions' text together
@@ -63,26 +67,50 @@ def _text(folder, row: dict | None) -> str | None:
 
 
 def _counts(old: str | None, new: str | None) -> tuple[int, int]:
-    """Lines added and removed."""
-    ops = difflib.SequenceMatcher(None, (old or "").splitlines(), (new or "").splitlines()).get_opcodes()
-    changed = [o for o in ops if o[0] != "equal"]
+    """Lines added and removed. Where telling takes long, those that one text has more of: a version never waits for it."""
+    a, b = (old or "").splitlines(), (new or "").splitlines()
+    try:
+        changed = [o for o in docs.changes(a, b, time.monotonic() + COUNT_S) if o[0] != "equal"]
+    except docs.TooMuch:
+        there, here = Counter(a), Counter(b)
+        return (here - there).total(), (there - here).total()
     return sum(o[4] - o[3] for o in changed), sum(o[2] - o[1] for o in changed)
 
 
 def record(name: str, rel: str, text: str | bytes | None, sha: str, by: str) -> None:
     """Add a version unless it is the last one already. The caller holds lock()."""
-    data = text.encode() if isinstance(text, str) else text      # an instance's file may hold bytes that are no text
-    text = None if data is None else data.decode(errors="replace")
+    record_all(name, rel, [(text, sha, by)])
+
+
+def record_all(name: str, rel: str, new: list[tuple[str | bytes | None, str, str]], marks: tuple[dict, ...] = ({},)) -> None:
+    """Add these versions, (text, sha, by), in one write of the index: all of them or none. `marks`, of each: what doc_lead
+    keeps with a version of a leading document. "apart": it did not come from the instance's copy; "alone": it is a text as
+    it was written, and the next version is what the document became; "job" and "run": the job that published it, and in which run; "took": the
+    suggestions whose acceptance it is, and those of versions dropped before it, as many as "inherited"; "accepted": the operator took a job's text,
+    and these new lines in it are not the job's (doc_lead._yours); "said": what was kept so with the versions dropped."""
     folder = _folder(name, rel)
-    if _last_sha(folder) == sha or (sha == "none" and not (folder / "index.jsonl").exists()):
+    if len(new) == 1 and _last_sha(folder) == new[0][1]:
         return
-    rows = _index(folder)
-    added, removed = _counts(_text(folder, rows[-1] if rows else None), text)
-    if text is not None and not (folder / "blobs" / sha).exists():
-        _write(folder / "blobs" / sha, data)
-    rows.append({"id": rows[-1]["id"] + 1 if rows else 1, "sha": sha, "path": rel, "by": by,
-                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                 "bytes": len(data or b""), "added": added, "removed": removed})
+    rows, same = _index(folder), True
+    try:
+        before = _text(folder, rows[-1] if rows else None)
+    except FileNotFoundError:                         # lost: that costs its line counts, never the version after it
+        before = None
+    for (text, sha, by), mark in zip(new, marks, strict=True):
+        data = text.encode() if isinstance(text, str) else text  # an instance's file may hold bytes that are no text
+        text = None if data is None else data.decode(errors="replace")
+        if sha == (rows[-1]["sha"] if rows else "none"):
+            continue
+        same = False
+        added, removed = _counts(before, text)
+        if text is not None and not (folder / "blobs" / sha).exists():
+            _write(folder / "blobs" / sha, data)
+        rows.append({"id": rows[-1]["id"] + 1 if rows else 1, "sha": sha, "path": rel, "by": by,
+                     "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                     "bytes": len(data or b""), "added": added, "removed": removed, **mark})
+        before = text
+    if same:
+        return
     # Comments are followed through the versions later (doc_comments.follow, which then calls trim): until then the ones
     # past the bound stay, up to as many again, so that nobody waits here and no place is lost
     kept = _bounded(rows, 2 if _commented(name, rel) else 1)
@@ -96,10 +124,28 @@ def _archived(name: str, rel: str) -> bool:
 
 
 def _bounded(rows: list[dict], times: int = 1) -> list[dict]:
-    rows = rows[-MAX_VERSIONS * times:]
-    while len(rows) > 1 and sum({r["sha"]: r["bytes"] for r in rows}.values()) > MAX_BYTES * times:
-        rows = rows[1:]
-    return rows
+    kept = rows[-MAX_VERSIONS * times:]
+    while len(kept) > 1 and sum({r["sha"]: r["bytes"] for r in kept}.values()) > MAX_BYTES * times:
+        kept = kept[1:]
+    # Which suggestions are in stays known for good, or one whose answer was lost in a stop could be taken twice
+    dropped = rows[:len(rows) - len(kept)]
+    if took := [key for r in dropped for key in r.get("took", ())]:
+        kept = [{**kept[0], "took": took + kept[0].get("took", []), "inherited": len(took)}, *kept[1:]]
+    if said := _said(dropped):
+        kept = [{**kept[0], "said": said}, *kept[1:]]
+    return kept
+
+
+def _said(rows: list[dict]) -> dict[str, dict]:
+    """{id: marks} of these versions and of those dropped before them: the archive has their texts, not whose the lines are."""
+    said = {k: v for r in rows for k, v in r.get("said", {}).items()}
+    for r in rows:
+        marks = {k: r[k] for k in ("alone", "accepted") if k in r}
+        if len(r.get("took", ())) > r.get("inherited", 0):
+            marks["took"] = ["one"]
+        if marks:
+            said[str(r["id"])] = marks
+    return said
 
 
 def _keep(folder, rows: list[dict]) -> None:
@@ -141,6 +187,23 @@ def text(name: str, rel: str, sha: str) -> str:
     return (_folder(name, rel) / "blobs" / sha).read_bytes().decode(errors="replace")
 
 
+def blob(name: str, rel: str, sha: str) -> bytes:
+    return (_folder(name, rel) / "blobs" / sha).read_bytes()
+
+
+def mend(name: str, rel: str, sha: str, data: bytes) -> None:
+    """Put back what a version holds, which was lost or damaged here."""
+    _write(_folder(name, rel) / "blobs" / sha, data)
+
+
+def holds(name: str, rel: str, sha: str) -> bool:
+    """Whether this text is a version that can be read here."""
+    try:
+        return any(r["sha"] == sha for r in rows(name, rel)) and docs.sha(blob(name, rel, sha)) == sha
+    except OSError:
+        return False
+
+
 def record_best_effort(name: str, rel: str, text: str | bytes | None, sha: str, by: str) -> None:
     try:
         record(name, rel, text, sha, by)
@@ -165,10 +228,13 @@ def _log(message: str) -> None:
 
 
 def observe(name: str, shas: dict[str, str]) -> None:
-    """Record the documents that moved since their last version, as the instance's; `shas`: docs.snapshot's."""
+    """Record the documents that moved since their last version, as the instance's; `shas`: docs.snapshot's. Not one that
+    the archive leads: what its copy holds is a version only once it is settled (doc_lead)."""
+    from . import doc_lead
+    leading = doc_lead.leading(name)
     for rel, sha in shas.items():
         try:
-            if sha == "too-big" or _last_sha(_folder(name, rel)) == sha:
+            if rel in leading or sha == "too-big" or _last_sha(_folder(name, rel)) == sha:
                 continue
             with lock(name, rel):
                 text, now = docs.read_bytes(name, rel)       # under the lock: never an operator's save taken for the instance's

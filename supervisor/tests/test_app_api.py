@@ -2675,7 +2675,7 @@ class DocsTest(AppTest):
         self.doc("plan.md", "# Plan\n")
         self.doc("q4/notes.md", "notes\n")
         self.assertEqual(self.get("/app/v1/archive")["documents"], [])
-        self.assertEqual(self.get("/app/v1/docs/wisp")["archive"], {"docs": {}, "folders": []})
+        self.assertEqual(self.get("/app/v1/docs/wisp")["archive"], {"docs": {}, "folders": [], "readers": []})
         doc = post("add", {"instance": "wisp", "path": "plan.md"})["id"]
         self.assertEqual(self.get("/app/v1/docs/wisp")["archive"]["docs"], {"plan.md": doc})
         text = self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"]
@@ -2696,6 +2696,144 @@ class DocsTest(AppTest):
         archive._path().write_bytes(b"broken" * 999)
         self.error(self.api("/app/v1/archive"), 503, "archive_unavailable")
         self.assertIsNone(self.get("/app/v1/docs/wisp")["archive"])
+
+    def test_who_sees_which_section_of_the_archive(self):
+        """§10.15 and §18.6: sections, who sees them, a move only as it was shown, a text another instance proposes."""
+        from supervisor import archive, archive_access
+        archive._taken.clear()
+        post = lambda path, data: self.get(f"/app/v1/{path}", method="POST", data=data)
+        give = lambda **data: self.api("/app/v1/access/wisp", "POST", {"grant": "archive", "action": "grant", **data})
+        self.doc("plan.md", "one\n")
+        doc = post("archive/add", {"instance": "wisp", "path": "plan.md"})["id"]
+        first = self.get("/app/v1/archive")
+        [own] = first["sections"]
+        self.assertEqual((first["can_share"], first["readers"], own["readers"], own["own"]), (True, [], [], False))
+        there = post("archive/section", {"title": "House"})["id"]
+        self.error(self.api("/app/v1/archive/section", "POST", {"title": "house"}), 409, "refused")
+        self.assertEqual(post("archive/section", {"id": there, "title": "Home"}), {"id": there})
+        for bad in ({}, {"what": there}, {"what": there, "level": "own"}, {"what": there, "all": True, "level": "read"},
+                    {"what": "--off", "level": "read"}, {"what": there, "level": "read", "action": "revoke"}):
+            self.error(give(**bad), 400, "bad_request")
+        for args in self.ran_archive(give, there):
+            self.assertEqual(args, ["archive", "access", "wisp", there, "read"])
+        archive_access.change_access("wisp", there, "read")
+        archive_access.change_access("wisp", "*", "propose")
+        seen = self.get("/app/v1/archive")
+        self.assertEqual(seen["readers"], [{"instance": "wisp", "level": "propose"}])
+        self.assertEqual({s["title"]: s["readers"] for s in seen["sections"]},
+                         {t: [{"instance": "wisp", "level": "propose", "via": "all"}] for t in ("Home", "wisp")})
+        access = self.get("/app/v1/access/wisp")["archive"]
+        self.assertEqual((access["all"], {s["title"]: s["level"] for s in access["sections"]}), ("propose", {"Home": "read", "wisp": None}))
+        shown = self.get(f"/app/v1/archive/move?id={doc}&section={there}")
+        self.assertEqual((shown["to"], shown["gains"], shown["loses"], shown["keeps_file"]), ("Home", [], [], "wisp"))
+        archive_access.change_access("wisp", "*", None)
+        self.error(self.api("/app/v1/archive/move", "POST", {"id": doc, "section": there, "token": shown["token"]}), 409, "changed")
+        shown = self.get(f"/app/v1/archive/move?id={doc}&section={there}")
+        self.assertEqual(shown["gains"], [{"instance": "wisp", "level": "read"}])
+        post("archive/move", {"id": doc, "section": there, "token": shown["token"]})
+        self.error(self.api("/app/v1/archive/section", "POST", {"id": there, "delete": True}), 409, "refused")
+        post("archive/section", {"id": own["id"], "delete": True})
+        self.assertEqual([s["id"] for s in self.get("/app/v1/archive")["sections"]], [there])
+        self.error(self.api(f"/app/v1/archive/move?id={doc}&section=sec_x"), 404, "not_found")
+        archive_access.change_access("wisp", there, "propose")
+        mark = archive_access.read("wisp", doc).split("version ")[1].split()[0]
+        archive_access.save("wisp", doc, mark, [{"old": "one", "new": "two"}])
+        [waits] = self.get("/app/v1/archive")["documents"][0]["waiting"]
+        self.assertEqual((waits["by"], self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")["by"]), ("wisp", "wisp"))
+        archive._path().write_bytes(b"broken" * 999)
+        self.assertIsNone(self.get("/app/v1/access/wisp")["archive"])
+
+    def ran_archive(self, give, there):
+        from supervisor import actions
+        ran = []
+        with mock.patch.object(actions, "run_now", lambda args, *a, **k: (ran.append(args) or (True, ""))):
+            self.assertEqual(give(what=there, level="read").status, 200)
+        self.assertEqual(len(ran), 1)
+        return ran
+
+    def test_a_document_whose_version_in_the_archive_counts(self):
+        """§10.15: lead, a text of the instance that waits, taken and discarded, and back to the file."""
+        from supervisor import archive, doc_lead, docs
+        archive._taken.clear()
+        post = lambda data: self.get("/app/v1/archive/change", method="POST", data=data)["said"]
+        self.doc("plan.md", "one\n")
+        path = self.inst / "wisp/notes/docs/plan.md"
+        doc = self.get("/app/v1/archive/add", method="POST", data={"instance": "wisp", "path": "plan.md"})["id"]
+        listed = lambda: self.get("/app/v1/archive")["documents"][0]
+        self.assertIs(self.get("/app/v1/archive")["can_lead"], True)
+        self.assertEqual((listed()["leads"], listed()["waiting"]), (False, []))
+        act = lambda data: self.api("/app/v1/archive/change", "POST", {"id": doc, **data})
+        self.error(act({"action": "lead"}), 400, "bad_request")
+        self.error(act({"action": "lead", "sha": "0" * 64}), 409, "changed")
+        post({"id": doc, "action": "lead", "sha": listed()["sha"]})
+        for text, action in (("hers\n", "discard"), ("hers too\n", "accept")):
+            writer = doc_lead.Writer("wisp")
+            writer.begin()
+            path.write_text(text)
+            self.assertEqual(self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"], "one\n")
+            writer.end(False)
+            self.assertEqual(path.read_text(), "one\n")
+            detail = self.get(f"/app/v1/archive/doc?id={doc}")
+            [waits] = detail["waiting"]
+            self.assertEqual((detail["leads"], detail["can_lead"], listed()["waiting"]), (True, True, [waits]))
+            one = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
+            self.assertEqual((one["text"], one["now"], one["at"]), (text, "one\n", waits["at"]))
+            self.assertEqual((one["reason"], waits["reason"], one["cut"], one["can_accept"]), ("stopped", "stopped", False, True))
+            if action == "accept":
+                self.error(act({"action": action, "waiting": waits["id"]}), 400, "bad_request")
+                self.error(act({"action": action, "waiting": waits["id"], "sha": "0" * 64}), 409, "changed")
+            post({"id": doc, "action": action, "waiting": waits["id"], "sha": one["sha"]})
+            self.error(self.api("/app/v1/archive/change", "POST", {"id": doc, "action": action, "waiting": waits["id"]}),
+                       404, "not_found")
+        self.error(self.api(f"/app/v1/archive/waiting?id={doc}&waiting=x"), 404, "not_found")
+        save = lambda text: docs.write("wisp", "plan.md", text, docs.read("wisp", "plan.md")[1])
+        save("a\n\nb\n\nc\n")
+        writer = doc_lead.Writer("wisp")
+        writer.begin()
+        path.write_text("hers\n\nb\n\nc\n")
+        save("a\n\nb\n\nc\n\nmine\n")
+        writer.end(False)
+        [waits] = listed()["waiting"]
+        one = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
+        self.assertEqual(one["taken"], "hers\n\nb\n\nc\n\nmine\n")          # what is shown before it is taken is what it makes
+        with mock.patch.object(doc_lead, "MERGE_S", -1):            # past the limit it is read or discarded only
+            late = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
+            self.assertEqual((late["can_accept"], late["taken"], late["text"]), (False, None, one["text"]))
+            self.error(act({"action": "accept", "waiting": waits["id"], "sha": late["sha"]}), 409, "refused")
+        post({"id": doc, "action": "accept", "waiting": waits["id"], "sha": one["sha"]})
+        self.assertEqual(self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"], one["taken"])
+        long = "x" * (docs.MAX_BYTES * 2 // 3) + "\n"
+        save("a\n\nb\n\nc\n")
+        writer = doc_lead.Writer("wisp")
+        writer.begin()
+        path.write_text(long + "\nb\n\nc\n")
+        save("a\n\nb\n\n" + long)
+        writer.end(True)
+        [waits] = listed()["waiting"]                              # each fits, the two together do not
+        one = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
+        self.assertEqual((one["cut"], one["can_accept"], one["taken"]), (False, False, None))
+        post({"id": doc, "action": "discard", "waiting": waits["id"]})
+        save("hers too\n")
+        writer = doc_lead.Writer("wisp")
+        writer.begin()
+        path.write_bytes(b"\xff" + b"x" * docs.MAX_BYTES)
+        writer.end(True)
+        [waits] = listed()["waiting"]
+        one = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
+        self.assertEqual((waits["reason"], one["cut"], one["can_accept"], one["taken"], len(one["text"])),
+                         ("long", True, False, None, docs.MAX_BYTES))
+        self.error(act({"action": "accept", "waiting": waits["id"], "sha": one["sha"]}), 409, "refused")
+        with mock.patch.object(docs, "read", side_effect=docs.Refused("too big to show")):      # it can be discarded all the same
+            one = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
+            self.assertEqual((one["can_accept"], one["now"], one["taken"]), (False, "", None))
+        post({"id": doc, "action": "discard", "waiting": waits["id"]})
+        self.assertEqual((self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"], path.read_text()), ("hers too\n",) * 2)
+        writer = doc_lead.Writer("wisp")
+        writer.begin()
+        self.error(self.api("/app/v1/archive/change", "POST", {"id": doc, "action": "release"}), 409, "refused")
+        writer.end(True)
+        post({"id": doc, "action": "release"})
+        self.assertEqual((listed()["leads"], listed()["waiting"]), (False, []))
 
     def archive_export_staging(self):
         from supervisor import archive

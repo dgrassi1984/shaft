@@ -4,7 +4,8 @@
   "can_rename": true,
   "archive": {
     "docs": {},
-    "folders": []
+    "folders": [],
+    "readers": []
   },
   "docs": [
     {

@@ -296,6 +296,18 @@ class FolderArchiveTest(Base):
             self.assertTrue(any("could not be removed" in str(c) for c in core.log.call_args_list))
         self.assertTrue(list(archive._backups().iterdir()))
 
+    def test_an_archive_folder_that_cannot_be_reached_does_not_stop_the_web_server(self):
+        closed = self.base / "closed"
+        (closed / "archive").mkdir(parents=True)
+        archive._root().parent.mkdir(parents=True, exist_ok=True)
+        archive._root().symlink_to(closed / "archive")
+        closed.chmod(0)
+        self.addCleanup(closed.chmod, 0o700)
+        with self.assertRaises(PermissionError):
+            archive._root().is_dir()
+        archive.clear_exports()
+        self.assertTrue(any("Permission denied" in str(c) for c in core.log.call_args_list))
+
     def test_an_export_without_room_is_refused_before_it_writes(self):
         self.source()
         before = tree(self.base)

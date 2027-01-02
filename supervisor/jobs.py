@@ -36,6 +36,7 @@ morning brief could not write notes/ and its 20 KB fallback was cut at 4,000 cha
 """
 from __future__ import annotations
 
+import calendar
 import contextlib
 import fcntl
 import hashlib
@@ -47,6 +48,7 @@ import resource
 import signal
 import stat
 import subprocess
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -97,7 +99,8 @@ INTERMITTENT_WINDOW = 10
 INTERMITTENT_REPORT = 3
 INTERMITTENT_COOLDOWN = 24 * 60 * 60
 BACKOFF_CAP = timedelta(days=1)
-OFF_IN_JOBS = {"link_to_group": "in a scheduled job (link work in a conversation or cycle)",
+OFF_IN_JOBS = {"archive_save": "in a scheduled job (your next cycle can change it)",
+               "link_to_group": "in a scheduled job (link work in a conversation or cycle)",
                "propose_to_group": "in a scheduled job (propose context in a conversation or cycle)",
                "delegate_coding": "in a scheduled job (it is a script; your next cycle can delegate)",
                "doc_suggestion": "in a scheduled job (your next cycle can decide it)",
@@ -262,7 +265,7 @@ KEYS = ("every_minutes", "args", "can_wake", "publishes", "long")
 
 def _plain(rel) -> bool:
     """A relative path with plain components: no absolute path, no `..`, `.` or empty part."""
-    return isinstance(rel, str) and bool(rel) and not rel.startswith("/") and "\\" not in rel \
+    return isinstance(rel, str) and bool(rel) and not rel.startswith("/") and "\\" not in rel and "\0" not in rel \
         and all(p not in ("", ".", "..") for p in rel.split("/"))
 
 
@@ -364,24 +367,83 @@ def mark_fixed(name: str, plugin: str, how: str) -> str:
 
 
 # -- one run ------------------------------------------------------------------------------------------------------------
+def _slot_file(*what: str) -> Path:
+    """Of an instance, or of a job of it. A folder each: joined in one name, `a-b` with `c` is `a` with `b-c`."""
+    return _dir().joinpath("slots", *what[:-1], f"{what[-1]}.lock")
+
+
 @contextlib.contextmanager
-def _long_slot(name: str):
-    """One long job at a time per instance (the scheduler starts no second one; this holds for `shaft job run` too):
-    yields False if another long job of the instance holds it."""
-    _dir().mkdir(parents=True, exist_ok=True)
-    with open(_dir() / f"long-{name}.lock", "a") as lock:
+def _slot(*what: str):
+    """One run at a time of a job, and of the long ones one per instance (the scheduler starts no second one; this holds
+    for `shaft job run` too): yields its open file, None if another holds it. A process that got the file holds it too, until
+    this one gives it up."""
+    path = _slot_file(*what)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            yield False
+            yield None
             return
-        yield True
+        try:
+            yield lock
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def _boot() -> str:
+    """Stands for this start of the Mac, since process numbers begin again with the next; "" when it cannot be told."""
+    try:
+        return subprocess.run(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+@contextlib.contextmanager
+def _usual_stop():
+    """What SIGTERM does is put back after a run, which has its own way (_run)."""
+    usual = signal.getsignal(signal.SIGTERM)
+    try:
+        yield
+    finally:
+        if signal.getsignal(signal.SIGTERM) is not usual:
+            signal.signal(signal.SIGTERM, usual)
+
+
+def _end_left_over(name: str, plugin: str) -> None:
+    """End what is at work of a run whose supervisor was killed: it goes on by itself, writes where the next one does, and
+    nothing else would stop it. Its first process wrote its number with the job's slot before it began, and the number went
+    when the run ended. What that process started may be at work without it, and without the slot."""
+    path = _slot_file("run", name, plugin)
+    try:
+        pid, boot = path.read_text().split()
+        pid, wrote = int(pid), path.stat().st_mtime
+        if boot != _boot():
+            return
+        said = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
+                              env={"LC_ALL": "C", "TZ": "UTC"}).stdout.strip()
+        # It wrote as it began, whatever it runs now: one that began at another time is another's. With none, its number
+        # was not given again for as long as anything of its group is there
+        if said and abs(calendar.timegm(time.strptime(said, "%a %b %d %H:%M:%S %Y")) - wrote) > 5:
+            return
+        if _running(entry(name, plugin)):                        # asked last: whoever wrote its number said so before
+            return
+        os.killpg(pid, signal.SIGKILL)
+        log(f"{name}: job {plugin}: what a stopped run had left at work was ended")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return
+    for _ in range(50):
+        with _slot("run", name, plugin) as free:
+            if free:
+                return
+        time.sleep(0.1)
 
 
 def run(name: str, plugin: str) -> int:
     """One run of a job: the plugin in the job sandbox, its output to the inbox, a wake request kept for the
-    scheduler. Returns 0 on success, 1 on a failed run, 2 if there is no such job, 3 if it is a long job and another
-    long job of the instance is running, or runner.REFUSED if its sandbox cannot be built."""
+    scheduler. Returns 0 on success, 1 on a failed run, 2 if there is no such job, 3 if it is running already, or is a long
+    job and another of the instance is running, or runner.REFUSED if its sandbox cannot be built."""
     root = instance_root(name)
     job = next((j for j in declared(name, root)[0] if j["plugin"] == plugin), None)
     if job is None:
@@ -389,18 +451,23 @@ def run(name: str, plugin: str) -> int:
         log(f"{name}: job {plugin} not run — " + ("it is being changed (not committed yet)" if changing
                                                   else "it is not (or no longer) a valid scheduled plugin"))
         return 2
-    if not job["long"]:
-        return _run(name, root, job)
-    with _long_slot(name) as free:
-        if not free:
-            _log_row(name, {"ts": datetime.now().isoformat(timespec="seconds"), "plugin": plugin,
-                            "skipped": "another long job of mine is running"})
-            log(f"{name}: job {plugin} not run — another long job of {name} is running (one at a time)")
-            return 3
-        return _run(name, root, job)
+
+    def skipped(why: str, said: str) -> int:
+        _log_row(name, {"ts": datetime.now().isoformat(timespec="seconds"), "plugin": plugin, "skipped": why})
+        log(f"{name}: job {plugin} not run — {said} (one at a time)")
+        return 3
+    _end_left_over(name, plugin)
+    with _usual_stop(), _slot("run", name, plugin) as mine:      # two would write one file, and nobody could tell whose it is
+        if not mine:
+            return skipped("it is running already", "it is running already")
+        if not job["long"]:
+            return _run(name, root, job, mine)
+        with _slot("long", name) as free:
+            return _run(name, root, job, mine) if free else skipped("another long job of mine is running",
+                                                              f"another long job of {name} is running")
 
 
-def _run(name: str, root: Path, job: dict) -> int:
+def _run(name: str, root: Path, job: dict, slot) -> int:
     from . import core, pyenv, sandbox
     from .broker import Broker
     from .core import secrets_env
@@ -408,10 +475,12 @@ def _run(name: str, root: Path, job: dict) -> int:
     timeout, max_calls = (LONG_TIMEOUT_S, LONG_CALLS) if long else (TIMEOUT_S, MAX_CALLS)
     before = entry(name, plugin)
     resumed = int(before.get("resume") or 0) if long and before.get("hash") == job["hash"] else 0
+    # What the last run left half done may be gone on with. One that was marked fixed since was no less unfinished
+    unfinished = before.get("unfinished", before.get("status") not in (None, "done"))
     started, stamp = time.monotonic(), datetime.now()
     # resume cleared while it runs: the tick would otherwise find it due every 30 s and log it as skipped
     _update(name, plugin, last_start=stamp.isoformat(timespec="seconds"), running=stamp.isoformat(timespec="seconds"),
-            pid=os.getpid(), resume=None)
+            pid=os.getpid(), resume=None, unfinished=True)
     # The project the instance lives in (its broker's own folder, grants and environment are found from it).
     broker = Broker(name, root.parent.parent, secrets_env(), SUP_DIR / "broker.log", max_calls=max_calls)
     broker.unavailable = dict(OFF_IN_JOBS)
@@ -436,7 +505,7 @@ def _run(name: str, root: Path, job: dict) -> int:
         if prof is not None:
             broker.stop()
             prof.unlink(missing_ok=True)
-        _update(name, plugin, resume=before.get("resume"), status="refused", last_error=str(e))
+        _update(name, plugin, resume=before.get("resume"), unfinished=unfinished, status="refused", last_error=str(e))
         _log_row(name, {"ts": stamp.isoformat(timespec="seconds"), "plugin": plugin, "hash": job["hash"],
                         "done": datetime.now().isoformat(timespec="seconds"), "refused": str(e)})
         _update(name, plugin, running=None, pid=None)
@@ -457,26 +526,56 @@ def _run(name: str, root: Path, job: dict) -> int:
         if value:
             env[key] = value
 
+    boot, hold, asked = _boot(), True, False
+
     def limits():
         resource.setrlimit(resource.RLIMIT_CPU, (timeout + 5, timeout + 5))
         resource.setrlimit(resource.RLIMIT_FSIZE, (100 * 1024 ** 2, 100 * 1024 ** 2))
+        os.ftruncate(slot.fileno(), 0)                           # who holds the slot, should this process be killed
+        os.write(slot.fileno(), f"{os.getpid()} {boot}".encode())
 
-    timed_out, since_ns = False, time.time_ns()
+    def stopped(*_):                                             # no SystemExit: what goes on past errors would go on
+        nonlocal asked
+        asked = True
+        if not hold:                                             # while it starts, its number is not known here yet
+            raise KeyboardInterrupt
+    timed_out, since_ns, proc = False, time.time_ns(), None
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, stopped)
     try:
+        begun = _publishing(name, root, job, bool(resumed) or unfinished)
         proc = subprocess.Popen(sandbox.wrap(prof, [python, "-E", "-s", "-m", "shaft.plugin_runner", plugin]),
                                 cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, start_new_session=True, preexec_fn=limits)
+                                stderr=subprocess.PIPE, text=True, start_new_session=True, preexec_fn=limits,
+                                pass_fds=(slot.fileno(),))       # the job's slot is taken for as long as it lives
+        hold = False
+        if asked:
+            raise KeyboardInterrupt
         try:
             out, err = proc.communicate(json.dumps(job["args"]), timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            out, err = proc.communicate()
-            timed_out = True
+            with contextlib.suppress(OSError):                   # refused when nothing but its own ended process is there
+                os.killpg(proc.pid, signal.SIGKILL)
+            try:
+                out, err = proc.communicate(timeout=LAST_WORDS_S)
+            except subprocess.TimeoutExpired as e:               # one it started in a session of its own holds its output
+                out, err = ((part or b"").decode(errors="replace") for part in (e.stdout, e.stderr))
+                proc.stdout.close()
+                proc.stderr.close()
+            # It may have ended by itself, and only what it left behind held its output: what it gave stays
+            timed_out = proc.wait() == -signal.SIGKILL
+        hold = True                                              # it is over: what it gave is not lost for a stop
         code = proc.returncode
     except BaseException:
         _update(name, plugin, running=None, pid=None)
         raise
     finally:
+        hold = True
+        if proc is not None:                                     # also what it started and left behind: it writes there too
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            os.ftruncate(slot.fileno(), 0)                       # nothing of it is at work
         broker.stop()
         prof.unlink(missing_ok=True)
     seconds = round(time.monotonic() - started, 1)
@@ -490,7 +589,7 @@ def _run(name: str, root: Path, job: dict) -> int:
     check_intermittent = False
     if ok:
         message, wake, note, files = _outcome(out, job)
-        published = _publish(name, root, job)
+        published = _publish(name, root, job, begun)
         outcome = _deliver_job(name, plugin, message, note, files)
         duplicate = outcome == "duplicate"
         delivered = outcome is True
@@ -502,7 +601,7 @@ def _run(name: str, root: Path, job: dict) -> int:
             row["published"] = published
         if wake:
             request_wake(name, plugin)
-        _update(name, plugin, fails=0, hash=job["hash"], last_ok=row["ts"], last_error=None, status="done")
+        _update(name, plugin, fails=0, hash=job["hash"], last_ok=row["ts"], last_error=None, status="done", unfinished=False)
     elif long and timed_out and resumed < LONG_RESUMES and _checkpointed(root, plugin, since_ns):
         # not a failure: it saved its place, and goes on at the next tick
         row.update(error=f"stopped after {timeout} s; resumed from its checkpoint at the next tick", resuming=True)
@@ -543,6 +642,7 @@ def _run(name: str, root: Path, job: dict) -> int:
 
 
 CHECKPOINT = "checkpoint.json"
+LAST_WORDS_S = 5                   # for what a stopped job had written
 
 
 def _checkpointed(root: Path, plugin: str, since_ns: int) -> bool:
@@ -682,22 +782,68 @@ def _prune_files(root: Path, plugin: str) -> None:
         os.close(fd)
 
 
-def _publish(name: str, root: Path, job: dict) -> list[str]:
+def _leads(step, name: str, target: str, *args) -> str:
+    """A step of doc_lead for the document that a job publishes as `target`. What goes wrong there never costs the run: a
+    text whose start is not known waits."""
+    if rel := _document(target):
+        try:
+            return step(name, rel, *args) or ""
+        except (Exception, SystemExit) as e:                     # noqa: BLE001
+            with contextlib.suppress(OSError):
+                log(f"{name}: when a job began is not noted for {target}: {type(e).__name__}: {e}")
+    return ""
+
+
+def _publishing(name: str, root: Path, job: dict, resumed: bool) -> dict[str, str]:
+    """{target: what stands for this run, which is about to start} (doc_lead.job_begins)."""
+    from . import doc_lead
+    begun = {}
+    for target, source in (job["publishes"] or {}).items():
+        try:
+            now = hashlib.sha256(safe_read_bytes(root, f".jobs/{job['plugin']}/{source}", limit=MAX_FILE_BYTES)).hexdigest()
+        except FileNotFoundError:
+            now = ""
+        except (TooBig, OSError, UnsafePath, ValueError):        # what is there is not known
+            now = None
+        begun[target] = _leads(doc_lead.job_begins, name, target, job["plugin"], now, resumed)
+    return begun
+
+
+def _publish(name: str, root: Path, job: dict, begun: dict[str, str] = {}) -> list[str]:
     """After a successful run: each declared source that changed since it was last published, copied onto its notes/
     target atomically (never a half-written note for a cycle to read). The targets published; a problem reaches the
-    instance's inbox once (until it changes)."""
+    instance's inbox once (until it changes). `begun`: as _publishing gave it."""
     plugin = job["plugin"]
-    if not job["publishes"]:
-        return []
     e = entry(name, plugin)
+    if not job["publishes"]:
+        if e.get("publishing"):
+            _update(name, plugin, publishing=None, standing=None)
+        return []
     last = e.get("published") if isinstance(e.get("published"), dict) else {}
+    # {target: the digests it was about to have}, kept until what is published is said, below. Found here only after a kill:
+    # the target may have that text already, and then what was published last is not there any more
+    unsure = dict(e["publishing"]) if isinstance(e.get("publishing"), dict) else {}
+    from . import archive, doc_lead, docs
+    unsure = {t: d for t, d in unsure.items() if t in job["publishes"]}
+    # {target: {digest: the file that was there just before it}}: while it still is, that text never got there
+    stood = {t: dict(m) for t, m in (e.get("standing") or {}).items() if t in unsure and isinstance(m, dict)}
     now, done, problems = {}, [], []
+
+    def doubts() -> dict:
+        left = {t: d for t, d in unsure.items() if d}
+        return {"publishing": left or None, "standing": {t: {d: stood[t][d] for d in left[t] if d in stood[t]}
+                                                         for t in left if t in stood} or None}
+
+    def said(target: str) -> None:                               # at once: the next one may take long, or be killed
+        unsure.pop(target, None)
+        _update(name, plugin, published={**last, **now}, **doubts())
     for target, source in job["publishes"].items():
         if target in last:
             now[target] = last[target]
         try:
             data = safe_read_bytes(root, f".jobs/{plugin}/{source}", limit=MAX_FILE_BYTES)
         except FileNotFoundError:
+            _leads(doc_lead.job_over, name, target, plugin)
             continue   # nothing to publish yet
         except TooBig:
             problems.append(f"{target}: its source .jobs/{plugin}/{source} is over {MAX_FILE_BYTES // 1024} KB")
@@ -706,28 +852,154 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
             problems.append(f"{target}: its source .jobs/{plugin}/{source} cannot be read ({err})")
             continue
         digest = hashlib.sha256(data).hexdigest()
-        if last.get(target) == digest:
+        # A run that was killed may have put this very text there. What stands there now is neither that, nor the file that
+        # stood there before it: someone changed it since, and this text was published
+        was = stood.get(target, {}).get(digest)
+        if last.get(target) != digest and digest in unsure.get(target, []) and _document(target) not in doc_lead.leading(name) \
+                and (stands := _stands(root, target)) != digest \
+                and (was is not None or stands not in (*unsure[target], last.get(target, "none"))) \
+                and (now_there := _standing(root, target)) != was and (was, now_there) != ("", "none"):
+            if stands:
+                now[target] = digest
+                said(target)
+            _leads(doc_lead.job_over, name, target, plugin)
             continue
+        # Of a document that the archive leads nothing is replaced: what goes in there is compared with what it holds
+        if last.get(target) == digest and not (target in unsure and (_document(target) in doc_lead.leading(name)
+                                                                     or (stands := _stands(root, target)) in unsure[target])):
+            if target in unsure and stands:                      # someone changed it since: what it has from now on is theirs
+                said(target)
+            _leads(doc_lead.job_over, name, target, plugin)
+            continue
+        held, before = unsure.get(target, []), stood.get(target, {})
         try:
-            _replace_beneath(root, target, data)
-        except (OSError, UnsafePath) as err:
+            stood[target] = {**before, digest: _standing(root, target)}
+            unsure[target] = [*(d for d in held if d != digest), digest][-20:]
+            _update(name, plugin, publishing=unsure, standing=stood)
+            _put_document(name, root, target, data, plugin, last.get(target, ""), begun.get(target, ""))
+        except (OSError, UnsafePath, docs.Refused, archive.Refused) as err:
+            if _document(target) not in doc_lead.leading(name):
+                unsure[target], stood[target] = held, before     # it is not there: only a kill leaves that unknown
             problems.append(f"{target}: not written ({err})")
             continue
         now[target], done = digest, done + [target]
+        said(target)
+        _leads(doc_lead.job_over, name, target, plugin)
     key = hashlib.sha256("\n".join(problems).encode()).hexdigest()[:16] if problems else None
-    _update(name, plugin, published=now, publish_problem=key)
+    _update(name, plugin, published=now, publish_problem=key, **doubts())
     if problems and key != e.get("publish_problem"):
         _deliver(name, "scheduler", f"My scheduled job {plugin} ran, but did not publish:\n\n"
                  + "\n".join(f"- {p}" for p in problems))
     return done
 
 
-def _replace_beneath(root: Path, rel: str, data: bytes) -> None:
+def _document(target: str) -> str:
+    """The path in notes/docs/ of a document, "" for any other file."""
+    from . import docs
+    try:
+        return docs._rel(target) if target.startswith(docs.DIR + "/") else ""
+    except docs.Refused:
+        return ""
+
+
+def _put_document(name: str, root: Path, target: str, data: bytes, plugin: str, before: str, run: str = "") -> None:
+    """The target's new text. One that the archive leads gets it there (doc_lead.publish). In any other document what
+    stands there, perhaps a cycle's draft, is a version first."""
+    from . import doc_history, doc_lead, docs
+    if rel := _document(target):
+        _pick_up(name, root, target, lambda sha: doc_history.holds(name, rel, sha))
+    with doc_lead.steady(name) if rel else contextlib.nullcontext():     # nor does it begin to lead before the file is there
+        if not (rel and doc_lead.publish(name, rel, data, plugin, before, run)):
+            _put_file(name, root, target, rel, data, plugin, before)
+
+
+def _put_file(name: str, root: Path, target: str, rel: str, data: bytes, plugin: str, before: str) -> None:
+    from . import doc_history, docs
+    if rel:
+        with contextlib.suppress(docs.Refused):        # a link or a folder there: the replacement says what is wrong
+            if (sha := docs.digest(name, rel)) is not None:
+                doc_history.observe(name, {rel: sha})
+        # What it replaces goes only when it is a version, or the job's own text: a draft too big for history, one that
+        # was written just now, stay beside it
+        known = lambda sha: sha == before or doc_history.holds(name, rel, sha)
+        if kept := _replace_beneath(root, target, data, known):
+            log(f"{name}: {plugin} published {target}; what stood there was no version yet: it is {kept} now")
+        with contextlib.suppress(docs.Refused):
+            doc_history.observe(name, {rel: hashlib.sha256(data).hexdigest()})
+    else:
+        _replace_beneath(root, target, data)
+
+
+PUBLISH = ".shaft-publish-"
+
+
+def _pick_up(name: str, root: Path, rel: str, known) -> None:
+    """A publisher killed just after the two files changed places left what stood at rel under its own temporary name. It
+    may be the only copy: out in the open, unless it is known."""
+    from . import doc_lead
+    parts = Path(rel).parts
+    try:
+        fd = dir_beneath(root, parts[:-1])
+    except (OSError, UnsafePath):                      # no folder yet
+        return
+    try:
+        for left in os.listdir(fd):
+            if not left.startswith(mine := f".{parts[-1]}{PUBLISH}"):
+                continue
+            try:
+                age = time.time() - os.stat(left, dir_fd=fd, follow_symlinks=False).st_ctime
+                if age > (-60 if _gone(left.removeprefix(mine).partition("-")[0]) else 3600):
+                    if kept := doc_lead.keep_unknown(fd, left, rel, known):
+                        log(f"{name}: a publication of {rel} was cut short; what stood there is {kept} now")
+            except OSError as e:                       # never in the way of the next publication
+                log(f"{name}: {left}, beside {rel}, could not be looked at: {e}")
+    finally:
+        os.close(fd)
+
+
+def _gone(pid: str) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except (ValueError, OverflowError, ProcessLookupError):
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def _stands(root: Path, rel: str) -> str:
+    """The digest of a file, "none" when there is none, "" when it cannot be read."""
+    try:
+        return hashlib.sha256(safe_read_bytes(root, rel, limit=MAX_FILE_BYTES)).hexdigest()
+    except FileNotFoundError:
+        return "none"
+    except (TooBig, OSError, UnsafePath):
+        return ""
+
+
+def _standing(root: Path, rel: str) -> str:
+    """The very file there: its text, and that it is not another with the same text. "" as _stands."""
+    digest = _stands(root, rel)
+    if digest in ("", "none"):
+        return digest
+    parts = Path(rel).parts
+    try:
+        fd = dir_beneath(root, parts[:-1])
+        try:
+            st = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+        finally:
+            os.close(fd)
+    except (OSError, UnsafePath):
+        return ""
+    return f"{digest} {st.st_ino} {st.st_mtime_ns}"
+
+
+def _replace_beneath(root: Path, rel: str, data: bytes, known=None) -> str | None:
     """root/rel replaced by `data` in one rename, through its folder's descriptor (made if missing, no link followed on
-    the way; a link at rel is replaced itself, never followed)."""
+    the way; a link at rel is replaced itself, never followed). `known`: as doc_lead.put_in_place, and its answer."""
     parts = Path(rel).parts
     fd = dir_beneath(root, parts[:-1], make=True)
-    tmp = f".{parts[-1]}.shaft-publish-{os.getpid()}-{os.urandom(4).hex()}"
+    tmp = f".{parts[-1]}{PUBLISH}{os.getpid()}-{os.urandom(4).hex()}"
     try:
         try:
             if stat.S_ISDIR(os.stat(parts[-1], dir_fd=fd, follow_symlinks=False).st_mode):
@@ -738,11 +1010,16 @@ def _replace_beneath(root: Path, rel: str, data: bytes) -> None:
         try:
             with os.fdopen(out, "wb") as f:
                 f.write(data)
-            os.rename(tmp, parts[-1], src_dir_fd=fd, dst_dir_fd=fd)
+            if not known:
+                os.rename(tmp, parts[-1], src_dir_fd=fd, dst_dir_fd=fd)
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(tmp, dir_fd=fd)
             raise
+        if known:
+            from . import doc_lead
+            return doc_lead.put_in_place(fd, tmp, rel, known)
+        return None
     finally:
         os.close(fd)
 

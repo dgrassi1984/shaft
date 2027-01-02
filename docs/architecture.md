@@ -282,7 +282,8 @@ Ordinary jobs have 120 seconds and 30 broker calls. Long jobs use
 `SHAFT_JOB_LONG_TIMEOUT_S` and `SHAFT_JOB_LONG_CALLS`, defaulting to 900 seconds and
 200 calls. A long job that updates `SHAFT_JOB_CHECKPOINT` before timing out can resume
 on a later tick, up to `SHAFT_JOB_LONG_RESUMES`, default 4. Only one long job per instance
-runs at a time, and a job never overlaps itself.
+runs at a time, and a job never overlaps itself, also when its supervisor was killed: the next run
+ends what was left at work. The processes that a run started end with it.
 
 Results and attached files enter the instance's inbox. Successful jobs can publish
 changed files from their state folder to declared targets under `notes/`. A `can_wake`
@@ -358,7 +359,8 @@ interfaces, and notification setup, and `supervisor/apns.py` for native push del
 ### The document archive
 
 `supervisor/archive.py` keeps the documents the operator chose, or those of a folder they keep, in one SQLite file,
-`.supervisor/archive/archive.db`. Only that module opens it, and only the operator reads it: there is no broker tool.
+`.supervisor/archive/archive.db`. The operator can read the whole archive. Instances use broker tools for the sections
+the operator grants.
 
 The instance's file still decides. `doc_history` records each version, and the archive copies from there every version,
 comment and shown name: on each scheduler turn, before a document is shown, and before history drops a version. If the
@@ -376,6 +378,59 @@ instance's documents and comments are refused (`docs.going`). Resuming the insta
 off. A file that disappears leaves its document; one that holds its last text, or did since, is offered as the place it
 moved to. Comments follow their file, and one goes only when its file says it was deleted: a comments file that was lost and began
 again takes none away.
+
+The operator can make the archive's version of a document the one that counts (`supervisor/doc_lead.py`, `lead`).
+Nothing leads by itself. `notes/docs/<path>` is then the instance's copy, which it reads and writes as before; every
+reading function of `docs.py` answers the operator with the last accepted version. Only accepted texts enter
+`doc_history`, and the archive takes them from there as it does any other, so its format does not change. Each run and
+reply is a *writer*: it locks a file of its own that says what every copy was when it began, and a file nobody locks is
+a writer that was killed. At a writer's end a changed copy becomes the next version; if the operator or a job wrote
+since the writer began, the two are merged (`docs.merge3`). Where a text came from is kept as the number of a version,
+never looked for by its words. Every change made since then is carried into it one after the other, and it is also
+merged from the version it is nearest to. It is accepted only when the two agree and, counted, no words taken away
+meanwhile are back and none added are gone. So words that the operator took away again do not come back with a writer
+that had read them, nor with one that read another writer's draft, nor with a job that read the document before one of
+its texts was answered; where that cannot be told, or the texts would take
+too long to compare, the text waits. One case stays open: a later run that writes an older text from memory, with
+something new in it, looks like a wish of its own. Where both changed the same words the document stays as it is and the
+instance's whole text waits for the operator as a proposal, and so does the text of a writer that failed or was killed,
+a change nothing explains, one that is no valid text, or an old version that would undo an edit of the operator's (or is
+older than all that `doc_history` keeps). Two writers at work share one file, so a text of one that fails later may
+already be a version: never one that undoes the operator. A suggestion of the operator's that the instance accepts is a
+version at once.
+
+A scheduled job writes no copy. What it publishes is brought together with the document as it is, from the job's own last
+text that counted (`jobs/`, and a mark on the version itself, written with it), so it neither undoes an edit nor meets a
+draft in the copy. Of each job only the newest text waits; once the operator took or discarded it, the job goes on from
+that one. This holds only for a run that can have read nothing from before: when a run begins, the number of the version
+that the copy comes from (the earliest, where a writer is at work) and the count of the operator's answers to this job are
+kept, and a text waits when its run began before the last answer, when the copy was from before the job's last text
+counted, or when nobody knows. A failed or stopped run leaves its beginning to the next, which may publish what it wrote,
+and a text that waits leaves where it came from to the next ones, which may go on from it, until it is answered or one of
+them says nothing new. So once a cycle that is going on has touched the copy, a job that already published waits, until the
+operator answers.
+Last, whatever a job's text was written from (`_yours`): it waits when a line the operator added and that is there would
+go, or one they took away and that is not there would be back, also with more words in it. Who added and who took away
+comes from all the versions, read once; what history drops leaves that behind (`said`). Of a version that is missing
+nobody knows, so what comes after it is the operator's and any new line asks, until they took a text. The lines of a
+job's text that they took stay the job's.
+`supervisor/tests/test_doc_lead_crossings.py` has the table of who writes, what the operator does meanwhile, and the rule. What a job published before a document was released says nothing once it leads again. In a document that does not lead, what
+stands where a job publishes is a version of its history first, or stays beside it (`set-aside-…`) when it cannot be one.
+
+A copy is replaced by swapping two files (`renameatx_np`), and the one
+that was there is kept in `aside/` for a day: what was written into it at the last moment, or by a process that still had it
+open, becomes a proposal. A folder, a link or a file too big to read in the place of a copy is moved beside it
+(`set-aside-…`) once nothing is at work, and never keeps the document from being released, trashed or kept at a delete.
+These `set-aside-…` files are documents like any other: they show in the list and in the search, and stay until they are
+deleted.
+
+Which documents lead is one file per generation in `archive/leading/`, outside the database, with `writers/`,
+`proposals/`, `aside/` and `jobs/` next to it. Each text there belongs to a document by its id, not by its path, and goes
+with it when it is deleted for good. They are in no backup and no export. A document is made to lead only while nothing of
+its instance runs. The operator takes a text, or makes a version count, only as the version they were shown. `release` gives one document or all back to their files, with their last version.
+Putting a backup back does the same first; a last version that cannot be written to its file then waits for the operator. An older SHAFT knows nothing of it and follows the files, which hold the last
+version except for what a writer had not settled. Deleting an instance asks about the texts that wait, as about any
+document that would be lost, and removes them once the operator agreed.
 
 Documents deleted for good are remembered in the archive (`tombstone`) and beside it (`archive/deleted`, ids and digests
 only), so a backup put back does not bring them back, even when the archive itself was lost.
@@ -396,6 +451,21 @@ says was deleted for good is also noted beside the archive, so it stays deleted 
 A folder restore checks the files and the store constraints before replacing an empty or missing archive. It uses
 the same verified swap as a backup restore. IDs and generations survive, so a restored document keeps following
 its file on the same Mac. On a Mac without that instance generation, the document shows its instance as deleted.
+
+#### Who sees what
+
+Each document is in one section. The operator can give an instance a section or the whole archive, including sections
+made later. There are no grants by default. Grants in the instance's tool settings count only for that generation and
+that archive. Restoring a backup or an exported folder drops the grants.
+
+`archive_access.py` is the only gate from the broker to the archive. It checks access on every call and gives the same
+answer for a missing document as for one the instance may not see. Moving a document can change who sees it. Its writer
+keeps its own file, with later changes, in any section. The tools are off in exams and trial replays. In jobs they are
+read-only.
+
+Changes from other instances go through `doc_lead.contribute`. With `write` a change can become a version where the
+archive's version counts and the changes can be brought together. Proposals wait for the operator, as do edits that
+conflict or go to a document that still follows its file.
 
 ## Measuring improvement and autonomy
 

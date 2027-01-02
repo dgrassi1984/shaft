@@ -1469,7 +1469,7 @@ class ChatBrokerTest(MailCase):
                 self.assertIsNone(actions.classify(tool, {}))
                 self.assertEqual(attention.TOOL_SOURCES[tool], ('gchat',))
         self.assertIn('gchat_search, gchat_read, gchat_download, messenger_search, messenger_read, messenger_download, '
-                      'apple_reminders_read, map_search, map_route and map_along are read-only, not sends',
+                      'apple_reminders_read, archive_find, archive_read, map_search, map_route and map_along are read-only, not sends',
                       ' '.join(metrics.JUDGE_SYSTEM.split()))
         self.assertIn('gchat', attention.VOCAB)
         self.assertEqual(attention.SYNONYMS['google chat'], ('gchat',))

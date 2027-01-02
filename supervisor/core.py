@@ -1015,7 +1015,7 @@ def _update_tool_settings(name: str, *, expect: dict | None = None, **changes) -
     _modify_tool_settings(name, change)
 
 
-GRANT_ROWS = ("mail", "mail_watch", "gdrive", "gdocs", "apple_reminders", "gchat", "meetings", "shortcuts",
+GRANT_ROWS = ("archive", "mail", "mail_watch", "gdrive", "gdocs", "apple_reminders", "gchat", "meetings", "shortcuts",
               "messenger", "calendar", "ssh")
 
 
@@ -1448,6 +1448,19 @@ def set_meetings_grants(name: str, grants: list[dict], *, was: list[dict] | None
         raise ValueError("a meetings grant needs a Google account alias")
     result = [{"account": alias} for alias in dict.fromkeys(aliases)]
     return _set_grant_rows(name, "meetings", result, was, named, meetings_grants, "account")
+
+
+def archive_grants(name: str) -> list[dict]:
+    """The sections of the document archive this instance was given, as stored: archive_access.rights says which count."""
+    raw = _tool_settings(name).get("archive")
+    return [g for g in raw if isinstance(g, dict) and set(g) == {"section", "level", "generation", "store"}
+            and all(isinstance(v, str) and v for v in g.values()) and g["level"] in ("read", "propose", "write")] \
+        if isinstance(raw, list) else []
+
+
+def set_archive_grants(name: str, grants: list[dict], *, was: list[dict] | None = None,
+                       named: dict | None = None) -> list[dict]:
+    return _set_grant_rows(name, "archive", grants, was, named, archive_grants, "section")
 
 
 # -- the operator's Shortcuts an instance may run (supervisor/shortcuts.py) ------------------------------------------

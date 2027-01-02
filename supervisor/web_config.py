@@ -1393,6 +1393,16 @@ def _remarkable(name: str) -> dict:
     return {"on": remarkable_enabled(name), "paired": st["paired"], "connect_url": st["connect_url"]}
 
 
+def _archive(name: str) -> dict | None:
+    """What it may see of the document archive; None while that cannot be read: the other access is shown anyway."""
+    from . import archive, archive_access
+    try:
+        return archive_access.access(name)
+    except (archive.Refused, OSError) as e:
+        actions.log(f"{name}'s access to the document archive is not known: {e}")
+        return None
+
+
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
     from . import actions, allowances, apple_reminders, battery, cloudllm, google, jobs
@@ -1409,6 +1419,7 @@ def access(name: str) -> dict:
             "jobs_off": jobs.jobs_off(name), "jobs_text": jobs.describe(name),
             "shared": [{"label": label, "path": str(p)} for label, p in shared_folders(name).items()],
             "mail": mail_grants(name), "mail_watch": mail_watch(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "docs": gdocs_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
+            "archive": _archive(name),
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
             "event_threads_quiet": event_threads_quiet(name),
