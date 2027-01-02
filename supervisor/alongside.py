@@ -238,7 +238,9 @@ class Alongside:
         """Go beside the conversation, if there is one: the marker first, then the run lock is let go. `root`: where
         its agent already runs. The reply must find that said when it gets the lock: told a moment later, the cycle
         could write a file whole from what it had read before a quick reply changed it. Not said: it pauses.
-        `preparation`: for a typed reply being made ready (preparing), which a failure here costs nothing but its start."""
+        `preparation`: for a typed reply being made ready (preparing), which a failure here costs nothing but its start. Any reply
+        that comes meanwhile is answered beside the cycle, as a typed or spoken one is, from a terminal or a phone's chat too:
+        the instance's code was checked to know of it, and .tmp/beside says so to both."""
         with self.mu:
             if self.on:
                 return True
