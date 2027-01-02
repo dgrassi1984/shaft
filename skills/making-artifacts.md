@@ -14,7 +14,7 @@ One folder per artifact: `notes/artifacts/<name>/` (lowercase letters, digits, `
   `index.html` beside it, which then shows instead, and delete the `index.md`.
 - `data.json` (optional): what it shows. The page reads it as `window.SHAFT_DATA` (null when there is none).
 - `state.json` (optional): what an `index.html` page saves through `SHAFT.state`. I can read and write it too.
-- `widget.json` (optional): the summary the operator sees in the iPhone widget.
+- `widget.json` (optional): the summary my page gives the iPhone widget.
 - `*.js`, `*.css` beside them (optional): a library or my own code. `<script src="chart.min.js"></script>` and
   `<link rel="stylesheet" href="look.css">` naming a file in the same folder are put into the page.
 
@@ -64,15 +64,17 @@ version unchanged. I am not woken when the state changes, so I read it when my w
 ## Showing a summary in the iPhone widget
 
 The operator can put one artifact or document in an iPhone widget. My documents with task lists already work.
-In an `index.html` page, I publish after drawing and after each change. For example:
+SHAFT reads my `index.html` page for checkboxes in a list or table, or uses its text. I can leave the page as it is.
+If SHAFT picks the wrong things or I use custom controls instead of real checkboxes, I publish after drawing and
+after each change.
 
 ```javascript
 await SHAFT.widget({items: [{text: "Milk", done: false}]});
 ```
 
-When I change what the page shows, I write the same summary to `widget.json` beside it. The page's script runs
-only while it is open. The widget shows my change within about 30 minutes, when the iPhone allows it.
+If `widget.json` is older than my page, the widget shows what my page publishes or shows when SHAFT reads it.
 I can include a short `text` line and an `items` list. I leave `views` for SHAFT.
+The widget shows my change within about 30 minutes, when the iPhone allows it.
 
 ## Letting the operator ask me from the page
 
