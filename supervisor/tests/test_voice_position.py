@@ -414,10 +414,16 @@ class PositionTest(AppTest):
     def test_a_clear_request_or_a_new_talk_ends_the_wait(self):
         """Bug guarded (pre-gate review): "send that draft", two hours later in another Talk, was refused."""
         later = {"resumed": 7200}
-        for words in ("send that draft", "manda quella bozza", "mandala pure", "invialo"):
+        for words in ("send that draft", "Send it now, please.", "Yes, send it.", "send", "manda quella bozza", "Mandala pure.", "invialo",
+                      "Sì, manda il messaggio adesso", "ok spedisci", "Va bene, inviala, grazie"):
             with self.subTest(words=words):
                 self.assertEqual(web_chat.message_began(self.paused("Write hi to Ann", words, **later)), "")
-        for words in ("ok", "in Italian", "l'hai mandata?", "una domanda"):
+        for words in ("ok", "in Italian", "l'hai mandata?", "una domanda",
+                      # forbidden or put off, done by himself, asked, or about something else
+                      "non inviarla", "non mandarla ancora", "aspetta a mandarla", "prima di inviarla cambiala", "don't send it",
+                      "do not send it", "no, mandala", "mandala domani", "send it later", "la mando io", "I'll send it myself",
+                      "la manda Anna", "la mandi?", "la mandi", "manda quella bozza?", "did you send it?", "send it?",
+                      "mandami il meteo", "manda un messaggio a Bob", "send me the weather", "mandarino"):
             with self.subTest(words=words):
                 chat = self.paused("Write hi to Ann", words, **later)
                 self.assertEqual(web_chat.message_began(chat), TS)

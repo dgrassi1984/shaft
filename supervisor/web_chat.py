@@ -2001,7 +2001,7 @@ def _went_on(chat: dict) -> tuple[set[int], dict[int, str]]:
 def message_began(chat: dict) -> str:
     """Since when what was made is unknown to the operator, though they have spoken again ("" when they know of it): the
     message being answered was said in pieces, or in the car over answers of which they had heard nothing ("ok" then
-    confirms none of them). Not once that Talk was closed, nor for words that say to send."""
+    confirms none of them). Not once that Talk was closed, nor for a plain order to send."""
     from . import spoken_words
     seen = [t for t in chat.get("turns") or [] if not (t.get("retried") or t.get("hidden"))]
     began, back = "", False
@@ -2017,7 +2017,7 @@ def message_began(chat: dict) -> str:
             return pieces
         if back:
             began = said[0].get("sent_at") or said[0]["ts"]
-        elif any(spoken_words.says_to_send(t.get("shown", "")) for t in said):
+        elif spoken_words.says_to_send(" ".join(t.get("shown", "") for t in said)):
             return ""
         in_car = all(t.get("via") == "voice" and (t.get("surface") or {}).get("on") == "carplay" for t in said)
         if not in_car or not seen or seen[-1].get("talk_closed") or _was_heard(seen):
