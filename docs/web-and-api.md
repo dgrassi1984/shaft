@@ -910,8 +910,10 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   The operator can put an artifact or document in an iPhone widget. A page can publish a summary with
   `await SHAFT.widget({items: [{text: "Milk", done: false}]})`. The promise uses the reserved state key
   `shaft.widget` to write `widget.json` beside the page. The instance can write the same file while the page is
-  closed. `views` is reserved. Documents and Markdown artifacts without a widget file use their tasks or first
-  paragraph. The widget runs no page scripts. See app API §10.8.1b for the file format and limits.
+  closed. `views` is reserved. If the file is absent or older than the page or its saved state, the server reads the
+  assembled page in headless Chromium. It uses a valid publication from the page, or else
+  derives a list or text. Documents and Markdown artifacts without a widget file use their tasks or first paragraph.
+  See app API §10.8.1b for the file format and limits.
   Each named file is put in once; inlined, a script runs where its tag stands (`defer` and `async` mean
   nothing there, and are listed as problems). Limits: `index.html` 4 MB, `data.json` 1 MB, each `.js` or `.css`
   8 MB, the page 32 MB, 16 files; the 100 most recently changed folders are read, and any pinned one past them.

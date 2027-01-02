@@ -154,7 +154,8 @@ which interpreter it runs on.
 
 ### Browser
 
-The shared Chromium (`.browsers/`) is read-only and available to `run` and jobs.
+The shared Chromium (`.browsers/`) is read-only and available to `run` and jobs. The supervisor also uses it to
+read artifact pages for iPhone widgets in a temporary sandbox with no network (`page_draw.read`).
 The instance writes its profile under `.browser/`, hidden from coder and trial copies.
 
 ### Shared folders

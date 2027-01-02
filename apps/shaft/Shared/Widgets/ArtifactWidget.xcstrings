@@ -1,0 +1,354 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "%@ artifacts": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "artefatti di %@"
+          }
+        }
+      }
+    },
+    "%@ documents": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "documenti di %@"
+          }
+        }
+      }
+    },
+    "%@ · did not load: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ · non caricati: %2$@"
+          }
+        }
+      }
+    },
+    "%lld done": {
+      "localizations": {
+        "it": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld completata"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld completate"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld more open": {
+      "localizations": {
+        "it": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld altra aperta"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld altre aperte"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld open": {
+      "localizations": {
+        "it": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld aperta"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld aperte"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "+%lld more": {
+      "localizations": {
+        "it": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "+%lld altra"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "+%lld altre"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "A summary of one artifact or document.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il riepilogo di un artefatto o documento."
+          }
+        }
+      }
+    },
+    "All done": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tutto fatto"
+          }
+        }
+      }
+    },
+    "Artifact": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Artefatto"
+          }
+        }
+      }
+    },
+    "Artifact or document": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Artefatto o documento"
+          }
+        }
+      }
+    },
+    "Did not load: %@.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non caricati: %@."
+          }
+        }
+      }
+    },
+    "Document": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Documento"
+          }
+        }
+      }
+    },
+    "done": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "completata"
+          }
+        }
+      }
+    },
+    "Its summary can't be read. Tap to open.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riepilogo non leggibile. Tocca per aprire."
+          }
+        }
+      }
+    },
+    "Mac not reachable": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il Mac non risponde"
+          }
+        }
+      }
+    },
+    "No summary for this page yet. Tap to open it.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ancora nessun riepilogo per questa pagina. Tocca per aprirla."
+          }
+        }
+      }
+    },
+    "Not there any more. Choose another in this widget's settings.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non c’è più. Scegline un altro nelle impostazioni del widget."
+          }
+        }
+      }
+    },
+    "Nothing on the list": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lista vuota"
+          }
+        }
+      }
+    },
+    "Open SHAFT to pair this iPhone": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri SHAFT per abbinare questo iPhone"
+          }
+        }
+      }
+    },
+    "Page not readable": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pagina non leggibile"
+          }
+        }
+      }
+    },
+    "Refreshed %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiornato: %@"
+          }
+        }
+      }
+    },
+    "The artifact or document this widget shows.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’artefatto o il documento mostrato dal widget."
+          }
+        }
+      }
+    },
+    "This kind of page has no summary. Tap to open it.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo tipo di pagina non ha un riepilogo. Tocca per aprirla."
+          }
+        }
+      }
+    },
+    "This page has no text to show here.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa pagina non ha testo da mostrare qui."
+          }
+        }
+      }
+    },
+    "To read this page, the Mac needs SHAFT's browser: shaft browser install": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per leggere questa pagina, sul Mac serve il browser di SHAFT: shaft browser install"
+          }
+        }
+      }
+    },
+    "tomorrow, %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "domani, %@"
+          }
+        }
+      }
+    },
+    "Touch and hold, then Edit Widget to choose an artifact or document.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tieni premuto, poi tocca Modifica widget per scegliere un artefatto o un documento."
+          }
+        }
+      }
+    },
+    "Update SHAFT on the Mac": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiorna SHAFT sul Mac"
+          }
+        }
+      }
+    },
+    "yesterday, %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ieri, %@"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

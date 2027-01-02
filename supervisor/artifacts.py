@@ -34,7 +34,8 @@ page.
 A page can publish an iPhone widget summary with `await SHAFT.widget(summary)`. The reserved state key
 `shaft.widget` writes or removes widget.json and leaves state.json alone. The instance can write widget.json with
 its file tools. It has optional text and task items. The `views` key is reserved. The file is outside the page's
-version and time. The widget reads it without running the page.
+version and time. Without one, or when the page changed after it, the widget's server reads what the page shows
+(`widget`, page_draw.py).
 
 A page can propose a message to the instance with `await SHAFT.propose(text)` (PROPOSE_JS), from a button. It never
 sends: the host shows the exact text in a sheet of its own, outside the page, and only the operator's Send delivers it
@@ -54,6 +55,7 @@ import secrets
 import shutil
 import stat as stat_mod
 import threading
+import time
 import unicodedata
 import weakref
 from collections import OrderedDict
@@ -1374,6 +1376,10 @@ def _widget_summary(raw: str | bytes) -> dict:
         value = json.loads(raw, parse_constant=_no_constant)
     except (ValueError, RecursionError) as e:
         raise Invalid(f"{WIDGET} is not valid JSON: {e}") from None
+    return _checked_summary(value)
+
+
+def _checked_summary(value) -> dict:
     if not isinstance(value, dict):
         raise Invalid(f"{WIDGET} must be a JSON object")
     summary = {}
@@ -1427,22 +1433,96 @@ def _read_widget(fd: int) -> tuple[dict | None, float | None, str]:
         return None, mtime, str(e)
 
 
-def widget(name: str, s: str, *, markdown: bool = False) -> tuple[dict, float | None, str]:
-    """The published summary, or one from a Markdown page when there is no widget.json."""
-    from . import docs, web_md
+# (instance, slug) -> (version, state digest, when, its summary or why it could not be read)
+_drawn: OrderedDict[tuple[str, str], tuple[str, str, float, dict | str]] = OrderedDict()
+_drawn_lock = threading.Lock()
+DRAWN_COUNT = 32
+DRAWN_S = 25 * 60                         # less than a widget's 30 minutes: a page may say "today"
+FAILED_S = 5 * 60                         # a page that cannot be read costs seconds of the one browser
+
+
+def _draw_widget(name: str, s: str, version: str) -> dict:
+    """What the page shows, as a summary: its own (SHAFT.widget) when it gives one. Read again only when the page or its
+    saved state changed, or after DRAWN_S (FAILED_S when it could not be read). Raise page_draw.NotDrawn."""
+    from . import page_draw
+    kept = state(name, s)
+    rev = state_digest(kept)
+    with _drawn_lock:
+        if hit := _drawn.get((name, s)):
+            _drawn.move_to_end((name, s))
+    if hit and hit[:2] == (version, rev):
+        failed, age = isinstance(hit[3], str), time.monotonic() - hit[2]
+        if failed and age < FAILED_S:
+            raise page_draw.NotDrawn(hit[3])
+        if not failed and age < DRAWN_S:
+            return hit[3]
+    shown = page(name, s)
+
+    def remember(result: dict | str) -> None:
+        with _drawn_lock:
+            _drawn[(name, s)] = (shown["version"], rev, time.monotonic(), result)
+            _drawn.move_to_end((name, s))
+            while len(_drawn) > DRAWN_COUNT:
+                _drawn.popitem(last=False)
+
+    try:
+        found = page_draw.read(shown["html"], kept)
+    except (page_draw.NoBrowser, page_draw.Busy):
+        raise
+    except page_draw.NotDrawn as e:
+        remember(str(e))
+        raise
+    summary = None
+    if found.get("published") is not None:
+        with contextlib.suppress(Invalid):
+            summary = _widget_summary(found["published"])
+    if not summary:                       # nothing, or {} from a page that had not its list yet
+        summary = _checked_summary({"items": found["items"]} if found.get("items") else {"text": found.get("text", "")})
+    remember(summary)
+    return summary
+
+
+def widget_reads(name: str, s: str) -> bool:
+    """Whether a widget shows what this page draws, so that a change of its saved state is worth a refresh."""
+    with _drawn_lock:
+        return (name, s) in _drawn
+
+
+def widget(name: str, s: str, found: dict) -> tuple[dict, float | None, str, str]:
+    """What the iPhone widget shows of the artifact `found` (`summary`): the summary, its time, a problem, and when there
+    is nothing to show the reason (app API §10.8.1b). An index.html page without a published summary,
+    or changed since it was published, is read as it shows itself (page_draw.py): a list from before the change must not
+    pass for the current one. Raise page_draw.NotDrawn when it could not be read: the app then keeps what it had, with
+    its time. Without a browser on the Mac the published summary stays, whatever its age."""
+    from . import docs, page_draw, web_md
+    source = found.get("source")
     try:
         fd = _dir_fd(name, slug(s))
     except (OSError, UnsafePath) as e:
-        return {}, None, f"Cannot open the artifact folder ({e})"
+        return {}, None, f"Cannot open the artifact folder ({e})", ""
     try:
         summary, mtime, problem = _read_widget(fd)
-        if summary is None and not problem and markdown:
+        if problem:
+            return {}, mtime, problem, ""
+        if source == TEXT and summary is None:
             raw, mtime, problem = _widget_file(fd, TEXT, docs.MAX_BYTES)     # as a document: rendered on each request
             if raw is not None:
                 summary = web_md.widget_summary(raw.decode(errors="replace"))
-        return summary or {}, mtime, problem
+        changed = found["mtime"]
+        with contextlib.suppress(OSError):
+            changed = max(changed, os.stat(STATE, dir_fd=fd, follow_symlinks=False).st_mtime)
     finally:
         os.close(fd)
+    reason = ""
+    if source == PAGE and (summary is None or mtime < changed):
+        try:
+            summary, mtime = _draw_widget(name, s, found["version"]), changed
+        except page_draw.NoBrowser:
+            reason = "no_browser"
+    summary = summary or {}
+    if problem or summary.get("text") or "items" in summary:
+        return summary, mtime, problem, ""
+    return summary, mtime, "", reason or ("empty" if source in (PAGE, TEXT) else "no_summary")
 
 
 def set_widget(name: str, s: str, value_json=None, *, remove: bool = False) -> tuple[str, bool]:
