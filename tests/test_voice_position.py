@@ -91,7 +91,7 @@ class StoppedCallsTest(unittest.TestCase):
     def test_the_next_message_says_what_the_stopped_reply_had_begun(self):
         self.reply(("send_message", '{"text": "Hi"}', True), ("remind", '{"at": "noon"}', None), stopped=True)
         told = self.reply()
-        self.assertIn('- send_message {"text": "Hi"}: done', told)
+        self.assertIn('- send_message {"text": "Hi"}: it answered: sent', told)
         self.assertIn('- remind {"at": "noon"}: no result known, it may have been done', told)
         self.assertIn("I do none of it a second time", told)
         self.assertNotIn("send_message", self.reply())           # said once
@@ -100,7 +100,7 @@ class StoppedCallsTest(unittest.TestCase):
         self.reply(("send_message", "{}", True), stopped=True)
         self.reply(("remind", "{}", False), stopped=True)
         told = self.reply()
-        self.assertIn("- send_message {}: done", told)
+        self.assertIn("- send_message {}: it answered: sent", told)
         self.assertIn("- remind {}: failed: ERROR: no", told)
 
     def test_a_call_that_was_held_or_only_read_is_not_said_to_be_done(self):
@@ -109,9 +109,18 @@ class StoppedCallsTest(unittest.TestCase):
         self.reply(("send_message", "{}", True), *[("read_file", '{"path": "a.md"}', True)] * 30,
                    ("remind", "{}", f"{talk.cards.HELD} look first"), stopped=True)
         told = self.reply()
-        self.assertIn("- send_message {}: done", told)
+        self.assertIn("- send_message {}: it answered: sent", told)
         for left_out in ("read_file", "remind", "earlier calls"):
             self.assertNotIn(left_out, told)
+
+    def test_a_call_that_waits_for_the_operator_is_told_in_its_own_words_never_as_done(self):
+        """Bug guarded (pre-gate review): a command waiting on its card was told as done."""
+        waits = "request d-0123456789ab is on a card in front of the operator. Nothing has run. If approved, call action_approved."
+        self.reply(("shortcut_run", '{"name": "Lights"}', waits), stopped=True)
+        told = self.reply()
+        self.assertIn(f'- shortcut_run {{"name": "Lights"}}: it answered: {waits}', told)
+        self.assertIn("has done nothing yet", told)
+        self.assertNotIn(": done", told)
 
     def test_nothing_is_said_when_nothing_was_begun_or_the_reply_ended(self):
         self.reply(stopped=True)

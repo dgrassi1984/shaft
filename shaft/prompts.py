@@ -562,7 +562,8 @@ TONE_NOTE = ("\n\nYour voice can shape how it says each sentence, and speech whe
 STOPPED_CALLS = ("My latest work in this conversation was cut short before I answered. The conversation may not show what I had "
                  "started, which is this, in order:\n{calls}\nI do none of it a second time because this "
                  "message repeats the one before or goes on with it, only if the operator plainly wants it done twice. "
-                 "Where no result is known, I check what was done first, and ask if I cannot.")
+                 "What a call answered is in its own words: one that says it waits for the operator has done nothing yet, and I never "
+                 "call it done. Where no result is known, I check what was done first, and ask if I cannot.")
 
 # With each spoken message while TONE_NOTE is in the prompt. After a long conversation without marks I copied my earlier
 # replies and used none: on the real record, 0 of 64 sentences with the old note, 13 of 58 with this one, 18 of 64 with both.

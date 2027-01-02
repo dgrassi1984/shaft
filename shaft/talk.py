@@ -246,7 +246,7 @@ class JsonView:
         if self.call and result.startswith((cards.HELD, agent.NOT_RUN)):
             self.calls.remove(self.call)
         elif self.call:
-            self.call[1] = "done" if ok else f"failed: {_brief(result, 200)}"
+            self.call[1] = f"{'it answered' if ok else 'failed'}: {_brief(result, 300)}"   # its own words: it may only wait on a card
         self.call = None
         self._emit(type="tool_end", name=name, args=_brief(args, 300), ok=ok, brief=_brief(result, 200),
                    **({} if wrote is False else {"wrote": wrote}))
