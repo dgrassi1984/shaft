@@ -30,6 +30,7 @@ class NavigationTest(test_web_chat.ChatRoutesCase):
         with mock.patch('supervisor.docs.listing', return_value=[
                 {'path': p, 'sha': 'x', 'bytes': 1, 'mtime': 0} for p in ('a.md', 'b.md')]), \
                 mock.patch('supervisor.docs.read', return_value=('changed', 'new')), \
+                mock.patch('supervisor.docs.read_bytes', return_value=(b'changed', 'new')), \
                 mock.patch('supervisor.doc_comments.threads', return_value=[]), \
                 mock.patch('supervisor.doc_comments.open_counts', return_value={}):
             page = self.html(f'/i/wisp/chat?id={chat["id"]}&list=1')
