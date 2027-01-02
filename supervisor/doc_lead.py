@@ -47,6 +47,7 @@ CALM_S = 120       # a change that no writer explains is settled once its file w
 # Why a text waits for the operator: the apps say it in their own language by its key
 WHY = {
     "conflict": "it and another change made meanwhile touch the same words",
+    "costly": "comparing it with what was written meanwhile takes too long",
     "long": "it is over 256 KB",
     "long_together": "together with what was written meanwhile it is over 256 KB",
     "empty": "it is empty",
@@ -586,6 +587,7 @@ def _together(name: str, rel: str, doc: str, rows: list[dict], base: str | None,
     try:
         away[base] = _far(base, theirs, until)
         for row in written:
+            docs.in_time(until)
             if (sha := row["sha"]) not in texts:
                 texts[sha] = text = None if sha in (None, "none") else _base_text(name, rel, sha)
                 if text is None and sha not in (None, "none"):
@@ -595,25 +597,29 @@ def _together(name: str, rel: str, doc: str, rows: list[dict], base: str | None,
                 texts[sha] = text
         nearest = min(away.values())
         near = {t for t, far in away.items() if far == nearest}
+        # One alone was never the document: only a draft. One with no text is a file that was away for a while
+        chain = lambda rows: [(texts[r["sha"]], _apart(r)) for r in rows if not r.get("alone") and texts[r["sha"]] is not None]
+        whole = chain(written)
         if first < n and not any((t := texts[r["sha"]]) in near and t != base for r in written if r["id"] < n):
             written = [r for r in written if r["id"] >= n]
-        # One alone was never the document: only a draft. One with no text is a file that was away for a while
-        chain = [(texts[r["sha"]], _apart(r)) for r in written if not r.get("alone") and texts[r["sha"]] is not None]
-        if not chain:
+        since_then = chain(written)
+        if not since_then:
             return data, "older"
         merged, before = theirs, base
-        for after, _ in chain:
+        for after, _ in since_then:
             if before != after:
                 merged, _ = docs.merge3(before, merged, after, until)
             before = after
         for source in near:
-            whole, dropped = docs.merge3(source, theirs, before, until)
-            if dropped or whole != merged:
+            other, dropped = docs.merge3(source, theirs, before, until)
+            if dropped or other != merged:
                 return data, "conflict"
+        # Its writer may have read the document before the answer all the same: nothing taken away since then is back either
+        if _against(base, since_then, theirs, merged, until) \
+                or len(whole) > len(since_then) and _against(whole[0][0], whole[1:], theirs, merged, until, base):
+            return data, "conflict"
     except docs.TooMuch:
-        return data, "conflict"
-    if _against(base, chain, theirs, merged):
-        return data, "conflict"
+        return data, "costly"
     text = merged.encode()
     return text, "conflict" if not text.strip() else "long_together" if len(text) > docs.MAX_BYTES else ""
 
@@ -625,21 +631,24 @@ def _since(doc: str, rows: list[dict], n: int) -> list[dict]:
     return [*({**r, "by": "operator"} for r in earlier), *(r for r in rows if r["id"] >= n)]
 
 
-def _against(base: str, chain: list[tuple[str, bool]], theirs: str, merged: str) -> bool:
+def _against(base: str, chain: list[tuple[str, bool]], theirs: str, merged: str, until: float, known: str = "") -> bool:
     """Whether words or whole lines that were taken away beside the text are back in the merged one, or words that were
-    added are gone. Two ways of comparing can be wrong alike, where lines repeat or were moved: counting is not."""
+    added are gone. Two ways of comparing can be wrong alike, where lines repeat or were moved: counting is not. `known`:
+    an earlier text of its writer, who did not add those words since, and may take them away."""
     words, lines = (lambda t: Counter(re.findall(r"\w+", t))), (lambda t: Counter(x for x in t.splitlines() if x.strip()))
     for count, whole in ((words, False), (lines, True)):
         now, new, own = count(chain[-1][0]), count(merged), count(theirs)
-        before, most = count(base), Counter()
+        before, its = count(base), count(known)
+        most = Counter(its)
         gone, added = set(), set()
         most |= before
         for text, apart in chain:
+            docs.in_time(until)
             after = count(text)
             most |= after
             if apart:
                 gone |= {x for x, k in before.items() if after[x] < (k if whole else 1)}
-                added |= {x for x in after if not before[x]}
+                added |= {x for x in after if not before[x] and not its[x]}
             before = after
         # More of them than any version had: those its writer added
         if any(now[x] < (most[x] if whole else 1) and new[x] > now[x] + max(0, own[x] - most[x]) for x in gone) \
@@ -929,13 +938,14 @@ def accept(name: str, pid: str, expect: str | None = None) -> int:
         return _accept(name, pid, expect)
 
 
-def taken(name: str, one: dict, theirs: str, text: str | None) -> tuple[str, list]:
+def taken(name: str, one: dict, theirs: str, text: str | None, until: float | None = None) -> tuple[str, list]:
     """(what the document `text` becomes when this waiting text is taken, what goes from it where both changed the same
-    words). Shown before the operator takes it, and what taking it writes."""
+    words). Shown before the operator takes it, and what taking it writes. docs.TooMuch when comparing takes longer than until
+    `until`, or MERGE_S: its instance waits meanwhile."""
     base = _base_text(name, one["path"], one["base"]) or _job_base(name, one)
     if text is None or not base or base == theirs:               # it is taken whole: nothing tells what is new in it
         return theirs, [text] if text not in (None, theirs) else []
-    return docs.merge3(base, text, theirs)
+    return docs.merge3(base, text, theirs, until or time.monotonic() + MERGE_S)
 
 
 def seen(sha: str, merged: str) -> str:
@@ -951,9 +961,13 @@ def _accept(name: str, pid: str, expect: str | None) -> int:
     data = proposal_text(name, pid)
     if why := _unfit(data):
         raise docs.Refused(f"this text cannot be a version: {WHY[why]}. It can be read and discarded")
+    until = time.monotonic() + MERGE_S
     for _ in range(3):
         text, sha = docs.read(name, one["path"])
-        merged, dropped = taken(name, one, data.decode(), text)
+        try:
+            merged, dropped = taken(name, one, data.decode(), text, until)
+        except docs.TooMuch:
+            raise docs.Refused(f"this text cannot be taken: {WHY['costly']}. It can be read and discarded") from None
         if why := _unfit(merged.encode()):                       # the two together may be nothing, or too long
             raise docs.Refused(f"taken, this text would make a document that cannot be a version: {WHY[why]}")
         if expect not in (None, seen(sha, merged)):

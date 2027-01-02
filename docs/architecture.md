@@ -387,7 +387,8 @@ since the writer began, the two are merged (`docs.merge3`). Where a text came fr
 never looked for by its words. Every change made since then is carried into it one after the other, and it is also
 merged from the version it is nearest to. It is accepted only when the two agree and, counted, no words taken away
 meanwhile are back and none added are gone. So words that the operator took away again do not come back with a writer
-that had read them, nor with one that read another writer's draft; where that cannot be told, or the texts would take
+that had read them, nor with one that read another writer's draft, nor with a job that read the document before one of
+its texts was answered; where that cannot be told, or the texts would take
 too long to compare, the text waits. One case stays open: a later run that writes an older text from memory, with
 something new in it, looks like a wish of its own. Where both changed the same words the document stays as it is and the
 instance's whole text waits for the operator as a proposal, and so does the text of a writer that failed or was killed,

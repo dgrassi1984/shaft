@@ -82,12 +82,16 @@ class TooMuch(Exception):
     """Two texts that would take too long to compare."""
 
 
+def in_time(until: float) -> None:
+    if time.monotonic() > until:
+        raise TooMuch
+
+
 class _Until(difflib.SequenceMatcher):
     until = float("inf")
 
     def find_longest_match(self, *args):                          # one for each part that stayed: thousands in a long text
-        if time.monotonic() > self.until:
-            raise TooMuch
+        in_time(self.until)
         return super().find_longest_match(*args)
 
 

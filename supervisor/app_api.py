@@ -2528,7 +2528,10 @@ def _archive_waiting(req: Request) -> Response:
             raise Refusal(404, "not_found", "That text no longer waits for you.")
         text, sha = docs.read(name, rel)
         data = doc_lead.proposal_text(name, pid)
-        merged = None if doc_lead._unfit(data) else doc_lead.taken(name, one, data.decode(), text)[0]
+        try:
+            merged = None if doc_lead._unfit(data) else doc_lead.taken(name, one, data.decode(), text)[0]
+        except docs.TooMuch:                                     # read or discarded only
+            merged = None
         if merged is not None and doc_lead._unfit(merged.encode()):      # the two together are too long, say
             merged = None
         return _json(200, {"id": pid, "at": stamp(one["at"]), "why": one["why"], "reason": one["reason"],

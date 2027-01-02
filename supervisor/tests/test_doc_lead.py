@@ -603,6 +603,43 @@ class LeadTest(Base):
                 for p in doc_lead.proposals("wisp"):
                     doc_lead.discard("wisp", p["id"])
 
+    def test_a_job_that_read_the_document_before_the_answer_brings_back_nothing_that_went_with_it(self):
+        """Bug guarded: only what was taken away after the answer was looked at, so SECRET came back with nothing waiting."""
+        for take in (True, False):
+            with self.subTest(take=take):
+                job = f"report {take}"
+                self.save("SECRET\n\none\n\ntwo\n\nold\n")
+                self.job("one\n\ntwo\n\nthree\n\nfour\n", job=job)
+                [p] = doc_lead.proposals("wisp")
+                if take:
+                    doc_lead.accept("wisp", p["id"])
+                else:
+                    self.save("one\n\ntwo\n\nold\n")
+                    doc_lead.discard("wisp", p["id"])
+                self.job(late := "SECRET\n\none\n\ntwo\n\nthree\n\nfour\n", job=job)
+                self.assertNotIn("SECRET", self.now()[0])
+                self.assertEqual([t for t, _ in self.waiting()], [late])
+                doc_lead.discard("wisp", doc_lead.proposals("wisp")[0]["id"])
+
+    def test_a_text_that_takes_too_long_to_compare_is_read_or_discarded(self):
+        """Bug guarded: opening or taking one had no limit, 148 s with 239 KB in one line, and its instance waited."""
+        row = "| a | b | c |\n"
+        for start, end in (("w" + " w" * 60_000, " x"), (row * 15_000, row)):
+            with self.subTest(start[:4]), mock.patch.object(doc_lead, "MERGE_S", 1):
+                self.save(start + "\n")
+                w = self.writer()
+                self.doc("hers " + start + end + "\n")
+                self.save("his " + start + "\n")
+                began = time.monotonic()
+                w.end(True)
+                [p] = doc_lead.proposals("wisp")
+                self.assertEqual(p["reason"], "costly")
+                with self.assertRaisesRegex(docs.Refused, "takes too long"):
+                    doc_lead.accept("wisp", p["id"])
+                self.assertLess(time.monotonic() - began, 15)
+                self.assertEqual(self.now()[0], "his " + start + "\n")
+                doc_lead.discard("wisp", p["id"])
+
     def test_words_taken_away_do_not_come_back_where_lines_repeat(self):
         """Bug guarded: carried into a text that had it already, an added piece was there twice and went away once."""
         self.save("Item\nTotal\n")

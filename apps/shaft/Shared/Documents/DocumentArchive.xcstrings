@@ -151,6 +151,16 @@
         }
       }
     },
+    "Comparing this text with the edits made in the meantime takes too long.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confrontare questo testo con le modifiche fatte nel frattempo richiede troppo tempo."
+          }
+        }
+      }
+    },
     "Comments": {
       "localizations": {
         "it": {
