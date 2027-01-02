@@ -109,6 +109,8 @@ def _follow(name: str, gen: str, until: float) -> None:
                 continue
             try:
                 archive.moved(doc, rel, last[doc])
+            except archive.Busy:                                 # it is looked at again at the next turn, and the rest goes on
+                continue
             except archive.Unavailable:
                 raise
             except (archive.Refused, docs.Refused, OSError) as e:      # the operator can still say so
