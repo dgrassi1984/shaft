@@ -271,7 +271,7 @@ def _keep(db, doc: str, sha: str, said: dict | None, who: str) -> None:
     archive._widen(db, 4)
     was = rows(db, doc).get(doc) or {"tries": 0, "title": "", "about": "", "working": 0, "fixed": 0}
     if said is None:
-        tries = was["tries"] + 1
+        tries = (was["tries"] if was.get("sha") == sha else 0) + 1                      # those of another text are not this one's
         new = {**was, "tries": 0 if tries >= TRIES else tries, "rules": RULES if tries >= TRIES else 0}
     else:
         new = {**was, "tries": 0, "rules": RULES, "title": _line(said["title"], archive_folder.MAX_NAME),
@@ -302,8 +302,8 @@ def _sort(name: str) -> int:
     size = min(size, _pace()["size"].get(name, size))
     aside = _pace()["aside"]
     with archive._db() as db:
-        due = sorted(_due(db, name), key=lambda d: aside.get(d[0], 0))              # who failed alone longest ago first
-        late = [d for d in due if d[0] in aside]
+        due = sorted(_due(db, name), key=lambda d: aside.get(_text(d), 0))              # who failed alone longest ago first
+        late = [d for d in due if _text(d) in aside]
         due = due[:size]
         batch = [(rel, archive._blob(db, sha).decode(errors="replace")) for _, rel, sha in due]
         topics, avoid, _ = _topics(db, who)
@@ -312,13 +312,13 @@ def _sort(name: str) -> int:
     try:
         said = {n: one for n, one in _answers(_ask(name, route, _question(batch, topics, avoid))).items() if 1 <= n <= len(due)}
     except (Exception, Late):                                    # down, or one of these is the cause: fewer next time
-        _set_size(name, len(due) // 2, None if len(due) > 1 else due[0][0])
+        _set_size(name, len(due) // 2, None if len(due) > 1 else due[0])
         raise
     if not said and len(due) > 1:                                # no answer at all tells nothing of each: the same
         _set_size(name, len(due) // 2)
         return 0
     _set_size(name, None)
-    _put_back([d[0] for d in (late if said else due)])
+    _put_back(late if said else due)
     with archive._db(write=True) as db:
         for n, (doc, _, sha) in enumerate(due, 1):
             _keep(db, doc, sha, said.get(n), who)
@@ -360,7 +360,7 @@ def _hold(name: str, why: str | None) -> None:
 
 def _pace() -> dict:
     """{"next": {who: when it may be asked again}, "last": {instance: when it asked}, "size": {instance: how many documents to
-    ask about, after an answer that said nothing}, "aside": {document: when its question, alone, got no answer}}."""
+    ask about, after an answer that said nothing}, "aside": {document and text: when its question, alone, got no answer}}."""
     try:
         found = json.loads((archive._root() / "sorting-pace.json").read_text())
         return {k: {n: int(t) for n, t in found[k].items()} for k in ("next", "last", "size", "aside")}
@@ -368,19 +368,24 @@ def _pace() -> dict:
         return {"next": {}, "last": {}, "size": {}, "aside": {}}
 
 
-def _set_size(name: str, size: int | None, aside: str | None = None) -> None:
+def _text(d: tuple[str, str, str]) -> str:
+    """Of one that is due, what it is set aside by: its text too, as another text of it did not fail."""
+    return f"{d[0]} {d[2]}"
+
+
+def _set_size(name: str, size: int | None, aside: tuple[str, str, str] | None = None) -> None:
     pace = _pace()
     pace["size"].pop(name, None)
     if size:
         pace["size"][name] = size
     if aside:
-        pace["aside"][aside] = time.time()
+        pace["aside"] = {k: t for k, t in pace["aside"].items() if k.split()[0] != aside[0]} | {_text(aside): time.time()}
     _write("sorting-pace.json", pace)
 
 
-def _put_back(docs_: list[str]) -> None:
+def _put_back(due: list[tuple[str, str, str]]) -> None:
     pace = _pace()
-    if any([pace["aside"].pop(doc, None) for doc in docs_]):
+    if any([pace["aside"].pop(_text(d), None) for d in due]):
         _write("sorting-pace.json", pace)
 
 

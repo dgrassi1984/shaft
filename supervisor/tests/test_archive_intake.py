@@ -20,8 +20,9 @@ class Base(test_archive.Base):
         super().setUp()
         intake._last = ""
         archive._told.clear()
+        self.enterContext(mock.patch.object(intake, "BUDGET_S", 30))           # however loaded this Mac is
 
-    def fill(self, budget=30):
+    def fill(self, budget=None):
         intake._next.clear()
         intake.fill(budget)
 
@@ -235,6 +236,58 @@ class FillTest(Base):
         archive._versions = meanwhile
         intake._follow("wisp", archive.generation("wisp"), time.monotonic() + 30)
         self.assertEqual((set(self.of("wisp")), self.section_of("a.md")), ({"a.md"}, sec))
+
+    def deciding(self, on, when, scan):
+        """`scan` runs, and the operator says it of b.md right before it writes, as `when` is reached."""
+        decide = lambda: intake.leave_out("wisp", "document", "b.md", on)      # noqa: E731
+        real, done = getattr(*when), []
+
+        def meanwhile(*args, **kw):
+            if not done:
+                done.append(1)
+                decide()
+            return real(*args, **kw)
+        with mock.patch.object(*when, meanwhile):
+            scan()
+        self.assertEqual(done, [1])
+
+    def followed_while(self, on):
+        self.doc("# Notes\n", "a.md")
+        self.fill()
+        doc = self.of("wisp")["a.md"]["id"]
+        self.file("a.md").rename(self.file("b.md"))
+        self.deciding(on, (archive, "_versions"), lambda: intake._follow("wisp", archive.generation("wisp"), time.monotonic() + 30))
+        self.assertEqual({p: d["id"] for p, d in self.of("wisp").items()}, {"a.md": doc})
+        self.fill()
+
+    def test_a_file_left_out_while_it_is_followed_stays_out(self):
+        self.followed_while(True)
+        self.assertEqual((set(self.of("wisp")), self.why()), ({"a.md"}, {"b.md": "left_out"}))
+
+    def test_a_file_let_in_while_it_is_followed_enters_as_its_own(self):
+        self.followed_while(False)
+        self.assertEqual((set(self.of("wisp")), self.why()), ({"a.md", "b.md"}, {}))
+
+    def test_what_the_operator_says_while_a_doubt_is_written_wins(self):
+        """Of a moved file, and of one that may be a document that is out."""
+        self.shared("# Notes\n")
+        self.file("a.md").rename(self.file("b.md"))
+        self.deciding(False, (intake, "known"), lambda: intake._follow("wisp", archive.generation("wisp"), time.monotonic() + 30))
+        self.assertEqual(self.why(), {})
+        self.fill()
+        self.assertIn("b.md", self.of("wisp"))
+
+    def test_what_the_operator_lets_in_while_it_is_compared_enters(self):
+        self.doc("# Notes\n", "a.md")
+        self.fill()
+        intake.leave_out("wisp", "document", "a.md", True, trash=True)
+        self.doc("# Notes\n", "b.md")
+        gen, new = archive.generation("wisp"), next(d for d in archive.docs.listing("wisp") if d["path"] == "b.md")
+        out = intake.outside("wisp", gen)
+        self.deciding(False, (intake.doc_history, "rows"), lambda: self.assertFalse(intake.known("wisp", gen, new, out)))
+        self.assertIsNone(self.why().get("b.md"))
+        self.fill()
+        self.assertIn("b.md", self.of("wisp"))
 
     def test_an_archive_from_before_asks_too_when_nothing_else_is_to_enter(self):
         self.instance("moth")

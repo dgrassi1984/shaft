@@ -11,7 +11,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from supervisor import archive, archive_about as about, archive_access as aa, archive_intake as intake, archive_sort as sort, core
+from supervisor import archive, doc_history, archive_about as about, archive_access as aa, archive_intake as intake, archive_sort as sort, core
 from supervisor.tests import test_archive_intake
 
 ASK = sort._ask
@@ -393,7 +393,7 @@ class PaceTest(Base):
         down = sort.cloudllm.CloudError(502, "cloud model call failed: HTTP 503: busy")
         with archive._db() as db:
             order = sorted(sort._due(db, "wisp"), key=lambda d: d[1] != "3.md")
-        sort._write("sorting-pace.json", {**sort._pace(), "aside": {d[0]: self.now + n for n, d in enumerate(order)}})
+        sort._write("sorting-pace.json", {**sort._pace(), "aside": {sort._text(d): self.now + n for n, d in enumerate(order)}})
         with mock.patch.object(sort.cloudllm, "complete", side_effect=down):
             self.go_on(8, sort.REST_S)
         self.go_on(60, sort.REST_S)
@@ -433,6 +433,26 @@ class PaceTest(Base):
         self.assertEqual(sort.state()["minutes"], calls * 12 * 60)
         with mock.patch.object(core, "paused", return_value=True):
             self.assertIsNone(sort.state()["minutes"])
+
+    def test_another_text_begins_its_tries_anew(self):
+        """Also of one set aside: its new text was never asked about."""
+        self.refusing("3.md", None)
+        with archive._db(write=True) as db:
+            doc, _, sha = next(d for d in sort._due(db, "wisp") if d[1] == "3.md")
+            for _ in range(sort.TRIES - 1):
+                sort._keep(db, doc, sha, None, "openrouter")
+            self.assertEqual(sort.rows(db)[doc]["tries"], sort.TRIES - 1)
+        sort._set_size("wisp", None, (doc, "3.md", sha))
+        self.doc("another text altogether\n", "3.md")
+        doc_history.observe("wisp", {"3.md": archive.docs.digest("wisp", "3.md")})
+        archive._taken.clear()
+        archive.sync("wisp")
+        with archive._db(write=True) as db:
+            new = next(d for d in sort._due(db, "wisp") if d[0] == doc)
+            self.assertNotIn(sort._text(new), sort._pace()["aside"])
+            sort._keep(db, doc, new[2], None, "openrouter")
+            row = sort.rows(db)[doc]
+        self.assertEqual((row["sha"], row["tries"], row["rules"]), (new[2], 1, 0))
 
     def test_while_the_model_is_down_no_document_is_given_up(self):
         down = sort.cloudllm.CloudError(502, "cloud model call failed: HTTP 503: busy")
