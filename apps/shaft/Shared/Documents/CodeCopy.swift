@@ -1,4 +1,5 @@
 import Foundation
+import SHAFTKit
 import WebKit
 
 /// Copy on the code blocks of an artifact's page and of a document in the editor's read mode, as the chat's have. The
