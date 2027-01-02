@@ -35,6 +35,52 @@ class LeftFoldersTest(unittest.TestCase):
             self.assertEqual({p.name for p in Path(tmp).iterdir()}, {p.name for p in (held, fresh, other, link)})
 
 
+class PressValidationTest(unittest.TestCase):
+    def test_trial_timeout_keeps_the_successful_read(self):
+        found = {"boxes": True, "publication": False, "items": [{"text": "Milk", "done": False}]}
+        draw = mock.Mock(side_effect=page_draw.NotDrawn("the page took too long"))
+        self.assertEqual(page_draw._trial(draw, "", "{}", found), {**found, "tickable": False})
+        draw.assert_called_once_with("", "{}", "press", "Milk")
+
+    def test_press_checks_state_limits_and_cannot_write_the_publication_key(self):
+        rows = [{"label": "Milk", "text": "Milk", "done": False}]
+        for edits in ([["shaft.widget", "remove", None]], [["milk\n", "set", "true"]],
+                      [["milk", "set", "1e309"]], [["milk", "set", json.dumps("x" * artifacts.MAX_STATE)]],
+                      [[str(i), "set", "true"] for i in range(artifacts.MAX_STATE_KEYS + 1)]):
+            with self.subTest(key=edits[0][0]):
+                draw = mock.Mock(return_value={"rows": rows, "boxes": True, "published": False,
+                                               "proposed": False, "edits": edits})
+                with self.assertRaises(page_draw.NotTicked):
+                    page_draw._press(draw, "", "{}", "Milk")
+                draw.assert_called_once()
+
+    def test_press_reopens_with_just_the_staged_edits(self):
+        milk = {"label": "Milk", "text": "Milk", "done": False}
+        bread = {"label": "Bread", "text": "Bread", "done": False}
+        before = {"rows": [milk, bread], "boxes": True, "published": False, "proposed": False,
+                  "edits": [["milk", "set", "true"], ["old", "remove", None]]}
+        after = {"rows": [bread, {**milk, "done": True}], "boxes": True, "publication": False}
+        draw = mock.Mock(side_effect=[before, after])
+        state = '{"old":true,"number":9007199254740993}'
+        kept = '{"number":9007199254740993,"milk":true}'
+        self.assertEqual(page_draw._press(draw, "", state, "Milk"), (kept, after))
+        self.assertEqual(draw.call_args_list, [mock.call("", state, "press", "Milk"), mock.call("", kept, "verify")])
+
+    def test_bad_rows_or_press_edits_are_not_drawn(self):
+        cases = [
+            ("read", {"boxes": True, "published": None, "publication": False, "text": "", "items": [None]}),
+            ("read", {"boxes": True, "published": None, "publication": False, "text": "",
+                      "items": [{"text": "Milk", "done": 1}]}),
+            ("press", {"boxes": True, "published": False, "proposed": False, "rows": [],
+                       "edits": [["milk", "set", {"milk": True}]]}),
+            ("verify", {"boxes": True, "published": None, "publication": False, "text": "",
+                        "items": [], "rows": [{"text": "Milk", "done": True}]}),
+        ]
+        for mode, answer in cases:
+            with self.subTest(mode=mode, answer=answer), self.assertRaises(page_draw.NotDrawn):
+                page_draw._checked_answer(answer, mode)
+
+
 class PageDrawTest(unittest.TestCase):
     def setUp(self):
         # A gate copy is inside the main checkout. A linked worktree points to its Git directory.
@@ -62,6 +108,19 @@ class PageDrawTest(unittest.TestCase):
         (self.folder / "index.html").write_text(html)
         shown = artifacts.page("example", "shopping")
         return page_draw.read(shown["html"], artifacts.state("example", "shopping"))
+
+    def checklist(self, press, bread="Bread"):
+        (self.folder / "index.html").write_text(f"""
+            <ul><li><input type="checkbox" id="milk">Milk</li>
+            <li><input type="checkbox" id="bread">{bread}</li></ul>
+            <script>(async () => {{
+                const state = await SHAFT.state.get();
+                milk.checked = !!state.milk;
+                document.querySelector('#bread').checked = !!state.bread;
+                milk.onchange = async () => {{ {press} }};
+            }})();</script>
+        """)
+        return artifacts.page("example", "shopping")["html"]
 
     def assert_items(self, found):
         self.assertEqual(found["items"], [{"text": "Milk", "done": False}, {"text": "Bread", "done": True}])
@@ -109,7 +168,9 @@ class PageDrawTest(unittest.TestCase):
         """))
 
     def test_struck_through_list_item_is_finished(self):
-        self.assert_items(self.draw("<ul><li>Milk</li><li><s>Bread</s></li></ul>"))
+        found = self.draw("<ul><li>Milk</li><li><s>Bread</s></li></ul>")
+        self.assert_items(found)
+        self.assertFalse(found["tickable"])
 
     def test_hidden_checkbox_in_a_visible_custom_row_counts(self):
         self.assert_items(self.draw("""
@@ -124,16 +185,61 @@ class PageDrawTest(unittest.TestCase):
             <title>Shopping</title><h1>Shopping</h1>
             <p>Milk and Bread.</p><button>Refresh</button>
         """)
-        self.assertEqual(found, {"published": None, "text": "Milk and Bread.", "items": []})
+        self.assertEqual(found, {"published": None, "publication": False, "boxes": False, "tickable": False,
+                                 "text": "Milk and Bread.", "items": []})
 
     def test_empty_page(self):
         self.assertEqual(self.draw("<title>Shopping</title><body></body>"),
-                         {"published": None, "text": "", "items": []})
+                         {"published": None, "publication": False, "boxes": False, "tickable": False,
+                          "text": "", "items": []})
 
     def test_widget_publication_is_captured(self):
-        found = self.draw('<script>SHAFT.widget({text: "Shopping"});</script><p>Milk</p>')
+        found = self.draw('<script>SHAFT.widget({text: "Shopping"});</script>'
+                          '<ul><li><input type="checkbox">Milk</li></ul>')
         self.assertEqual(json.loads(found["published"]), {"text": "Shopping"})
+        self.assertFalse(found["tickable"])
         self.assertFalse((self.folder / "widget.json").exists())
+
+    def test_press_stages_multiple_keys_and_reads_the_saved_list(self):
+        html = self.checklist("""
+            await SHAFT.state.set('milk', true);
+            await SHAFT.state.set('bread', true);
+            await SHAFT.state.remove('old');
+        """)
+        state = '{"milk":false,"bread":true,"old":true,"number":9007199254740993}'
+        self.assertTrue(page_draw.read(html, state)["tickable"])
+        kept, after = page_draw.tick(html, state, "Milk")
+        self.assertEqual(json.loads(kept), {"milk": True, "bread": True, "number": 9007199254740993})
+        self.assertEqual(after["items"], [{"text": name, "done": True} for name in ("Milk", "Bread")])
+        self.assertFalse(after["tickable"])
+        self.assertFalse((self.folder / "state.json").exists())
+
+    def test_press_without_a_save(self):
+        html = self.checklist("")
+        self.assertFalse(page_draw.read(html, "{}")["tickable"])
+        with self.assertRaises(page_draw.NotTicked):
+            page_draw.tick(html, "{}", "Milk")
+
+    def test_press_cannot_send_a_proposal_or_publish_a_widget(self):
+        for side_effect in ("await SHAFT.propose('Milk')", "await SHAFT.widget({text: 'Milk'})"):
+            with self.subTest(side_effect=side_effect):
+                html = self.checklist("await SHAFT.state.set('milk', true); " + side_effect)
+                self.assertFalse(page_draw.read(html, "{}")["tickable"])
+                with self.assertRaises(page_draw.NotTicked):
+                    page_draw.tick(html, "{}", "Milk")
+
+    def test_duplicate_text_includes_done_items(self):
+        html = self.checklist("await SHAFT.state.set('milk', true);", bread="Milk")
+        state = '{"bread":true}'
+        self.assertFalse(page_draw.read(html, state)["tickable"])
+        with self.assertRaises(page_draw.Changed):
+            page_draw.tick(html, state, "Milk")
+
+    def test_press_cannot_change_another_row(self):
+        html = self.checklist("await SHAFT.state.set('milk', true); await SHAFT.state.set('bread', true);")
+        self.assertFalse(page_draw.read(html, "{}")["tickable"])
+        with self.assertRaises(page_draw.NotTicked):
+            page_draw.tick(html, "{}", "Milk")
 
     def test_a_page_read_sends_and_keeps_nothing(self):
         found = self.draw("""<p id="said"></p><script>(async () => {

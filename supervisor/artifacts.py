@@ -1441,6 +1441,31 @@ DRAWN_S = 25 * 60                         # less than a widget's 30 minutes: a p
 FAILED_S = 5 * 60                         # a page that cannot be read costs seconds of the one browser
 
 
+def _widget_rev(version: str, digest: str) -> str:
+    return f"{version}.{digest}"
+
+
+def _remember_draw(name: str, s: str, version: str, digest: str, result: dict | str) -> None:
+    with _drawn_lock:
+        _drawn[(name, s)] = (version, digest, time.monotonic(), result)
+        _drawn.move_to_end((name, s))
+        while len(_drawn) > DRAWN_COUNT:
+            _drawn.popitem(last=False)
+
+
+def _drawn_summary(found: dict, version: str, digest: str) -> dict:
+    summary = None
+    if found.get("published") is not None:
+        with contextlib.suppress(Invalid):
+            summary = _widget_summary(found["published"])
+    if summary:
+        return summary
+    summary = _checked_summary({"items": found["items"]} if found.get("items") else {"text": found.get("text", "")})
+    if found.get("tickable") and found.get("published") is None:
+        summary["rev"] = _widget_rev(version, digest)
+    return summary
+
+
 def _draw_widget(name: str, s: str, version: str) -> dict:
     """What the page shows, as a summary: its own (SHAFT.widget) when it gives one. Read again only when the page or its
     saved state changed, or after DRAWN_S (FAILED_S when it could not be read). Raise page_draw.NotDrawn."""
@@ -1458,28 +1483,21 @@ def _draw_widget(name: str, s: str, version: str) -> dict:
             return hit[3]
     shown = page(name, s)
 
-    def remember(result: dict | str) -> None:
-        with _drawn_lock:
-            _drawn[(name, s)] = (shown["version"], rev, time.monotonic(), result)
-            _drawn.move_to_end((name, s))
-            while len(_drawn) > DRAWN_COUNT:
-                _drawn.popitem(last=False)
-
     try:
         found = page_draw.read(shown["html"], kept)
+        result = _drawn_summary(found, shown["version"], rev)
     except (page_draw.NoBrowser, page_draw.Busy):
         raise
     except page_draw.NotDrawn as e:
-        remember(str(e))
+        _remember_draw(name, s, shown["version"], rev, str(e))
         raise
-    summary = None
-    if found.get("published") is not None:
-        with contextlib.suppress(Invalid):
-            summary = _widget_summary(found["published"])
-    if not summary:                       # nothing, or {} from a page that had not its list yet
-        summary = _checked_summary({"items": found["items"]} if found.get("items") else {"text": found.get("text", "")})
-    remember(summary)
-    return summary
+    except Invalid as e:
+        _remember_draw(name, s, shown["version"], rev, str(e))
+        raise page_draw.NotDrawn(str(e)) from None
+    if shown.get("source") != PAGE:
+        result.pop("rev", None)
+    _remember_draw(name, s, shown["version"], rev, result)
+    return result
 
 
 def widget_reads(name: str, s: str) -> bool:
@@ -1552,26 +1570,123 @@ def set_widget(name: str, s: str, value_json=None, *, remove: bool = False) -> t
         os.close(fd)
 
 
+def tick_widget(name: str, s: str, text: str, rev: str) -> tuple[str, dict, float]:
+    """Keep a verified widget press if its page, saved state and source still match."""
+    from . import page_draw
+
+    def current(fd: int) -> tuple[dict, str]:
+        found = summary(name, s)
+        if not found or found.get("source") != PAGE:
+            raise page_draw.Changed("The page changed.")
+        try:
+            kept = _state_text(_load_state(fd, s))
+        except Refused:
+            raise page_draw.Changed("The page's state changed.") from None
+        if _widget_rev(found["version"], state_digest(kept)) != rev:
+            raise page_draw.Changed("The page or its state changed.")
+        changed = found["mtime"]
+        with contextlib.suppress(FileNotFoundError):
+            changed = max(changed, os.stat(STATE, dir_fd=fd, follow_symlinks=False).st_mtime)
+        published, mtime, problem = _read_widget(fd)
+        if problem or (published is not None and mtime >= changed):
+            raise page_draw.Changed("The widget summary changed.")
+        return found, kept
+
+    try:
+        fd = _dir_fd(name, s)
+    except (OSError, UnsafePath):
+        raise page_draw.Changed("The page changed.") from None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        found, kept = current(fd)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        try:
+            shown = page(name, s)
+        except Refused:
+            raise page_draw.Changed("The page changed.") from None
+        if shown.get("source") != PAGE or shown["version"] != found["version"]:
+            raise page_draw.Changed("The page changed.")
+        saved, drawn = page_draw.tick(shown["html"], kept, text)
+        digest = state_digest(saved)
+        try:
+            result = _drawn_summary(drawn, shown["version"], digest)
+        except Invalid as e:
+            raise page_draw.NotDrawn(str(e)) from None
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            live = _dir_fd(name, s)
+        except (OSError, UnsafePath):
+            raise page_draw.Changed("The page changed.") from None
+        try:
+            if not os.path.samestat(os.fstat(fd), os.fstat(live)):
+                raise page_draw.Changed("The page folder changed.")
+        finally:
+            os.close(live)
+        found, _ = current(fd)
+        _replace_json(fd, s, STATE, saved.encode())
+        updated = max(found["mtime"], time.time())
+        with contextlib.suppress(OSError):
+            updated = max(found["mtime"], os.stat(STATE, dir_fd=fd, follow_symlinks=False).st_mtime)
+        _remember_draw(name, s, shown["version"], digest, result)
+        return found["title"], result, updated
+    finally:
+        os.close(fd)
+
+
+def _check_state_key(key) -> None:
+    if not isinstance(key, str) or not key or len(key) > STATE_KEY_MAX or any(ord(c) < 32 for c in key):
+        raise Invalid(f"a key is a string of 1 to {STATE_KEY_MAX} characters, no control characters")
+
+
+def _state_value(value_json) -> object:
+    if not isinstance(value_json, str):
+        raise Invalid("the value must come as JSON text")
+    try:
+        if len(value_json.encode()) > MAX_STATE:
+            raise Invalid(f"the value is more than {_kb(MAX_STATE)}: a page keeps at most that")
+        return json.loads(value_json, parse_constant=_no_constant)
+    except RecursionError:
+        raise Invalid("the value is nested too deeply") from None
+    except ValueError as e:
+        raise Invalid(f"the value is not JSON: {e}") from None
+
+
+def _limited_state(value: dict) -> str:
+    if len(value) > MAX_STATE_KEYS:
+        raise Invalid(f"a page keeps at most {MAX_STATE_KEYS} keys")
+    text = _state_text(value)
+    size = len(text.encode())
+    if size > MAX_STATE:
+        raise Invalid(f"the state would be {_kb(size)}: a page keeps at most {_kb(MAX_STATE)}")
+    return text
+
+
+def _pressed_state(kept: str, edits: list) -> str:
+    """Apply just the press writes to the original state, keeping untouched JSON values intact."""
+    state = json.loads(kept)
+    for key, op, value_json in edits:
+        _check_state_key(key)
+        if key == WIDGET_KEY:
+            raise Invalid("A tick cannot publish a widget summary.")
+        if op == "remove":
+            state.pop(key, None)
+        else:
+            value = _state_value(value_json)
+            _state_text({key: value})
+            state[key] = value
+    return _limited_state(state)
+
+
 def set_state(name: str, s: str, key, value_json=None, *, remove: bool = False) -> str:
     """Keep `value_json` (the JSON text of one value) under `key` in the page's state, or drop the key (`remove`);
     the whole state after it, as `state` gives it. One writer at a time (a lock on the folder), the file replaced whole:
     two devices setting different keys both keep theirs."""
     if key == WIDGET_KEY:
         return set_widget(name, s, value_json, remove=remove)[0]
-    if not isinstance(key, str) or not key or len(key) > STATE_KEY_MAX or any(ord(c) < 32 for c in key):
-        raise Invalid(f"a key is a string of 1 to {STATE_KEY_MAX} characters, no control characters")
+    _check_state_key(key)
     value = None
     if not remove:
-        if not isinstance(value_json, str):
-            raise Invalid("the value must come as JSON text")
-        if len(value_json.encode()) > MAX_STATE:
-            raise Invalid(f"the value is more than {_kb(MAX_STATE)}: a page keeps at most that")
-        try:
-            value = json.loads(value_json, parse_constant=_no_constant)
-        except RecursionError:
-            raise Invalid("the value is nested too deeply") from None
-        except ValueError as e:
-            raise Invalid(f"the value is not JSON: {e}") from None
+        value = _state_value(value_json)
         _state_text({key: value})         # 1e309 reads as infinity, which JSON cannot say back: refused here
     fd = _state_dir(name, s)
     try:
@@ -1583,13 +1698,8 @@ def set_state(name: str, s: str, key, value_json=None, *, remove: bool = False) 
             now.pop(key)
         else:
             now[key] = value
-        if len(now) > MAX_STATE_KEYS:
-            raise Invalid(f"a page keeps at most {MAX_STATE_KEYS} keys")
-        text = _state_text(now)
-        data = text.encode()
-        if len(data) > MAX_STATE:
-            raise Invalid(f"the state would be {_kb(len(data))}: a page keeps at most {_kb(MAX_STATE)}")
-        _replace_json(fd, s, STATE, data)
+        text = _limited_state(now)
+        _replace_json(fd, s, STATE, text.encode())
         return text
     finally:
         os.close(fd)

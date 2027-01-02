@@ -3126,13 +3126,38 @@ def _widget(req: Request, instance: str) -> Response:
         summary = web_md.widget_summary(source) if source is not None else {}
         problem = "The document is too big to show." if digest == "too-big" else ""
         reason = "" if problem or summary.get("text") or "items" in summary else "empty"
+    return _widget_response(kind, title, summary, mtime, problem, reason)
+
+
+def _widget_response(kind: str, title: str, summary: dict, mtime: float | None,
+                     problem: str = "", reason: str = "") -> Response:
     items = summary.get("items")
     open_items = [item["text"] for item in items or [] if not item.get("done", False)]
     done_items = [item["text"] for item in items or [] if item.get("done", False)]
+    rev = summary.get("rev", "")
     return _json(200, {"kind": kind, "title": title, "text": summary.get("text", ""), "items": open_items[:12],
                        "done_items": done_items[:12], "open": len(open_items) if items is not None else None,
                        "done": len(done_items) if items is not None else None,
-                       "updated": stamp(mtime), "problem": problem, "reason": reason})
+                       "updated": stamp(mtime), "problem": problem, "reason": reason,
+                       "tickable": bool(rev), "rev": rev})
+
+
+def _widget_tick(req: Request, n: str) -> Response:
+    from . import artifacts, page_draw
+    data = _body(req)
+    slug, text, rev = _str(data, "slug"), _str(data, "text"), _str(data, "rev")
+    if not artifacts.SLUG.fullmatch(slug):
+        raise Refusal(400, "bad_request", "Invalid artifact slug.")
+    try:
+        title, summary, mtime = artifacts.tick_widget(n, slug, text, rev)
+    except page_draw.Changed as e:
+        raise Refusal(409, "changed", str(e)) from None
+    except (page_draw.NotTicked, artifacts.Refused, OSError) as e:
+        raise Refusal(409, "not_ticked", str(e)) from None
+    except page_draw.NotDrawn as e:
+        raise Refusal(503, "not_drawn", f"The page could not be read: {e}.") from None
+    apns.refresh_widgets()
+    return _widget_response("artifact", title, summary, mtime)
 
 
 def artifact_message(n: str, login: str, data: dict, surface: dict) -> dict:
@@ -5949,6 +5974,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/artifacts/{N}/word", {"GET": _artifact_word, "POST": _artifact_word}),
     (rf"/artifacts/{N}/state", {"GET": _artifact_state, "POST": _artifact_state}),
     (r"/widget/(?P<instance>[A-Za-z0-9_-]+)", {"GET": _widget}),
+    (rf"/widget/{N}/tick", {"POST": _widget_tick}),
     (rf"/artifacts/{N}/message", {"POST": _artifact_message}),
     (rf"/artifacts/{N}/deck", {"GET": deck_route, "POST": deck_route}),
     (rf"/artifacts/{N}/deck/(?P<action>versions|version)", {"GET": deck_route}),

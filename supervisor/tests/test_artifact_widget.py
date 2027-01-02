@@ -14,6 +14,7 @@ from supervisor.tests import test_app_api
 class WidgetTest(test_app_api.AppTest):
     endpoint = "/app/v1/widget/wisp"
     widget_url = endpoint + "?slug=wish"
+    tick_url = endpoint + "/tick"
     state_url = "/app/v1/artifacts/wisp/state?slug=wish"
 
     def setUp(self):
@@ -41,13 +42,86 @@ class WidgetTest(test_app_api.AppTest):
         return self.get(self.state_url, method="POST",
                         data={"slug": "wish", "op": "set", "key": "checked", "json": json.dumps(value)})
 
+    def tick_data(self):
+        drawn = {"items": [{"text": "Milk", "done": False}], "tickable": True}
+        with mock.patch.object(page_draw, "read", return_value=drawn):
+            widget = self.get(self.widget_url)
+        self.assertTrue(widget["tickable"])
+        self.assertEqual(widget["items"], ["Milk"])
+        return {"slug": "wish", "text": "Milk", "rev": widget["rev"]}
+
+    def test_tick_commits_all_edits_once_and_returns_the_current_widget(self):
+        path = self.page / "state.json"
+        path.write_text('{"old":true}')
+        data = self.tick_data()
+        drawn = {"items": [{"text": "Milk", "done": True}], "tickable": False}
+        saved = '{"checked":true,"count":1}'
+        replace = artifacts._replace_json
+
+        def replace_once(fd, slug, leaf, value):
+            self.assertEqual(path.read_text(), '{"old":true}')
+            replace(fd, slug, leaf, value)
+
+        with mock.patch.object(page_draw, "tick", return_value=(saved, drawn)) as tick, \
+                mock.patch.object(artifacts, "_replace_json", side_effect=replace_once) as write:
+            answer = self.get(self.tick_url, method="POST", data=data)
+        write.assert_called_once()
+        self.assertEqual(write.call_args.args[2:], ("state.json", saved.encode()))
+        self.assertEqual(tick.call_args.args[1:], ('{"old":true}', "Milk"))
+        self.assertEqual(path.read_text(), saved)
+        self.assertEqual((answer["items"], answer["done_items"], answer["tickable"], answer["rev"]),
+                         ([], ["Milk"], False, ""))
+        self.assertEqual(answer, self.get(self.widget_url))
+        apns.refresh_widgets.assert_called_once_with()
+        self.assertFalse(self.file.exists())
+
+    def test_tick_rejects_stale_page_or_state_before_press(self):
+        data = self.tick_data()
+        with mock.patch.object(page_draw, "tick") as tick:
+            self.index.write_text("<title>Shopping</title>")
+            self.error(self.api(self.tick_url, "POST", data), 409, "changed")
+            data = self.tick_data()
+            self.save_checked(False)
+            self.error(self.api(self.tick_url, "POST", data), 409, "changed")
+        tick.assert_not_called()
+
+    def test_tick_rechecks_state_under_the_writer_lock(self):
+        data = self.tick_data()
+
+        def concurrent_save(*_):
+            self.save_checked(False)
+            apns.refresh_widgets.reset_mock()
+            return '{"checked":true}', {"items": [{"text": "Milk", "done": True}]}
+
+        with mock.patch.object(page_draw, "tick", side_effect=concurrent_save):
+            self.error(self.api(self.tick_url, "POST", data), 409, "changed")
+        self.assertEqual((self.page / "state.json").read_text(), '{"checked":false}')
+        apns.refresh_widgets.assert_not_called()
+
+    def test_tick_refusals_do_not_write_or_refresh(self):
+        data = self.tick_data()
+        cases = [(page_draw.Changed, 409, "changed"), (page_draw.NotTicked, 409, "not_ticked"),
+                 (page_draw.NoBrowser, 503, "not_drawn"), (page_draw.Busy, 503, "not_drawn"),
+                 (page_draw.NotDrawn, 503, "not_drawn")]
+        for refusal, status, code in cases:
+            with self.subTest(code=code), mock.patch.object(page_draw, "tick", side_effect=refusal("Milk")):
+                self.error(self.api(self.tick_url, "POST", data), status, code)
+        self.assertFalse((self.page / "state.json").exists())
+        self.assertFalse(self.file.exists())
+        apns.refresh_widgets.assert_not_called()
+
+    def test_tick_requires_a_paired_bearer_and_string_fields(self):
+        data = self.tick_data()
+        self.error(self.api(self.tick_url, "POST", data, bearer=False), 401, "unpaired")
+        self.error(self.api(self.tick_url, "POST", {**data, "text": []}), 400, "bad_request")
+
     @mock.patch.object(page_draw, "read", return_value={"items": [{"text": "Milk", "done": False},
                                                                   {"text": "Bread", "done": True}]})
     def test_page_without_widget_file_shows_the_drawn_list(self, read):
         self.assertEqual(self.get(self.widget_url),
                          {"kind": "artifact", "title": "Wishlist", "text": "", "items": ["Milk"],
                           "done_items": ["Bread"], "open": 1, "done": 1,
-                          "updated": app_api.stamp(self.index.stat().st_mtime), "problem": "", "reason": ""})
+                          "updated": app_api.stamp(self.index.stat().st_mtime), "problem": "", "reason": "", "tickable": False, "rev": ""})
         read.assert_called_once()
         self.assertEqual(read.call_args.args[1], "{}")
         self.assertFalse(self.file.exists())
@@ -57,7 +131,7 @@ class WidgetTest(test_app_api.AppTest):
         self.assertEqual(self.get(self.widget_url),
                          {"kind": "artifact", "title": "Wishlist", "text": "Milk and Bread.", "items": [],
                           "done_items": [], "open": None, "done": None,
-                          "updated": app_api.stamp(self.index.stat().st_mtime), "problem": "", "reason": ""})
+                          "updated": app_api.stamp(self.index.stat().st_mtime), "problem": "", "reason": "", "tickable": False, "rev": ""})
 
     @mock.patch.object(page_draw, "read")
     def test_page_publication_wins_when_valid(self, read):
@@ -65,10 +139,12 @@ class WidgetTest(test_app_api.AppTest):
             with self.subTest(published=published):
                 artifacts._drawn.clear()
                 read.return_value = {"published": published, "text": "Milk"}
-                self.assertEqual(self.get(self.widget_url)["text"], expected)
+                got = self.get(self.widget_url)
+                self.assertEqual((got["text"], got["tickable"], got["rev"]), (expected, False, ""))
 
     def test_empty_page_and_document_and_page_without_a_browser(self):
-        self.assertEqual(self.get(self.widget_url)["reason"], "no_browser")
+        got = self.get(self.widget_url)
+        self.assertEqual((got["reason"], got["tickable"], got["rev"]), ("no_browser", False, ""))
         with mock.patch.object(page_draw, "read", return_value={"text": "", "items": []}):
             self.assertEqual(self.get(self.widget_url)["reason"], "empty")
         (self.root / "docs" / "shop.md").write_text("")
@@ -206,7 +282,7 @@ class WidgetTest(test_app_api.AppTest):
         self.assertEqual(self.get(self.endpoint + "?slug=wish"),
                          {"kind": "artifact", "title": "Wishlist", "text": "Shopping today", "items": ["Milk"],
                           "done_items": ["Bread"], "open": 1, "done": 1,
-                          "updated": app_api.stamp(self.file.stat().st_mtime), "problem": "", "reason": ""})
+                          "updated": app_api.stamp(self.file.stat().st_mtime), "problem": "", "reason": "", "tickable": False, "rev": ""})
         after = artifacts.summary("wisp", "wish")
         self.assertEqual((after["version"], after["mtime"]), (before["version"], before["mtime"]))
         apns.refresh_widgets.reset_mock()
@@ -279,7 +355,7 @@ class WidgetTest(test_app_api.AppTest):
                          {"kind": "document", "title": "Groceries", "text": "",
                           "items": ["Milk", *[f"Item {i}" for i in range(11)]],
                           "done_items": ["Bread", *[f"Bread {i}" for i in range(11)]], "open": 16, "done": 16,
-                          "updated": app_api.stamp(doc.stat().st_mtime), "problem": "", "reason": ""})
+                          "updated": app_api.stamp(doc.stat().st_mtime), "problem": "", "reason": "", "tickable": False, "rev": ""})
 
     def test_artifact_rename_and_delete_refresh_the_widget(self):
         self.get("/app/v1/artifacts/wisp/rename", method="POST", data={"slug": "wish", "title": "Groceries"})
@@ -317,7 +393,7 @@ class WidgetTest(test_app_api.AppTest):
                 before = artifacts.summary("wisp", slug)
                 self.assertEqual(self.get(url), {"kind": "artifact", "title": title, "text": "", "items": [],
                                                  "done_items": [], "open": None, "done": None, "updated": None,
-                                                 "problem": "", "reason": "no_summary"})
+                                                 "problem": "", "reason": "no_summary", "tickable": False, "rev": ""})
                 path = self.page.parent / slug / "widget.json"
                 path.write_text('{"text":"Milk"}')
                 os.utime(path, (before["mtime"] + 60, before["mtime"] + 60))

@@ -2380,6 +2380,9 @@ The response has `kind` (`artifact` or `document`), `title` (the operator's name
 (counts across the whole summary list, both null when there is no list). It also has `updated` (the source's
 modification time, or null), `problem` (empty when all is well), and `reason`. For a summary read from a drawn
 page, `updated` is the later modification time of the page and its saved state.
+`tickable` is true when the server read an open checkbox from an HTML page and a trial press worked.
+Only then does `rev` contain the page version and saved state digest. Otherwise `tickable` is false and `rev`
+is empty. Published summaries, struck-through lists and documents have no widget ticks.
 `reason` is `"empty"` for a page or Markdown source with no content to show, `"no_browser"` when the page needs
 to be read and shared headless Chromium is missing, and `"no_summary"` for a deck or Word artifact without a
 widget file. It is `""` when there is summary content or a `problem`.
@@ -2401,7 +2404,7 @@ disk gives a `problem` and no summary text or items.
 
 For `index.html`, the server reads the assembled page if `widget.json` is absent or older than the page or its
 saved state. It runs the page in shared headless Chromium (`shaft browser install`) in a temporary sandbox with
-no network. The page sees a copy of its saved state. Writes made during this read are discarded. The server
+no network. The page sees a copy of its saved state. Reads and trial presses leave the saved state as it was. The server
 uses a valid `SHAFT.widget` publication first. Otherwise it looks for visible
 checklist or table rows, stacked checkbox labels, or a list with struck-through items. If there are no such
 items, it uses the page's text. The derived summary takes up to 500 items of 200 characters each or 300
@@ -2409,13 +2412,29 @@ characters of text. What it reads takes the place of a stale widget file in the 
 was. Without the shared browser a stale widget file is still used.
 
 The server waits for the page to stop changing. A page that still shows little but a loading line after 3.5
-seconds counts as not drawn. The server allows 6 seconds for a draw, including waiting for the browser's turn. A successful read can be
+seconds counts as not drawn. The server allows 6 seconds for a draw, including waiting for the browser's turn
+and trying a press on a fresh copy. A trial works when the press saves state and reopening with that state
+shows the item done with all other items unchanged. If the trial fails or runs out of time, the read can
+still succeed with `tickable: false`. A successful read can be
 reused for up to 25 minutes while the page version and saved state stay the same. A failed one is not tried again
 for 5 minutes, unless one of them changes.
 
 Documents and Markdown artifacts without a widget file use their task items or the first paragraph, up to 300
 characters of plain text. Their `updated` is the Markdown file's modification time. A Markdown artifact over 256 KB
 gives a `problem` instead. A document that cannot be read whole, even on a second try, gives `409 refused`.
+
+### 10.8.1c `POST /app/v1/widget/<n>/tick`
+
+Send `{"slug", "text", "rev"}` with the usual app bearer. Use the open item text and revision from the widget
+response. The server presses the matching checkbox in the page sandbox and reopens the page to verify the result.
+It saves all state edits together, subject to the limits in §10.8.1, and requests a widget refresh. The response
+has the same fields as the widget GET for that slug.
+
+`409 changed` means the page, state or widget source changed, or the text no longer names exactly one open item.
+The name must also be distinct from every finished item's name. `409 not_ticked` means the press could not be kept.
+A press that proposes a message, publishes a widget summary, or changes another item's result is refused. No
+proposal is sent. `503 not_drawn` means the browser was busy or missing, or the page could not be read.
+Invalid fields give `400 bad_request`. A failed tick leaves the saved state as it was.
 
 ### 10.8.2 `POST|GET /app/v1/artifacts/<n>/word`
 
