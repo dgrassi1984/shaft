@@ -153,7 +153,8 @@ struct DocumentArchiveTests {
         #expect(browser.recent.map(\.id) == ["about", "title", "server", "waiting", "other", "previous"])
         #expect(browser.topics.compactMap(\.name) == ["Garden", "Work"])
         #expect(browser.topics.map(\.count) == [3, 1])
-        #expect(browser.other.map(\.id) == ["waiting", "other", "seventh"])
+        #expect(browser.other.map(\.id) == ["other", "seventh"])
+        #expect(browser.documents(in: .waiting).map(\.id) == ["waiting"])
         #expect(browser.workingCount == 2)
         #expect(browser.working.map(\.id) == ["ada", "wisp"])
         #expect(browser.working.map { $0.documents.map(\.id) } == [["working-older"], ["working-newest"]])
@@ -232,7 +233,7 @@ struct DocumentArchiveTests {
             document("seventh", "2026-11-19"),
             document("title", "2026-12-10", details: #","shown_title":"Soil report","labels":\#(garden + tags)]"#),
             document("about", "2026-12-18", details: #","about":"Use new soil.","labels":\#(garden),{"kind":"tag","name":"beds","by":"operator"}]"#),
-            document("waiting", "2026-12-04", details: #","sorted":false,"labels":\#(garden)]"#),
+            document("waiting", "2026-12-04", details: #","sorted":false"#),
             document("server", "2026-12-06", details: #","labels":[{"kind":"topic","name":"Work","by":"operator"}]"#),
             document("working-newest", "2026-12-21", details: #","working":true,"shown_title":"Soil log""#),
             document("working-older", "2026-12-02", instance: "ada", details: #","working":true,"sorted":false"#),
@@ -810,6 +811,20 @@ struct DocumentArchiveTests {
         #expect(root.folderEnters("one"))
     }
 
+    @Test func fillingTellsWhatIsGoingOnUntilLittleIsLeft() throws {
+        func filling(archived: Int, entering: Int, sorting: Int, minutes: String = "90") throws -> ArchiveIntake.Filling? {
+            try decode(ArchiveIntake.self, """
+                {"on":true,"instances":[{"instance":"wisp","documents":2000,"archived":\(archived),"waiting":\(entering),
+                 "enters":true,"out":[],"left_out":[]}],"sorting":{"waiting":\(sorting),"minutes":\(minutes),"held":[]}}
+                """).filling
+        }
+        #expect(try filling(archived: 0, entering: 3, sorting: 0) == .init(step: .entering, done: 0, total: 3, minutes: nil))
+        #expect(try filling(archived: 200, entering: 800, sorting: 200) == .init(step: .entering, done: 200, total: 1000, minutes: nil))
+        #expect(try filling(archived: 1000, entering: 1, sorting: 700) == .init(step: .sorting, done: 301, total: 1001, minutes: 90))
+        #expect(try filling(archived: 1000, entering: 0, sorting: 700, minutes: "null")?.minutes == nil)
+        #expect(try filling(archived: 1000, entering: 2, sorting: 20) == nil)
+    }
+
     @Test func intakeDecodesReasonsAndMutationCount() throws {
         let intake = try decode(ArchiveIntake.self, """
             {"on":true,"low_space":true,"trashed":1,"instances":[{"instance":"example","documents":4,"archived":0,"waiting":1,
@@ -817,7 +832,8 @@ struct DocumentArchiveTests {
                {"path":"one.md","title":"One","why":"future_reason","text":null},
                {"path":"two.md","title":"Two","why":"failed","text":"Could not read the file."},
                {"path":"three.md","title":"Three","why":"doubt","text":null,"of":"trash"},
-               {"path":"four.md","title":"Four","why":"doubt","text":null,"of":"moved"}]}]}
+               {"path":"four.md","title":"Four","why":"doubt","text":null,"of":"moved"},
+               {"path":"caffè.md","title":"caffè.md","why":"name","text":null}]}]}
             """)
         let instance = try #require(intake.instances.first)
         #expect(intake.on)
@@ -825,7 +841,7 @@ struct DocumentArchiveTests {
         #expect(!instance.enters)
         #expect(instance.waiting == 1)
         #expect(instance.leftOut.first?.kind == .folder)
-        #expect(instance.out.map(\.why) == [.unknown, .failed, .doubt, .doubt])
+        #expect(instance.out.map(\.why) == [.unknown, .failed, .doubt, .doubt, .name])
         #expect(instance.out[1].text == "Could not read the file.")
         #expect(instance.out.suffix(2).map(\.of) == [.trash, .moved])
         #expect(intake.lowSpace == true)

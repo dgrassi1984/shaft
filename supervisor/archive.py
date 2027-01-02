@@ -2091,7 +2091,8 @@ def tick(children: dict, start, now: datetime | None = None) -> None:
 
 
 WHY_OUT = {"left_out": "you left it out", "deleted": "you deleted it for good", "trash": "its document is in the trash",
-           "big": "over 256 KB"}
+           "big": "over 256 KB",
+           "name": "its name has accents or symbols, or it is over four levels deep: it is no document until it is renamed or moved"}
 DOUBT = {"left_out": "one you left out", "deleted": "one you deleted for good", "trash": "one that is in the trash",
          "moved": "one of a section you chose, whose file is gone"}
 

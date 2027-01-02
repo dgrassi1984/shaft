@@ -2181,12 +2181,12 @@ keeps its id, and comes out of the trash. `409 refused` for a file over 256 KB o
 how far the documents that enter by themselves are. `documents` is how many files the instance has, `archived` and
 `waiting` how many of them are in and still to enter. `enters`: its new documents do, where no folder says otherwise.
 `low_space`: less than 10 GB is free on the server's disk, and nothing enters by itself until there is more.
-`out`: `[{path, title, why, text, of}]`, those that stay out. `why` is `left_out`, `deleted` (for good), `trash`, `big`,
+`out`: `[{path, title, why, text, of}]`, those that stay out. `why` is `left_out`, `deleted` (for good), `trash`, `big`, `name` (a file whose name or depth makes it no document anywhere in SHAFT),
 `failed`, and `text` then says what went wrong, or `doubt`: under a new name it may be a document that is out, and `of` says
 how that one is (`left_out`, `deleted` or `trash`; `moved`: it is in the archive, outside the instance's own section, and its file is gone).
 The operator decides: letting that `document` in with `"out": false`
-ends the doubt, and leaving it out keeps it out. Beside `instances`, `"sorting": {"waiting": int, "held": [{instance, why}]}`:
-how many documents have no topic yet, and the instances whose model cannot be asked now, with the reason as readable text. `left_out`: `[{kind, path}]`, what the operator left out. `on` is false until
+ends the doubt, and leaving it out keeps it out. Beside `instances`, `"sorting": {"waiting": int, "minutes": int|null, "held": [{instance, why}]}`:
+how many documents have no topic yet, about how long they take (null where nobody can tell), and the instances whose model cannot be asked now, with the reason as readable text. `left_out`: `[{kind, path}]`, what the operator left out. `on` is false until
 the first one enters.
 **`POST /app/v1/archive/intake`** `{"instance", "kind": "folder" or "document", "path", "out": bool, "trash": bool}` → the same with
 `trashed`: int. Leave a folder (`""` is the whole instance) or a document out, or let it in again. What is in stays there, or

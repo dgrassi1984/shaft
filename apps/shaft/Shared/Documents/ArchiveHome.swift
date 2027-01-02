@@ -24,6 +24,7 @@ struct ArchiveHome: View {
     @State private var resultTurn = -1
     @State private var retry = 0
     @State private var failedFind = false
+    @State private var intake: ArchiveIntake?
 
     private struct FindRequest: Equatable {
         let term: String
@@ -60,6 +61,10 @@ struct ArchiveHome: View {
             if active { await find(term) }
         }
         .onChange(of: pass) { if failedFind { retry += 1 } }
+        .task(id: active ? pass : -1) {
+            guard active, archive?.canLeaveOut == true, let fresh = try? await client.archiveIntake(), !Task.isCancelled else { return }
+            intake = fresh
+        }
         .onChange(of: searchFocus) { searching = true }
         .onChange(of: active) { if !active { searching = false } }
         #if os(macOS)
@@ -96,8 +101,9 @@ struct ArchiveHome: View {
 
     @ViewBuilder
     private func overview(_ browser: ArchiveBrowser) -> some View {
+        if let filling = intake?.filling { ArchiveFillingCard(filling: filling, lowSpace: intake?.lowSpace == true) }
         if browser.recent.isEmpty && browser.workingCount == 0 {
-            Text("No documents in the archive yet.", tableName: "DocumentArchive").foregroundStyle(Color.textSecondary)
+            if intake?.filling == nil { Text("No documents in the archive yet.", tableName: "DocumentArchive").foregroundStyle(Color.textSecondary) }
         } else {
             if !browser.recent.isEmpty {
                 HStack {
@@ -127,7 +133,7 @@ struct ArchiveHome: View {
                         }
                     }
                 }
-                if browser.waiting > 0 { archiveSortingCount(browser.waiting).font(.footnote).foregroundStyle(Color.textSecondary) }
+                if browser.waiting > 0, intake?.filling == nil { archiveSortingCount(browser.waiting).font(.footnote).foregroundStyle(Color.textSecondary) }
                 Divider().overlay(Color.hairline)
                 ArchivePageLink(route: .working) {
                     HStack {
@@ -233,6 +239,54 @@ struct ArchiveHome: View {
     }
 }
 
+/// While the archive fills for the first time: what goes on, how much is left, and that it needs nobody.
+private struct ArchiveFillingCard: View {
+    let filling: ArchiveIntake.Filling
+    let lowSpace: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
+            (filling.step == .entering ? Text("Gathering your documents", tableName: "DocumentArchive")
+                                       : Text("Putting your documents in order", tableName: "DocumentArchive"))
+                .font(.headline)
+                .foregroundStyle(Color.textPrimary)
+            ProgressView(value: Double(filling.done), total: Double(filling.total))
+                .progressViewStyle(.linear)
+                .tint(Color.brand)
+                .accessibilityHidden(true)
+            progress.font(.subheadline).foregroundStyle(Color.textSecondary)
+            note.font(.subheadline).foregroundStyle(Color.textSecondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(Design.Space.s16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.hairline.opacity(0.55), in: .rect(cornerRadius: Design.Radius.card))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var progress: Text {
+        let done = String(localized: "\(filling.done) of \(filling.total)", table: "DocumentArchive")
+        return Text(verbatim: left.map { "\(done) · \($0)" } ?? done)
+    }
+
+    private var left: String? {
+        guard let minutes = filling.minutes else { return nil }
+        if minutes < 60 { return String(localized: "less than an hour left", table: "DocumentArchive") }
+        let hours = Int((Double(minutes) / 60).rounded())
+        if hours < 36 { return String(localized: "about \(hours) hours left", table: "DocumentArchive") }
+        return String(localized: "about \(Int((Double(hours) / 24).rounded())) days left", table: "DocumentArchive")
+    }
+
+    private var note: Text {
+        if lowSpace {
+            return Text("Less than 10 GB is free on the server’s disk. New documents wait until there is more room.",
+                        tableName: "DocumentArchive")
+        }
+        return Text("It goes on by itself, a little at a time, and there is nothing for you to do. You can already search and read what is here.",
+                    tableName: "DocumentArchive")
+    }
+}
+
 @MainActor
 func archiveScroll<Contents: View>(@ViewBuilder _ contents: () -> Contents) -> some View {
     ScrollView {
@@ -287,7 +341,7 @@ struct ArchiveDocumentSummary: View {
 func archiveRecentMetadata(_ doc: ArchivedDocument) -> some View {
     let day = archiveDay(doc.at, calendar: .current)
     return HStack(spacing: Design.Space.s4) {
-        if doc.sorted, let topic = doc.topic {
+        if let topic = doc.topic {
             Text(topic).foregroundStyle(Color.brand)
             Text(verbatim: "·").accessibilityHidden(true)
         }

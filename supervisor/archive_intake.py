@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 
 from . import archive, core, doc_history, docs
 
@@ -356,7 +357,7 @@ def state() -> dict:
     """{"on": whether documents enter by themselves yet, "low_space": none does until there is more room, "sorting": archive_sort.state(),
     "instances": [{instance, documents, archived, waiting, enters, out}]}.
     `enters`: new documents do, where no folder says otherwise. `out`: [{path, title, why, text, of}] of those that stay out,
-    why: left_out, deleted, trash, big, failed, which `text` tells, or doubt: it may be one that is left_out, deleted or in
+    why: left_out, deleted, trash, big, name (docs.misnamed), failed, which `text` tells, or doubt: it may be one that is left_out, deleted or in
     the trash (`of`) under a new name, or one in a section others may read whose file is gone (`of` is moved), and the
     operator decides."""
     from . import archive_sort
@@ -367,8 +368,9 @@ def state() -> dict:
             gen = archive.generation(name)
             rules = archive.Rules(db, gen, True)
             bound = dict(db.execute("SELECT b.path, d.trashed FROM binding b JOIN document d ON d.id=b.doc WHERE b.generation=?", (gen,)))
-            listing, told = docs.listing(name), notes.get(gen, {})
-            one = {"instance": name, "documents": len(listing), "archived": 0, "waiting": 0, "enters": rules.of(""), "out": []}
+            listing, told, wrong = docs.listing(name), notes.get(gen, {}), docs.misnamed(name)
+            one = {"instance": name, "documents": len(listing) + len(wrong), "archived": 0, "waiting": 0, "enters": rules.of(""),
+                   "out": [{"path": rel, "title": Path(rel).name, "why": "name", "text": None, "of": None} for rel in wrong]}
             for d in listing:
                 rel, why, text, of = d["path"], "", None, None
                 if rel in bound and not bound[rel]:

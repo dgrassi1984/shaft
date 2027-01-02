@@ -371,6 +371,24 @@ def listing(name: str) -> list[dict]:
     return _listing(name)
 
 
+def misnamed(name: str) -> list[str]:
+    """The Markdown files under notes/docs/ that are no document for their name or depth (_rel): nothing lists or opens them.
+    Not hidden ones, which are nobody's to read."""
+    try:
+        base = _path(name, "x.md").parent
+    except Refused:
+        return []
+    found = []
+    for p in base.rglob("*.md") if base.is_dir() else []:
+        rel = p.relative_to(base)
+        try:
+            _rel(rel.as_posix())
+        except Refused:
+            if not any(x.startswith(".") for x in rel.parts) and not any((base / x).is_symlink() for x in (rel, *rel.parents)):
+                found.append(rel.as_posix())
+    return sorted(found)
+
+
 def _listing(name: str, unreadable=None) -> list[dict]:
     """Share the cached scan with search, which also counts files it cannot read."""
     try:

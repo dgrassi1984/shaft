@@ -55,7 +55,7 @@ public struct ArchiveIntake: Decodable, Sendable, Equatable {
     public struct Entry: Decodable, Sendable, Equatable, Identifiable {
         public enum Reason: String, Decodable, Sendable {
             case leftOut = "left_out"
-            case deleted, trash, big, failed, doubt, moved, unknown
+            case deleted, trash, big, name, failed, doubt, moved, unknown
 
             public init(from decoder: Decoder) throws {
                 let value = try decoder.singleValueContainer().decode(String.self)
@@ -91,7 +91,31 @@ public struct ArchiveIntake: Decodable, Sendable, Equatable {
         }
 
         public var waiting: Int
+        /// About how long the rest takes, where the server can tell.
+        public var minutes: Int?
         public var held: [Held]
+    }
+
+    /// The first filling, while there is enough of it left to be worth telling.
+    public struct Filling: Sendable, Equatable {
+        public enum Step: Sendable { case entering, sorting }
+
+        public let step: Step
+        public let done: Int
+        public let total: Int
+        public let minutes: Int?
+    }
+
+    public var filling: Filling? {
+        let archived = instances.reduce(0) { $0 + $1.archived }
+        let entering = instances.reduce(0) { $0 + $1.waiting }
+        let sorting = self.sorting?.waiting ?? 0
+        let total = archived + entering
+        if entering > 20 || (archived == 0 && entering > 0) {
+            return Filling(step: .entering, done: archived, total: total, minutes: nil)
+        }
+        guard sorting > 20, sorting <= total else { return nil }
+        return Filling(step: .sorting, done: total - sorting, total: total, minutes: self.sorting?.minutes)
     }
 
     public var sorting: Sorting?

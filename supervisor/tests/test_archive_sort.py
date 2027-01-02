@@ -68,7 +68,7 @@ class SortTest(Base):
                                                          ("person", "Ada", "@auto"), ("date", "2026-05", "@auto")})
         self.assertTrue(self.of("wisp")["log.md"]["working"])
         self.assertIsNone(self.topic("log.md"))
-        self.assertEqual(sort.state(), {"waiting": 0, "held": []})
+        self.assertEqual(sort.state(), {"waiting": 0, "minutes": None, "held": []})
         sort.run()
         self.assertEqual(len(self.asked), 1)                       # and none of it twice
 
@@ -423,6 +423,16 @@ class PaceTest(Base):
             ASK("wisp", sort._route("wisp"), "x")
         self.assertEqual(opened.call_count, 1)
         self.assertFalse(sort.cloudllm.send_once.get())
+
+    def test_it_says_about_how_long_the_rest_takes(self):
+        self.enter(mock.patch.object(sort.cloudllm, "USAGE", self.base / "usage.jsonl"))
+        self.refusing("none", None)
+        calls = -(-len(self.due("wisp")) // sort.BATCH)
+        self.assertEqual(sort.state()["minutes"], calls * sort.PAUSE_S // 60)
+        sort.cloudllm._record("wisp@archive", "openrouter/a", 1, 1, 0.5, 0.0, "stop", None)       # two such calls a day
+        self.assertEqual(sort.state()["minutes"], calls * 12 * 60)
+        with mock.patch.object(core, "paused", return_value=True):
+            self.assertIsNone(sort.state()["minutes"])
 
     def test_while_the_model_is_down_no_document_is_given_up(self):
         down = sort.cloudllm.CloudError(502, "cloud model call failed: HTTP 503: busy")

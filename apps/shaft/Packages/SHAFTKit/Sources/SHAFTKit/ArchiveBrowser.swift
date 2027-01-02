@@ -3,6 +3,8 @@ import Foundation
 public struct ArchiveBrowser: Sendable {
     public enum Topic: Sendable, Hashable {
         case named(String), other
+        /// Not looked at yet: it has no topic because nobody has read it, not because none fits.
+        case waiting
     }
 
     public struct TopicCount: Sendable, Identifiable {
@@ -95,7 +97,7 @@ public struct ArchiveBrowser: Sendable {
     }
 
     public static func topic(_ doc: ArchivedDocument) -> Topic {
-        guard doc.sorted, let name = doc.topic else { return .other }
+        guard let name = doc.topic else { return doc.sorted ? .other : .waiting }
         return .named(name.folding(options: .caseInsensitive, locale: nil))
     }
 

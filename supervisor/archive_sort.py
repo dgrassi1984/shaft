@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import re
 import signal
@@ -495,14 +496,32 @@ def set_working(doc: str, on: bool) -> None:
                    "ON CONFLICT DO UPDATE SET working=excluded.working, fixed=1", (doc, int(on), archive._now()))
 
 
+def _minutes(name: str, due: int) -> tuple[str, float] | None:
+    """(the provider, about how long these take at its pace), None where they wait for the operator."""
+    try:
+        route = _route(name)
+    except Wait:
+        return None
+    if core.paused(name) or DAILY_USD <= 0:
+        return None
+    here = _here(route)
+    calls = math.ceil(due / (HERE if here else BATCH))
+    paid = [usd for _, usd in ledger.spend(cloudllm.USAGE, _usage(name))[-20:] if usd]
+    days = calls * sum(paid) / len(paid) / DAILY_USD if paid else 0                      # as many a day as the cap pays for
+    return route[0], max(calls * (PAUSE_HERE_S if here else PAUSE_S) / 60, days * 24 * 60)
+
+
 def state() -> dict:
-    """{"waiting": how many are still to sort, "held": [{instance, why}] of those whose model cannot be asked now}."""
-    waiting, held, was = 0, [], _held()
+    """{"waiting": how many are still to sort, "minutes": about how long that takes, None where nobody can tell, "held":
+    [{instance, why}] of those whose model cannot be asked now}."""
+    waiting, held, was, long = 0, [], _held(), {}
     with archive._db() as db:
         for name in core.instance_names():
             if not (due := len(_due(db, name))):
                 continue
             waiting += due
+            if took := _minutes(name, due):                      # one provider's take turns, two go on side by side
+                long[took[0]] = long.get(took[0], 0) + took[1]
             try:
                 _may(name)
                 why = was[name]["why"] if time.time() < was.get(name, {}).get("until", 0) else ""
@@ -510,4 +529,4 @@ def state() -> dict:
                 why = str(e)
             if why:
                 held.append({"instance": name, "why": why})
-    return {"waiting": waiting, "held": held}
+    return {"waiting": waiting, "minutes": round(max(long.values())) if long else None, "held": held}
