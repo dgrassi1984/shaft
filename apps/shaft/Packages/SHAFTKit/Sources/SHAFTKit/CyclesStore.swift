@@ -227,13 +227,15 @@ public final class CyclesStore {
 
     private static func answer(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    public func sendFeedback(page: String, quote: String, cid: String?) async {
-        guard !sendingFeedback.contains(page), var draft = feedbackDrafts[page] else { return }
-        let answer = Self.answer(draft.text)
+    public func sendFeedback(page: String, quote: String, cid: String?, text: String? = nil) async {
+        guard !sendingFeedback.contains(page) else { return }
+        let draft = feedbackDrafts[page]
+        guard let draftText = text ?? draft?.text else { return }
+        let answer = Self.answer(draftText)
         guard !answer.isEmpty else { return }
-        let mid = draft.mid ?? OutgoingMessage.newMid()
-        draft.mid = mid
-        feedbackDrafts[page] = draft
+        let previousMid = draft.flatMap { Self.answer($0.text) == answer ? $0.mid : nil }
+        let mid = previousMid ?? OutgoingMessage.newMid()
+        feedbackDrafts[page] = FeedbackDraft(text: draftText, mid: mid)
         sendingFeedback.insert(page)
         defer { sendingFeedback.remove(page) }
         do {

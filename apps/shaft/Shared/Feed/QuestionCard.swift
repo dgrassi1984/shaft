@@ -93,14 +93,15 @@ struct QuestionCard: View {
 
     private func submit() {
         guard let file = message.file, canSend else { return }
+        let textAtSend = dictation.phase == .idle ? otherText : nil
         finishing = true
         Task {
             defer { finishing = false }
-            guard await dictation.finishForSend(timeout: .seconds(4)),
-                  QuestionAnswers.valid(picked: picked.sorted(), other: otherText, choices: choices)
-            else { return }
+            if textAtSend == nil, !(await dictation.finishForSend(timeout: .seconds(4))) { return }
+            let answer = textAtSend ?? otherText
+            guard QuestionAnswers.valid(picked: picked.sorted(), other: answer, choices: choices) else { return }
             await screen.chat.answerQuestion(file: file, picked: picked.sorted(),
-                                             other: otherText.isEmpty ? nil : otherText)
+                                             other: answer.isEmpty ? nil : answer)
         }
     }
 

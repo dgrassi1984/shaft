@@ -3,8 +3,7 @@ import Testing
 
 /// Bug, 2026-12-30: Return in a reply did not send.
 struct ReturnSendsPinTests {
-    /// 2027-01-02, on a simulator: Return disabled the field, iOS took its suggestion for the last words, and the comment
-    /// went out with "Second" for "second line".
+    /// 2027-01-02: Disabling a focused field on iOS accepts autocorrect and changes the last words.
     @Test func withNoDictationTheTextGoesBeforeItsFieldIsDisabled() throws {
         let comment = try source("Documents/CommentViews.swift")
         let submit = comment[try #require(comment.range(of: "private func submit() {")).upperBound...]
@@ -15,6 +14,16 @@ struct ReturnSendsPinTests {
         let send = page[try #require(page.range(of: "private func submit() {")).upperBound...]
         let now = try #require(send.range(of: "guard dictating else { return send(cleaned) }"))
         #expect(now.lowerBound < (try #require(send.range(of: "draft.finishing = true"))).lowerBound)
+
+        let question = try source("Feed/QuestionCard.swift")
+        let answer = question[try #require(question.range(of: "private func submit() {")).upperBound...]
+        let otherAtSend = try #require(answer.range(of: "let textAtSend = dictation.phase == .idle ? otherText : nil"))
+        #expect(otherAtSend.lowerBound < (try #require(answer.range(of: "finishing = true"))).lowerBound)
+
+        let cycles = try source("Cycles/CyclesPanel.swift")
+        let feedback = cycles[try #require(cycles.range(of: "private func send() {")).upperBound...]
+        let feedbackAtSend = try #require(feedback.range(of: "let textAtSend = dictation.phase == .idle ? text.wrappedValue : nil"))
+        #expect(feedbackAtSend.lowerBound < (try #require(feedback.range(of: "finishing = true"))).lowerBound)
     }
 
     private func source(_ path: String) throws -> String {

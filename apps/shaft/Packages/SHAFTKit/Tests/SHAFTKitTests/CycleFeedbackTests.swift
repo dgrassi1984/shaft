@@ -143,6 +143,35 @@ struct CycleFeedbackTests {
         #expect(try #require(forms[2].field("mid")) != mid)
     }
 
+    /// 2027-01-02: Disabling the feedback field on iOS accepts autocorrect after Send.
+    @Test @MainActor func feedbackKeepsTheTextCapturedAtSend() async throws {
+        let server = StubServer { _ in .json(409, #"{"error":{"code":"refused","message":"Try again."}}"#) }
+        let store = CyclesStore(client: server.client, instance: "example")
+        let quote = "About your plans"
+        store.setFeedbackText("second line", for: "plans")
+        let textAtSend = store.feedbackText(for: "plans")
+        store.setFeedbackText("Second", for: "plans")
+
+        await store.sendFeedback(page: "plans", quote: quote, cid: nil, text: textAtSend)
+        #expect(store.ratingError?.message == "Try again.")
+        #expect(store.feedbackText(for: "plans") == "second line")
+
+        await store.sendFeedback(page: "plans", quote: quote, cid: nil, text: textAtSend)
+        await store.sendFeedback(page: "plans", quote: quote, cid: nil, text: "Other words")
+        let forms = try server.requests.map { request in
+            try ParsedMultipart(body: request.body, contentType: try #require(request.header("Content-Type")))
+        }
+        try #require(forms.count == 3)
+        let expected = [Quote(quote: quote, answer: "second line")]
+        for form in forms.prefix(2) {
+            let quotes = Data(try #require(form.field("quotes")).utf8)
+            #expect(try JSONDecoder().decode([Quote].self, from: quotes) == expected)
+        }
+        let mid = try #require(forms[0].field("mid"))
+        #expect(forms[1].field("mid") == mid)
+        #expect(try #require(forms[2].field("mid")) != mid)
+    }
+
     /// Bug: words edited after a send whose answer was lost went under its id, and the server kept the old ones.
     @Test @MainActor func editedFeedbackIsANewMessage() async throws {
         let server = StubServer { _ in throw StubServer.NetworkDown() }
