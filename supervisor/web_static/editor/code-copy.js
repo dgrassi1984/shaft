@@ -57,9 +57,13 @@
     if (pre.matches(ignored) || ownStyle.display === 'none') return '';
     const skipUnselectable = !unselectable(ownStyle);
     let result = '';
+    let ended = false;      // the last line was ended here, by its block
     function walk(node) {
       if (node.nodeType === Node.TEXT_NODE) {
-        result += node.data;
+        if (!node.data) return;
+        // A highlighter that draws each line as a block keeps the line's own newline after it: one line end, not two.
+        result += ended && node.data[0] === '\n' ? node.data.slice(1) : node.data;
+        ended = false;
         return;
       }
       if (node.nodeType !== Node.ELEMENT_NODE || node.matches(ignored) ||
@@ -67,7 +71,10 @@
       const style = getComputedStyle(node);
       if (style.display === 'none' || (skipUnselectable && unselectable(style))) return;
       if (node.localName === 'br') {
-        if (!node.classList.contains('ProseMirror-trailingBreak')) result += '\n';
+        if (!node.classList.contains('ProseMirror-trailingBreak')) {
+          result += '\n';
+          ended = false;
+        }
         return;
       }
 
@@ -75,7 +82,10 @@
       if (block && result && !result.endsWith('\n')) result += '\n';
       const start = result.length;
       for (const child of node.childNodes) walk(child);
-      if (block && (result.length === start || !result.endsWith('\n'))) result += '\n';
+      if (block && (result.length === start || !result.endsWith('\n'))) {
+        result += '\n';
+        ended = true;
+      }
     }
     for (const child of pre.childNodes) walk(child);
     return result.endsWith('\n') ? result.slice(0, -1) : result;
@@ -134,7 +144,8 @@
     const { rect, style } = read(pre);
     if (!rect.width || !rect.height || style.visibility === 'hidden' || style.visibility === 'collapse') return null;
     const top = rect.top + Math.min(6, (rect.height - size) / 2);
-    let left = rect.right - size - 6;
+    const scrollbar = Math.max(0, pre.offsetWidth - pre.clientWidth - 2 * pre.clientLeft);
+    let left = rect.right - scrollbar - size - 6;
     let background = style.backgroundColor;
     const clips = [];
     for (let ancestor = pre.parentElement; ancestor; ancestor = ancestor.parentElement) {

@@ -49,6 +49,19 @@ struct CodeCopyTests {
         #expect(before != nil && before == after)
     }
 
+    /// An artifact's zoom (`pageZoom`): a button hides when its place is outside the boxes around its block, which mixes
+    /// a rectangle with the box's own width. In two units, a block in a card lost its button.
+    @Test func zoomKeepsTheButtonOfABlockInACard() async throws {
+        let view = try await page("""
+            <body style="margin:0"><div style="overflow:auto;width:280px"><pre style="margin:0">let a = 1</pre></div></body>
+            """)
+        for zoom in [1, 2, 0.75] {
+            view.pageZoom = zoom
+            let shown = try await view.evaluateJavaScript("ShaftCodeCopy.place()", in: nil, contentWorld: CodeCopy.world)
+            #expect(shown as? Int == 1, "at \(zoom)")
+        }
+    }
+
     /// A page with the production install, and the script as it is bundled: this test bundle has no app around it.
     private func page(_ html: String, copy: @escaping (String) -> Void = { _ in }) async throws -> WKWebView {
         let script = try String(contentsOf: URL(filePath: #filePath).deletingLastPathComponent()

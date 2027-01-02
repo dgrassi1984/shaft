@@ -56,6 +56,12 @@ if (!existsSync(new URL('../node_modules/jsdom/package.json', import.meta.url)))
     assert.equal(text(document.querySelector('pre')), 'a\n\nb\nc\n\nd');
   });
 
+  test('a line drawn as a block with its newline kept after it is one line, an empty one too', t => {
+    const { document, text } = setup(t, '<pre><code style="display:grid"><span style="display:block">a</span>\n' +
+      '<span style="display:block"></span>\n<span style="display:block">  b</span>\n</code></pre>');
+    assert.equal(text(document.querySelector('pre')), 'a\n\n  b');
+  });
+
   test('separates flex, grid, list-item and table-row lines', t => {
     const { document, text } = setup(t, '<pre><span style="display:flex">a</span>' +
       '<span style="display:grid">b</span><span style="display:list-item">c</span>' +
