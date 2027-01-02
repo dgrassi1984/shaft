@@ -720,6 +720,19 @@ class SettleBesideTest(unittest.TestCase):
             runner._scrub_mind("kiln", self.root, runner._snapshot(self.root))
         self.assertEqual({days: "hunter2" in row.read_text() for days, row in rows.items()}, {1: False, 30: True})
 
+    def test_a_journal_redacted_only_in_part_is_no_rewrite(self):
+        """Bug guarded (Codex review): an older secret was before the place the look started from, a newer one after it;
+        what was appended since was moved out of the journal with the rest."""
+        self.a_crashed_run_left_a_secret()
+        before = "password=an-older-one\nthe value is hunter2-hunter2\nlast"
+        for journal, kept in (("password=an-older-one\nthe value is [redacted:KEY]\nlast\nappended\n", True),
+                              ("password=an-older-one\nthe value is [redacted:KEY]\nchanged\n", False),
+                              ("password=an-older-one\n", False)):
+            with self.subTest(journal):
+                (self.root / "memory/journal.md").write_text(journal)
+                self.assertEqual(runner.enforce_journal(self.root, before) is None, kept)
+                self.assertEqual((self.root / "memory/journal.md").read_text() == journal, kept)
+
     def test_a_credential_field_changed_in_the_journal_is_still_a_rewrite(self):
         """Both read the same once redacted."""
         (self.root / "memory").mkdir(exist_ok=True)
@@ -750,7 +763,8 @@ class SettleBesideTest(unittest.TestCase):
     def test_a_record_that_cannot_be_read_stops_no_other_and_the_look_starts_at_the_last_commit(self):
         """Bug guarded (pre-gate review): one empty file, after a power cut, kept all the others from being read for good."""
         folder = runner.SUP_DIR / "locks/kiln.unscrubbed"
-        for broken in ("", "[]", '{"since": "2027"}', '{"since": 5, "marks": {}}', '{"since": "2027-01-02", "marks": 3}'):
+        for broken in ("", "[]", '{"since": "2027"}', '{"since": 5, "marks": {}}', '{"since": "2027-01-02", "marks": 3}',
+                       '{"since": "2027-01-02", "marks": {"memory/journal.md": null}}'):
             began, last = datetime.now() - timedelta(hours=2), datetime.now() - timedelta(hours=1)
             with self.subTest(broken), mock.patch("supervisor.redact.scrub_mind") as scrub, \
                     mock.patch("supervisor.mind.committed", return_value=(last, {"memory/journal.md": 6})):

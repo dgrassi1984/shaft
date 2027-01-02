@@ -525,6 +525,15 @@ def _no_secrets(root: Path, text: str) -> str:
         return text
 
 
+def _only_redacted(after: str, before: str, clean: str) -> bool:
+    """`after` continues `before`, each line as it was or as in `clean` (`before` without secrets): a look for secrets
+    takes them out only from where it starts, so an older one may still be there."""
+    now, was, redacted = after.split("\n"), before.split("\n"), clean.split("\n")
+    last = len(was) - 1
+    return (len(redacted) == len(was) <= len(now) and all(a in (b, c) for a, b, c in zip(now, was[:last], redacted))
+            and now[last].startswith((was[last], redacted[last])))
+
+
 def enforce_journal(root: Path, before: str) -> str | None:
     """The journal is append-only. Returns a note if it had to be repaired. A journal swapped for a link (or a folder,
     a pipe) is never read: it is moved aside as it is and the journal restored — reading through it copied the file it
@@ -544,8 +553,8 @@ def enforce_journal(root: Path, before: str) -> str | None:
         if after.startswith(before):
             return None
         # A reply that ended beside this run may have taken a secret out of it since: no rewrite, and never put back.
-        before = _no_secrets(root, before)
-        if after.startswith(before):
+        raw, before = before, _no_secrets(root, before)
+        if _only_redacted(after, raw, before):
             return None
         rejected = f"memory/journal.rejected-{stamp}.md"
         safe_write(root, rejected, after)

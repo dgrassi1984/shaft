@@ -177,8 +177,8 @@ def unscrubbed(name: str) -> list[tuple[Path, datetime | None, dict[str, int]]]:
     for path in sorted((_locks() / f"{name}.unscrubbed").glob("*.json")):
         try:
             left = json.loads(path.read_text())
-            out.append((path, datetime.fromisoformat(left["since"]), dict(left["marks"])))
-        except (OSError, ValueError, KeyError, TypeError) as e:      # empty after a power cut
+            out.append((path, datetime.fromisoformat(left["since"]), {p: int(n) for p, n in left["marks"].items()}))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:      # empty after a power cut
             log(f"{name}: {path.name} does not say from where to look for secrets, so it is from the last commit: "
                 f"{type(e).__name__}: {e}")
             out.append((path, None, {}))
