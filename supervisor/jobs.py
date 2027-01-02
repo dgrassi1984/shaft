@@ -497,7 +497,8 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
         prof = state_dir / ".job.sb"
         broker.start()
         prof.write_text(sandbox.job_profile(root, HOME, state_dir, broker.shared, egress_port=broker.egress.port,
-                                            broker_port=broker.port, env_root=broker.env_root))
+                                            broker_port=broker.port, env_root=broker.env_root,
+                                            shared_write=broker.shared_write))
         try:
             env_dirs = pyenv.path_dirs(root, broker.env_root)
         except core.RuntimeLayoutError as e:          # the app's runtime laid out wrong: the job is refused, saying so
@@ -520,7 +521,7 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
            **broker.sandbox_env(), **pyenv.uv_env(root)}
     if long:
         env.update(SHAFT_JOB_CHECKPOINT=f".jobs/{plugin}/{CHECKPOINT}", SHAFT_JOB_RESUME="1" if resumed else "0")
-    for key, value in (("SHAFT_SHARED", broker.shared_env()),
+    for key, value in (*broker.shared_vars().items(),
                        ("SHAFT_GDRIVE", broker.gdrive_env()), ("SHAFT_GCHAT", broker.gchat_env()),
                        ("SHAFT_MESSENGER", broker.messenger_env()),
                        ("SHAFT_MAIL", broker.mail_env()), ("SHAFT_CALENDAR", broker.calendar_env())):

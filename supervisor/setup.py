@@ -28,6 +28,7 @@ def access(name: str) -> dict:
     env = core.secrets_env()
     return {"instance": name, "folders": a["shared"],
             "folder": a["shared"][0]["path"] if a["shared"] else None,   # the first: for apps before v0.108.0
+            "folders_writable": True,   # a folder grant takes `writable`
             # one Chromium for every instance; an instance browses from inside `run` (supervisor/browser.py)
             "browser": {"installed": browser.version(), "run": "run" not in a["tools_off"]},
             "web_search": bool(env.get("SCRAPEBADGER_API_KEY")),
@@ -106,7 +107,8 @@ def _granted(a: dict) -> list[str]:
     """Each grant of access() as a line for the instance."""
     lines = []
     for f in a["folders"]:
-        lines.append(f"a folder of theirs, read-only, which you see as shared/{f['label']}/ ({f['path']})")
+        lines.append(f"a folder of theirs, {'which you may also change' if f['write'] else 'read-only'}, which you see as "
+                     f"shared/{f['label']}/ ({f['path']})")
     if a["browser"]["installed"] and a["browser"]["run"]:
         lines.append("a real browser (Chromium, with your own profile), from inside your `run` tool")
     if a["web_search"]:

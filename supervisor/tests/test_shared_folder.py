@@ -1,4 +1,4 @@
-"""The operator's folders an instance may read (shaft share): read-only, never SHAFT's own state, kept when other
+"""The operator's folders an instance may read (shaft share): read-only unless he lets it write there too, never SHAFT's own state, kept when other
 per-instance settings change (the operator, 2026-10-13: shaft asked for "a clearly scoped folder"), and as many as the
 operator likes, each seen as shared/<label>/ (the operator, 2026-12-02: "un numero a piacere di cartelle")."""
 from __future__ import annotations
@@ -178,6 +178,170 @@ class SettingsTest(unittest.TestCase):
         self.assertNotIn("SHAFT_SHARED", env)
         self.assertNotIn(str(self.folder), (self.sup / "p.sb").read_text())
 
+    def test_write_is_chosen_per_folder_and_off_by_default(self):
+        a, b = self.folder / "a", self.folder / "b"
+        a.mkdir(), b.mkdir()
+        core.add_shared_folder("shaft", a)
+        core.add_shared_folder("shaft", b, write=True)
+        self.assertEqual(core.shared_writable("shaft"), {"b"})
+        core.add_shared_folder("shaft", b)                 # shared again with no choice (the composer): it keeps its own
+        self.assertEqual(core.shared_writable("shaft"), {"b"})
+        core.add_shared_folder("shaft", a, write=True)
+        core.add_shared_folder("shaft", b, write=False)
+        self.assertEqual(core.shared_writable("shaft"), {"a"})
+        self.assertEqual(core.shared_folders("shaft"), {"a": a, "b": b})   # and neither label moved
+        self.assertEqual(core.tool_access("shaft"), (set(), {"a": a, "b": b}, {"a"}))
+
+    def test_only_true_in_the_settings_file_is_write(self):
+        (self.sup / "tools").mkdir()
+        for value in (None, 1, "true", "yes", []):
+            (self.sup / "tools" / "shaft.json").write_text(json.dumps(
+                {"shared": [{"path": str(self.folder), "label": "x", "write": value}]}))
+            self.assertEqual(core.shared_writable("shaft"), set(), value)
+
+    def test_write_is_refused_where_this_mac_runs_or_obeys_files(self):
+        home = self.folder / "home"
+        bad = [home / p for p in (".ssh", "Library/LaunchAgents", "Applications", "bin", "code/.git/hooks",
+                                    "Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents",
+                                    "Library/Mobile Documents/com~apple~Automator")]
+        bad.append(home / "Library/Mobile Documents")       # all of them at once
+        good = [home / p for p in ("Documents/x", "Library/Mobile Documents/com~apple~CloudDocs/x", "Library/CloudStorage/d",
+                                     "Library/Mobile Documents/iCloud~com~example~notes/Documents")]
+        for d in bad + good:
+            d.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(core, "HOME", home):
+            for d in bad:
+                with self.assertRaises(ValueError, msg=str(d)):
+                    core.add_shared_folder("shaft", d, write=True)
+                self.assertEqual(core.shared_folders("shaft"), {})
+            for d in good:
+                core.add_shared_folder("shaft", d, write=True)
+            core.add_shared_folder("shaft", bad[0])        # reading it is the operator's choice, as before
+            with self.assertRaises(ValueError):
+                core.add_shared_folder("shaft", bad[0], write=True)
+            self.assertNotIn(".ssh", core.shared_writable("shaft"))
+        with self.assertRaises(ValueError):
+            core.check_shared_write(Path("/Library/LaunchDaemons"))
+
+    def test_another_spelling_of_a_path_is_the_same_folder(self):
+        """macOS ignores case and so do the sandbox's rules: a folder typed in another case passed every check made on
+        its spelling, SHAFT's own state included, and the rule then opened it."""
+        folder = self.folder / "Papers"
+        folder.mkdir()
+        odd = self.folder / "pAPERS"
+        if not odd.exists():
+            self.skipTest("a disk that tells case apart")
+        for state in (core.PROJECT, core.SUP_DIR):
+            for spelled in (Path(str(state).swapcase()), Path("/System/Volumes/Data") / str(state)[1:]):
+                with self.assertRaises(ValueError, msg=str(spelled)):
+                    core.check_shared_folder(spelled)
+        self.assertEqual(core.add_shared_folder("shaft", odd), folder)
+        core.add_shared_folder("shaft", folder, write=True)
+        self.assertEqual(core.shared_folders("shaft"), {"Papers": folder})
+        (folder / "in").mkdir()
+        with self.assertRaises(ValueError):
+            core.add_shared_folder("shaft", odd / "IN")
+        home = self.folder / "home"
+        (home / "Library" / "LaunchAgents").mkdir(parents=True)
+        with mock.patch.object(core, "HOME", home), self.assertRaises(ValueError):
+            core.add_shared_folder("shaft", home / "library" / "launchagents", write=True)
+        # A grant stored in another spelling (before 2027-01-02) is still that folder, not one more.
+        core._update_tool_settings("shaft", shared=[{"path": str(odd), "label": "old"}])
+        from supervisor.broker import Broker
+        self.assertEqual(Broker("shaft", self.sup, {}, self.sup / "b.log").shared, {"old": folder})
+        core.add_shared_folder("shaft", folder, write=True)
+        self.assertEqual(core.shared_writable("shaft"), {"old"})
+        self.assertEqual([str(p) for p in core.shared_folders("shaft").values()], [str(folder)])
+
+    def test_a_read_only_folder_is_never_inside_a_writable_one(self):
+        inner = self.folder / "in" / "ner"
+        inner.mkdir(parents=True)
+        core.add_shared_folder("shaft", inner)
+        with self.assertRaises(ValueError):
+            core.add_shared_folder("shaft", self.folder, write=True)
+        self.assertEqual(core.shared_folders("shaft"), {"ner": inner})     # refused whole, not added read-only
+        core.add_shared_folder("shaft", self.folder)
+        core.add_shared_folder("shaft", inner, write=True)                 # a writable one inside a read-only one is fine
+        core.add_shared_folder("shaft", self.folder, write=True)
+        with self.assertRaises(ValueError):
+            core.add_shared_folder("shaft", inner, write=False)
+        self.assertEqual(core.shared_writable("shaft"), {"ner", self.folder.name})
+
+    def test_the_broker_carries_write_for_live_runs_never_for_a_copy(self):
+        from supervisor.broker import Broker
+        core.add_shared_folder("shaft", self.folder, write=True)
+        live = Broker("shaft", self.sup, {}, self.sup / "b.log")
+        self.assertEqual(live.shared_write, {self.folder.name: self.folder})
+        self.assertEqual(live.shared_vars(), {"SHAFT_SHARED": str(self.folder),
+                                              "SHAFT_SHARED_WRITE": json.dumps([self.folder.name])})
+        for root, share in ((self.sup / "ctrl", None), (self.sup / "copy", True)):
+            copy = Broker("shaft", self.sup, {}, self.sup / "b.log", root=root, share=share)
+            self.assertEqual(copy.shared_write, {})
+            self.assertNotIn("SHAFT_SHARED_WRITE", copy.shared_vars())
+
+    def test_an_image_swapped_for_a_link_while_it_is_read_is_refused(self):
+        """The supervisor reads images outside the sandbox: an instance that may change the folder could swap one for a
+        link between the check and the read, and have any picture of the operator's described to it."""
+        from supervisor.broker import Broker
+        private = Path(tempfile.mkdtemp(prefix="shaft-private-")).resolve()
+        self.addCleanup(shutil.rmtree, private, True)
+        (private / "p.png").write_bytes(b"PRIVATE")
+        image = self.folder / "a.png"
+        image.write_bytes(b"shared")
+        (self.folder / "link.png").symlink_to(image)
+        core.add_shared_folder("shaft", self.folder, write=True)
+        b = Broker("shaft", self.sup, {}, self.sup / "b.log")
+        label = self.folder.name
+        self.assertEqual(b._image_file(f"shared/{label}/link.png")[1], b"shared")    # a link that stays inside still works
+        real = Path.is_file
+
+        def swapped(path, *args, **kwargs):
+            there = real(path, *args, **kwargs)
+            if path == image and not path.is_symlink():
+                image.unlink()
+                image.symlink_to(private / "p.png")
+            return there
+        with mock.patch.object(Path, "is_file", swapped), self.assertRaises(ValueError):
+            b._image_file(f"shared/{label}/a.png")
+        self.assertTrue(image.is_symlink())
+
+    def test_changing_the_choice_ends_a_kept_process(self):
+        from supervisor import runner
+        from supervisor.broker import Broker
+        core.add_shared_folder("shaft", self.folder, write=True)
+        with mock.patch.object(runner, "secrets_env", return_value={}):
+            kept = Broker("shaft", self.sup, {}, self.sup / "b.log")
+            self.assertEqual(kept.access, runner._access("shaft"))
+            core.add_shared_folder("shaft", self.folder, write=False)
+            self.assertNotEqual(kept.access, runner._access("shaft"))
+
+    def test_a_folder_swapped_for_a_link_is_left_out(self):
+        """An instance that may change a folder can replace one inside it, shared too, with a link to any place: the
+        next run resolved the grant and opened that place."""
+        from supervisor.broker import Broker
+        inner, private = self.folder / "inner", Path(tempfile.mkdtemp(prefix="shaft-private-")).resolve()
+        self.addCleanup(shutil.rmtree, private, True)
+        inner.mkdir()
+        core.add_shared_folder("shaft", self.folder, write=True)
+        core.add_shared_folder("shaft", inner, write=True)
+        inner.rmdir()
+        inner.symlink_to(private)
+        with mock.patch.object(core, "log"):
+            b = Broker("shaft", self.sup, {}, self.sup / "b.log")
+        self.assertEqual(b.shared, {self.folder.name: self.folder})
+        self.assertEqual(b.shared_write, {self.folder.name: self.folder})
+
+    def test_the_command_line_sets_the_choice(self):
+        from supervisor import __main__ as cli
+        with mock.patch.object(cli, "instance_root"), mock.patch("builtins.print") as said, mock.patch.object(cli, "log"):
+            self.assertEqual(cli.cmd_share("shaft", [str(self.folder)]), 0)
+            self.assertEqual(core.shared_writable("shaft"), set())
+            self.assertEqual(cli.cmd_share("shaft", [str(self.folder)], True), 0)
+            self.assertIn("may read and change", str(said.call_args_list))
+            self.assertEqual(core.shared_writable("shaft"), {self.folder.name})
+            self.assertEqual(cli.cmd_share("shaft", ["off"], True), 2)
+            self.assertEqual(core.shared_writable("shaft"), {self.folder.name})
+
 
 class SandboxTest(unittest.TestCase):
     """Run real sandboxed processes: the folder is readable, never writable, and secrets/ stays out of reach."""
@@ -242,6 +406,86 @@ class SandboxTest(unittest.TestCase):
         out = self.sandboxed(sandbox.run_profile(self.root, HOME), self.probe())
         self.assertIn("READ DENIED", out)
 
+    def profiles(self, shared, writable):
+        state = self.root / ".jobs" / "x"
+        state.mkdir(parents=True, exist_ok=True)
+        return {"agent": sandbox.profile(self.root, HOME, [8780], shared=shared, writable=writable),
+                "run": sandbox.run_profile(self.root, HOME, shared=shared, shared_write=writable),
+                "job": sandbox.job_profile(self.root, HOME, state, shared, shared_write=writable)}
+
+    def attempt(self, prof: str, command: str) -> bool:
+        path = self.tmp / "p.sb"
+        path.write_text(prof)
+        return subprocess.run(sandbox.wrap(path, ["/bin/sh", "-c", command]), cwd=self.root, capture_output=True).returncode == 0
+
+    def test_a_writable_folder_and_nothing_outside_it(self):
+        other, outside = self.tmp / "readonly", self.tmp / "outside"
+        for d in (other, outside):
+            d.mkdir()
+            (d / "a.md").write_text("untouched")
+        (self.shared / "link").symlink_to(outside)
+        s = self.shared
+        for kind, prof in self.profiles({"w": s, "r": other}, {"w": s}).items():
+            with self.subTest(kind):
+                self.assertTrue(self.attempt(prof, f"mkdir '{s}/d' && echo x > '{s}/d/t' && mv '{s}/d/t' '{s}/plan.md' && rmdir '{s}/d'"))
+                self.assertTrue(self.attempt(prof, f"echo x > '{s}/gone' && rm '{s}/gone'"))
+                for escape in (f"echo BAD > '{s}/link/a.md'", f"echo BAD > '{s}/link/new'", f"echo BAD > '{s}/../outside/a.md'",
+                               f"ln -s '{outside}/a.md' '{s}/l-{kind}'; echo BAD > '{s}/l-{kind}'",
+                               f"echo BAD > '{other}/a.md'", f"mv '{other}/a.md' '{s}/'", f"rm '{other}/a.md'",
+                               f"ln '{other}/a.md' '{s}/hard-{kind}'", f"ln '{outside}/a.md' '{s}/hard-{kind}'",
+                               f"ln config.env '{s}/hard-{kind}'", f"cat secrets/secrets.json > '{s}/key'",
+                               f"mv '{s}' notes/moved", f"mv '{s}' '{s}-moved'", f"echo BAD > '{s}-beside'"):
+                    self.assertFalse(self.attempt(prof, escape), escape)
+                self.assertTrue((s / "link").is_symlink())
+        for d in (other, outside):
+            self.assertEqual((d / "a.md").read_text(), "untouched")
+            self.assertEqual([p.name for p in d.iterdir()], ["a.md"])
+
+    def test_nothing_is_written_out_by_a_link_or_a_clone(self):
+        """The kernel asks about a hard link and a clone by their own names (file-link, file-clone), which the profile does
+        not mention: a name given to my file outside my folders would be a program the Mac runs, and a clone would read."""
+        outside, s = self.tmp / "outside", self.shared
+        outside.mkdir()
+        (outside / "a.md").write_text("private")
+        (s / "mine").write_text("x")
+        for kind, prof in self.profiles({"w": s}, {"w": s}).items():
+            with self.subTest(kind):
+                self.assertTrue(self.attempt(prof, f"ln '{s}/mine' '{s}/hard-{kind}' && /bin/cp -c '{s}/mine' '{s}/clone-{kind}'"))
+                for escape in (f"ln '{s}/mine' '{outside}/hard'", f"/bin/cp -c '{s}/mine' '{outside}/clone'"):
+                    self.assertFalse(self.attempt(prof, escape), escape)
+        self.assertEqual([p.name for p in outside.iterdir()], ["a.md"])
+
+    def test_what_the_operators_tools_obey_in_a_folder_is_not_written(self):
+        """A git hook written in a shared checkout would run as the operator, outside the sandbox, at their next git command."""
+        s = self.shared
+        for d in (".git/hooks", "deep/.git", ".vscode"):
+            (s / d).mkdir(parents=True)
+        (s / ".git/config").write_text("untouched")
+        for kind, prof in self.profiles({"w": s}, {"w": s}).items():
+            with self.subTest(kind):
+                self.assertTrue(self.attempt(prof, f"cat '{s}/.git/config' && echo x > '{s}/.gitignore' && echo x > '{s}/my.git'"))
+                for refused in (f"echo BAD > '{s}/.git/hooks/post-merge'", f"echo BAD > '{s}/.GIT/hooks/post-merge'",
+                                f"echo BAD >> '{s}/.git/config'", f"echo BAD > '{s}/deep/.git/config'", f"mv '{s}/.git' '{s}/x'",
+                                f"ln '{s}/.git/config' '{s}/c-{kind}'", f"mkdir '{s}/deep/.hg'", f"echo BAD > '{s}/.envrc'",
+                                f"echo BAD > '{s}/.vscode/tasks.json'"):
+                    self.assertFalse(self.attempt(prof, refused), refused)
+        self.assertEqual((s / ".git/config").read_text(), "untouched")
+
+    def test_writable_counts_only_for_a_shared_folder(self):
+        for kind, prof in self.profiles({"w": self.shared}, {"x": self.tmp / "elsewhere"}).items():
+            self.assertNotIn("elsewhere", prof, kind)
+
+    def test_a_folder_swapped_for_a_link_during_the_run_opens_nothing(self):
+        """`run` builds its profile at each call: resolving the grant there opened what the link had come to name."""
+        inner, private = self.shared / "inner", self.tmp / "private"
+        private.mkdir()
+        (private / "k").write_text("PRIVATE")
+        inner.symlink_to(private)
+        for kind, prof in self.profiles({"w": self.shared, "i": inner}, {"w": self.shared, "i": inner}).items():
+            self.assertFalse(self.attempt(prof, f"cat '{inner}/k'"), kind)
+            self.assertFalse(self.attempt(prof, f"echo BAD > '{inner}/k'"), kind)
+        self.assertEqual((private / "k").read_text(), "PRIVATE")
+
 
 class InstanceToolsTest(unittest.TestCase):
     """The instance's file tools see the folder as shared/: readable, listable, never writable, no way out."""
@@ -260,10 +504,12 @@ class InstanceToolsTest(unittest.TestCase):
         (self.outside / "private.md").write_text("PRIVATE")
         (self.shared / "escape").symlink_to(self.outside)
 
-    def box(self, shared: Path | dict | None):
+    def box(self, shared: Path | dict | None, writable: list[str] | None = None):
         from shaft.tools import Toolbox
         env = {"SHAFT_SHARED": json.dumps({k: str(v) for k, v in shared.items()}) if isinstance(shared, dict)
                else str(shared)} if shared else {}
+        if writable:
+            env["SHAFT_SHARED_WRITE"] = json.dumps(writable)
         with mock.patch.dict(os.environ, env, clear=False):
             if not shared:
                 os.environ.pop("SHAFT_SHARED", None)
@@ -311,6 +557,33 @@ class InstanceToolsTest(unittest.TestCase):
             self.assertIn("read-only", out)
         self.assertEqual((self.shared / "docs" / "plan.md").read_text(), "the operator's plan")
 
+    def test_written_where_the_operator_lets_me(self):
+        home = Path(tempfile.mkdtemp(prefix="shaft-op2-")).resolve()
+        self.addCleanup(shutil.rmtree, home, True)
+        box = self.box({"work": self.shared, "home": home}, ["work", "gone"])
+        write = lambda path, text="mine": box.run("write_file", json.dumps({"path": path, "content": text}))
+        self.assertIn("wrote", write("shared/work/new/a.md"))
+        self.assertEqual((self.shared / "new" / "a.md").read_text(), "mine")
+        plan = self.shared / "docs" / "plan.md"
+        self.assertIn("not written", write("shared/work/docs/plan.md"))        # his file, not read in this run
+        self.assertEqual(plan.read_text(), "the operator's plan")
+        box.run("read_file", json.dumps({"path": "shared/work/docs/plan.md"}))
+        plan.write_text("his newer plan")
+        self.assertIn("changed since", write("shared/work/docs/plan.md"))       # nor over what he wrote since I read it
+        box.run("read_file", json.dumps({"path": "shared/work/docs/plan.md"}))
+        said = write("shared/work/docs/plan.md")
+        self.assertIn("No old version", said)
+        self.assertNotIn("history(", said)
+        self.assertEqual(plan.read_text(), "mine")
+        self.assertIn("appended", box.run("append_file", json.dumps({"path": "shared/work/docs/plan.md", "content": "more"})))
+        self.assertIn("read-only", write("shared/home/x.md"))
+        self.assertIn("outside the shared folder", write("shared/work/escape/private.md"))
+        self.assertIn("outside the shared folder", write("shared/work/../x.md"))
+        self.assertEqual((self.outside / "private.md").read_text(), "PRIVATE")
+        listing = box.run("list_files", json.dumps({"path": "shared"}))
+        self.assertIn("shared/work/ (the operator's folder, which I may change", listing)
+        self.assertIn("shared/home/ (the operator's folder, read-only", listing)
+
     def test_no_way_out(self):
         box = self.box({"work": self.shared})
         self.assertIn("outside the shared folder", box.run("read_file", json.dumps({"path": "shared/work/../../etc/hosts"})))
@@ -337,14 +610,18 @@ class InstanceToolsTest(unittest.TestCase):
         code = ("from shaft import prompts, config; from shaft.state import State; from pathlib import Path; import os\n"
                 "root = Path(os.environ['SHAFT_ROOT']); cfg = config.load(root, environ={}); s = State(root)\n"
                 "p = prompts.system_prompt(s, cfg, 'm', 'built-in: read_file, run')\n"
-                "print('SHARED' if 'shared/work/ = ' in p and 'shared/home/ = ' in p else 'NONE')")
+                "print('SHARED' if 'shared/work/ = ' in p and 'shared/home/ = ' in p else 'NONE',"
+                " 'WRITE' if 'In shared/work/ you may also write' in p else 'READ')")
         (self.root / "config.env").write_text('LLM_BASE_URL="http://127.0.0.1:1/v1"\nLLM_MODEL="m"\n')
         env = {"PATH": "/usr/bin:/bin", "SHAFT_ROOT": str(self.root)}
         run = lambda e: subprocess.run([sys.executable, "-E", "-s", "-c", code], cwd=TEMPLATE, capture_output=True,
                                        text=True, env=e)
         with_it = run({**env, "SHAFT_SHARED": json.dumps({"work": str(self.shared), "home": str(self.outside)})})
-        self.assertEqual(with_it.stdout.strip(), "SHARED", with_it.stderr)
-        self.assertEqual(run(env).stdout.strip(), "NONE")
+        self.assertEqual(with_it.stdout.strip(), "SHARED READ", with_it.stderr)
+        writing = run({**env, "SHAFT_SHARED": json.dumps({"work": str(self.shared), "home": str(self.outside)}),
+                       "SHAFT_SHARED_WRITE": '["work"]'})
+        self.assertEqual(writing.stdout.strip(), "SHARED WRITE", writing.stderr)
+        self.assertEqual(run(env).stdout.strip(), "NONE READ")
 
 
 if __name__ == "__main__":

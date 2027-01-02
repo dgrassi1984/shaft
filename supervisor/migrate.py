@@ -1099,7 +1099,8 @@ def _repair(mig: _Mig) -> None:
             print(f"shared folder {mapped} does not exist here; restore it before sharing with {name}")
             continue
         # Here first, then the old Mac's path: stopped between the two, a rerun still finds the old one to repair.
-        for args in (("share", name, str(mapped)), ("share", name, "off", str(old))):
+        mode = ["--write"] if {l for l, f in core.shared_folders(name).items() if f == old} & core.shared_writable(name) else []
+        for args in (("share", name, *mode, str(mapped)), ("share", name, "off", str(old))):
             r = mig.runner.shaft(*args)
             print(_out(r), end="")
             if r.returncode:

@@ -1374,7 +1374,7 @@ def agent_command(root: Path, broker: Broker, agent_args: list[str], profile: Pa
                   extra: dict[str, str]) -> tuple[list[str], dict[str, str]]:
     """The sandboxed command and environment for the agent in `root`, talking to `broker` (already started):
     it may write only in `root` and reach only the model ports, the embedding service, its broker and its egress
-    proxy (the public internet); it may read the operator's shared folders if the broker carries any (shaft share),
+    proxy (the public internet); it may read the operator's shared folders if the broker carries any, and change those shared for writing (shaft share),
     is told which of the operator's mail labels, calendars, Drive and Google Chat accounts its broker serves it (SHAFT_MAIL,
     shaft mail; SHAFT_CALENDAR, shaft calendar; SHAFT_GDRIVE, shaft gdrive; SHAFT_GCHAT, shaft gchat; its Signal and
     WhatsApp conversations: SHAFT_MESSENGER, shaft messenger), whether its model sees images (SHAFT_VISION),
@@ -1382,7 +1382,8 @@ def agent_command(root: Path, broker: Broker, agent_args: list[str], profile: Pa
     redirects live launches to their protected code; replay callers already own a copy and leave it unset."""
     check_settings(broker)
     ports = list(llm_ports) + [EMBED_PORT, broker.port, broker.egress.port]
-    profile.write_text(sandbox.profile(root, HOME, ports, shared=broker.shared, env_root=broker.env_root))
+    profile.write_text(sandbox.profile(root, HOME, ports, shared=broker.shared, env_root=broker.env_root,
+                                       writable=broker.shared_write if broker.shared else ()))
     safe_mkdir(root, ".tmp")
     try:
         stage_docs(root)
@@ -1400,7 +1401,7 @@ def agent_command(root: Path, broker: Broker, agent_args: list[str], profile: Pa
     env = sandbox.agent_env(os.environ, SHAFT_ROOT=str(root), TMPDIR=str(root / ".tmp"),
                             SHAFT_BROKER_URL=f"http://127.0.0.1:{broker.port}", SHAFT_BROKER_TOKEN=broker.token,
                             SHAFT_EMBED_URL=f"http://127.0.0.1:{EMBED_PORT}/v1/embeddings",
-                            **({"SHAFT_SHARED": broker.shared_env()} if broker.shared else {}),
+                            **(broker.shared_vars() if broker.shared else {}),
                             **({"SHAFT_GDRIVE": granted} if (granted := broker.gdrive_env()) else {}),
                             **({"SHAFT_GCHAT": granted} if (granted := broker.gchat_env()) else {}),
                             **({"SHAFT_MESSENGER": granted} if (granted := broker.messenger_env()) else {}),
@@ -2940,7 +2941,7 @@ def _commit_outside_drive(name: str, root: Path) -> None:
 
 def _access(name: str) -> tuple | None:
     """What a process started now would keep of what the operator lets the instance use: the supervisor's credentials,
-    the tools switched off, the shared folders (Broker.access). None when that cannot be read: never equal, so a kept
+    the tools switched off, the shared folders and which it may change (Broker.access). None when that cannot be read: never equal, so a kept
     process ends, and the launch of the next one says why."""
     try:
         return secrets_env(), *core.tool_access(name)

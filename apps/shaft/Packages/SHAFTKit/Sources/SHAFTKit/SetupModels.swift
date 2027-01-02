@@ -157,6 +157,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var folder: String?
     /// The shared folders in grant order. Older servers omit this field.
     public var folders: [SharedFolder]?
+    /// Whether the server supports choosing write access for a shared folder.
+    public var foldersWritable: Bool?
     /// After a folder grant: the folder it granted, as the server resolved it (label and path), whether new or already
     /// shared; what the composer's Folder… names in the message. Absent from every other answer and older servers.
     public var granted: SharedFolder?
@@ -265,6 +267,7 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public struct SharedFolder: Codable, Sendable, Equatable {
         public var label: String
         public var path: String
+        public var write: Bool?
     }
 
     public struct Browser: Codable, Sendable, Equatable {
@@ -467,8 +470,10 @@ public struct AccessGrant: Codable, Sendable, Equatable {
         return grant
     }
 
-    /// Adds a folder it may read (`share <n> <folder>`).
-    public static func folder(_ path: String) -> AccessGrant { AccessGrant(grant: "folder", what: path) }
+    /// With no mode specified, a new share is read-only and an existing share keeps its mode.
+    public static func folder(_ path: String, writable: Bool? = nil) -> AccessGrant {
+        AccessGrant(grant: "folder", what: path, writable: writable)
+    }
     /// Stops sharing the folder identified by its path or label.
     public static func folderRevoke(_ pathOrLabel: String) -> AccessGrant {
         AccessGrant(grant: "folder", action: "revoke", what: pathOrLabel)

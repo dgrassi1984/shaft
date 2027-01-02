@@ -1715,6 +1715,9 @@ class FourthPassRegressionTest(MigCase):
             self.assertIn([str(core.PROJECT / "bin/shaft"), "share", "wisp", str(mapped)], self.runner.calls)
             self.assertIn([str(core.PROJECT / "bin/shaft"), "share", "wisp", "off", "/old/home/Shared Folder"],
                           self.runner.calls)   # the old path goes, or it would stay granted beside the new one
+            with mock.patch.object(core, "shared_writable", return_value={"f"}):    # and it may still change it
+                migrate._repair(m)
+            self.assertIn([str(core.PROJECT / "bin/shaft"), "share", "wisp", "--write", str(mapped)], self.runner.calls)
             self.runner.script = {"shaft share": cp(1, "", "share refused")}
             with self.assertRaisesRegex(migrate.Stop, "share.*failed"):
                 migrate._repair(m)

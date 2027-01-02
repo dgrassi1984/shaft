@@ -268,7 +268,7 @@ shaft shortcuts <name> grant|revoke <shortcut>
 shaft shortcuts <name> off
 shaft shortcuts [name]
 shaft mcp [install|uninstall|serve|status]
-shaft share <name> [<folder>… | off [<folder or label>]]
+shaft share <name> [[--write | --read-only] <folder>… | off [<folder or label>]]
 shaft secret <name> set <key> --hosts <host> [--header H] [--scheme S] [--refuse-existing] [--protect-google] [--json]
 shaft secret <name> login <key> [--json]
 shaft secret <name> devices <key> [--allow <id>,…|none [--commands on|off]] [--json]
@@ -344,7 +344,8 @@ the host, then use `shaft ssh <name> test <host name>`.
 grant. `trust` also accepts `--key`. `shaft ssh <name> log [<host name>]` shows recent runs. `shaft ssh <name>` lists
 that instance's hosts, and `shaft ssh` lists every instance's hosts. See [SSH hosts](integrations.md#ssh-hosts-shaft-ssh).
 
-`shaft share` shows, grants, or revokes read-only shared folders: any number, each seen as `shared/<label>/`; `off`
+`shaft share` shows, grants, or revokes shared folders: any number, each seen as `shared/<label>/`. A new one is
+read-only unless `--write` is given; on a folder already shared, `--write` and `--read-only` change its access. `off`
 with a folder (its path or label) removes that one, `off` alone all of them. `shaft secret set` prompts for a host-bound
 key, or reads its value from stdin. The value is a non-empty line of printable ASCII. `--hosts` takes comma-separated
 hostnames or URLs, reduced to their hostnames. Its default header is `Authorization: Bearer <value>`; an empty

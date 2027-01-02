@@ -3457,7 +3457,8 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | Field | Type | |
 |---|---|---|
 | `instance` | str | |
-| `folders` | [{`label`, `path`}] | the folders it may read (`shaft share`), in the order granted; it sees each as `shared/<label>/` |
+| `folders` | [{`label`, `path`, `write`: bool}] | the folders it may read (`shaft share`), in the order granted; it sees each as `shared/<label>/`; `write`: it may also change, add and delete files there |
+| `folders_writable` | bool | true: a folder grant takes `writable`. Absent on older servers, where every folder is read-only |
 | `folder` | str or null | the first of `folders` (for apps before v0.108.0) |
 | `browser` | `{installed: str or null, run: bool}` | the shared Chromium's Playwright version (null: not installed), and whether its `run` tool is on — it browses from inside `run` |
 | `web_search` | bool | `SCRAPEBADGER_API_KEY` is set |
@@ -3498,7 +3499,7 @@ object:
 
 | `grant` | Fields | Verb |
 |---|---|---|
-| `folder` | `what` (grant: a path; revoke: a path or a label, optional) | `share <n> <what>` adds one; revoke: `share <n> off <what>` removes that one, without `what` every one |
+| `folder` | `what` (grant: a path; revoke: a path or a label, optional), `writable` (grant only) | `share <n> <what>` adds one, read-only, or keeps the access of one already shared; `writable: true`: `share <n> --write <what>` (`409 refused` for a folder that can only be read, see [safety](safety.md#shared-folders)); `writable: false`: `--read-only`; revoke: `share <n> off <what>` removes that one, without `what` every one |
 | `browser` | | `browser install` (only when none is installed, held up to 15 minutes), then `tools <n> on run` when `run` is off. Revoke is `409 refused`: the browser is shared, and switching `run` off would also stop the instance running its own code |
 | `mail` | `alias`, `what` (label) or `all` (`true`: the whole mailbox), `writable` | `mail <n> grant|revoke <alias> <what>` (`all`: the label `*`); `writable`: `grant-draft`/`revoke-draft` (revoking the draft keeps the read) |
 | `mail_watch` | `alias`, `what` (a label it reads; revoke: optional) | `mail <n> watch <alias> <what>` for grant, `mail <n> unwatch <alias> [<what>]` for revoke (without `what`: every label it reads is watched again); `what: "*"` or a grant without `what`: `400 bad_request`; a label it cannot read: `409 refused` |
@@ -3534,7 +3535,7 @@ For a Google Docs grant change, send `{"grant":"docs","action":"grant","alias":"
 Use `action: "revoke"` to remove it. Granting by link or ID requires Google to have already authorized SHAFT to
 edit that document.
 
-A folder grant adds `granted` to the fresh access object. It is the server-resolved `{label, path}`, or `null`
+A folder grant adds `granted` to the fresh access object. It is the server-resolved `{label, path, write}`, or `null`
 if the path is no longer in the grants. Use the label as `shared/<label>/`.
 
 For mail, send `what` for one label or `all: true` for the whole mailbox. The whole-mailbox row returns

@@ -93,6 +93,8 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
             if folder == "off":
                 raise Refused("off is not a folder's path")
             return _ran(["share", name, folder])
+        if form.get("op") in ("write", "read-only"):   # a folder already shared, by its path
+            return _ran(["share", name, f"--{form['op']}", folder])
         if folder == "off":   # Stop sharing: one folder (which: its path), or every one
             return _ran(["share", name, "off", *([w] if (w := form.get("which", "").strip()) else [])])
         return _ran(["share", name, folder])
@@ -1008,15 +1010,20 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
                  button("jobs", f"Switch jobs {jobs_op}", f"switch {n}'s scheduled jobs {jobs_op}?",
                         {"name": n, "op": jobs_op}, cls="small"),
                  h('<pre>{t}</pre>', t=a["jobs_text"])])
-    folders = [h('<li>{p} <span class="dim">as shared/{l}/</span> {stop}</li>', p=f["path"], l=f["label"],
+    folders = [h('<li>{p} <span class="dim">as shared/{l}/ ({m})</span> {mode} {stop}</li>', p=f["path"], l=f["label"],
+                 m="read and write" if f.get("write") else "read-only",
+                 mode=button("share", "Make read-only" if f.get("write") else "Allow changes",
+                             f"let {n} only read {f['path']}, from its next run?" if f.get("write") else
+                             f"let {n} change, add and delete files in {f['path']}, from its next run?",
+                             {"name": n, "op": "read-only" if f.get("write") else "write", "folder": f["path"]}, cls="small"),
                  stop=button("share", "Stop sharing", f"stop sharing {f['path']} with {n}?",
                              {"name": n, "folder": "off", "which": f["path"]}, cls="small"))
                for f in a["shared"]]
-    share = join([h('<p>{s}</p>', s=f"{n} may read these folders (read-only), from its next run:" if folders
+    share = join([h('<p>{s}</p>', s=f"{n} may read these folders, from its next run:" if folders
                     else f"{n} has no shared folder"),
                   h('<ul>{li}</ul>', li=join(folders)) if folders else Html(""),
-                  h('<form class="act" data-post="/action/share" data-confirm="Let {n} read this folder too (read-only, '
-                    'as shared/<its name>/), from its next run?"{a}><input type="hidden" name="name" value="{n}">'
+                  h('<form class="act" data-post="/action/share" data-confirm="Let {n} read this folder too (as shared/<its name>/), '
+                    'from its next run? A new folder is read-only; one already shared keeps its access."{a}><input type="hidden" name="name" value="{n}">'
                     '<input type="hidden" name="op" value="add"><input name="folder" placeholder="/Users/…/a folder" aria-label="folder" required size="40">'
                     '<button type="submit" class="small">Share</button></form>', n=n,
                     a=post_attrs("Access", actions.RUN_NOW_S)),
@@ -1426,9 +1433,9 @@ def access(name: str) -> dict:
     from .accounts import is_account
     from .core import event_threads_enabled, event_threads_quiet, location_enabled, reminders_enabled, wake_on_messages
     from .core import (calendar_grants, claude_notes, gdocs_grants, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
-                       mail_grants, mail_watch, read_secrets, meetings_grants, shared_folders)
+                       mail_grants, mail_watch, read_secrets, meetings_grants, shared_folders, shared_writable)
     from . import channel, tailnet
-    cap = cloudllm.daily_cap(name)
+    cap, writable = cloudllm.daily_cap(name), shared_writable(name)
     now, why = channel.route(name)
     accounts = google.accounts()
     keys = sorted(read_secrets(instance_root(name)).items())
@@ -1436,7 +1443,7 @@ def access(name: str) -> dict:
             "tools_off": sorted(disabled_tools(name)), "cloud_cap": cap, "cloud_cap_default": cloudllm.DAILY_USD,
             "cloud_cap_own": cap != cloudllm.DAILY_USD, "spent_today": cloudllm.spent_today(name),
             "jobs_off": jobs.jobs_off(name), "jobs_text": jobs.describe(name),
-            "shared": [{"label": label, "path": str(p)} for label, p in shared_folders(name).items()],
+            "shared": [{"label": label, "path": str(p), "write": label in writable} for label, p in shared_folders(name).items()],
             "mail": mail_grants(name), "mail_watch": mail_watch(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "docs": gdocs_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
             "archive": _archive(name),
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),

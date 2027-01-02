@@ -4782,7 +4782,7 @@ def _setup_hello(req: Request, n: str) -> Response:
 
 
 # -- access (§18.6) ---------------------------------------------------------------------------------------------------
-GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
+GRANT_FIELDS = {"folder": {"what", "writable"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "mail_watch": {"alias", "what"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "docs": {"alias", "what"}, "chat": {"alias", "writable", "signed"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
@@ -4811,10 +4811,15 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
                                           "(writable, all and signed are true or false).")
     if grant == "folder":
         if action == "revoke":   # one folder (what: its path or shared/ label), or every one
+            if "writable" in data:
+                raise Refusal(400, "bad_request", "to take back writing alone, grant the folder with writable: false.")
             return [["share", n, "off", *([_text(data, "what", 4096)] if "what" in data else [])]]
         if (what := _text(data, "what", 4096)) == "off":   # the CLI's word for removing every folder, never a grant
             raise Refusal(400, "bad_request", "what is a folder's path (\"off\" is not one).")
-        return [["share", n, what]]
+        if what.startswith("-"):   # a path, never one of the verb's options
+            raise Refusal(400, "bad_request", "what is a folder's path.")
+        mode = [] if "writable" not in data else ["--write"] if data["writable"] else ["--read-only"]
+        return [["share", n, *mode, what]]
     if grant == "archive":   # one section (what: its id), or (all: true) every one, later ones too
         every = data.get("all") is True
         if every == ("what" in data) or action == "grant" and data.get("level") not in ("read", "propose", "write") \
@@ -4979,7 +4984,7 @@ def _set_access(req: Request, n: str) -> Response:
         # message (shared/<label>/), never a guess from the list, which another device's grant may have grown meanwhile
         path = str(core.check_shared_folder(data["what"]))
         label = next((lbl for lbl, held in core.shared_folders(n).items() if str(held) == path), None)
-        answer["granted"] = {"label": label, "path": path} if label else None
+        answer["granted"] = {"label": label, "path": path, "write": label in core.shared_writable(n)} if label else None
     return _json(200, answer)
 
 

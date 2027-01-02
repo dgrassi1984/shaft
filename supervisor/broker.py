@@ -1845,12 +1845,12 @@ class Broker:
         from .core import tool_access
         self.unreadable = ""                   # why nothing may start with this broker (runner.check_settings)
         try:
-            self.disabled, granted = tool_access(name)   # switched off by the operator: not offered, and refused
+            self.disabled, granted, writable = tool_access(name)   # switched off by the operator: not offered, and refused
         except ValueError as e:
-            self.disabled, granted, self.unreadable = set(), {}, str(e)
+            self.disabled, granted, writable, self.unreadable = set(), {}, set(), str(e)
         # What this broker, and the sandbox profile made from it, keep for as long as they live (runner._access). The
         # grants are not here: each is read again on every call.
-        self.access = dict(secrets_env), set(self.disabled), dict(granted)
+        self.access = dict(secrets_env), set(self.disabled), dict(granted), set(writable)
         self.unavailable: dict[str, str] = {}   # tool -> why it is refused in this kind of run (a scheduled job's)
         self.run_kind = None
         self.run_started = None
@@ -1867,6 +1867,8 @@ class Broker:
         # trial replays, never a battery exam (its control arm has no such folder). Checked again here: a folder
         # deleted or moved since it was granted is logged and left out, not handed to the sandbox.
         self.shared: dict[str, Path] = self._shared_folders(name, granted) if (root is None if share is None else share) else {}
+        # Those of them it may also change. Never in a copy: a trial replay changes nothing of the operator's.
+        self.shared_write: dict[str, Path] = self._writable_folders(name, writable) if root is None else {}
         # The operator's mail, calendars, Drive and Google Chat, by the same rule: its own runs and trial
         # replays, never a battery exam. A grant is read again on every call, so a revoke holds from the next call.
         self.grants_allowed = root is None if share is None else bool(share)
@@ -1951,14 +1953,34 @@ class Broker:
     @staticmethod
     def _shared_folders(name: str, shared: dict[str, Path]) -> dict[str, Path]:
         """label -> folder, each checked again. A folder left out keeps its label: the others' do not shift."""
-        from .core import check_shared_folder, log
+        from .core import _leads_elsewhere, check_shared_folder, log
         out = {}
         for label, granted in shared.items():
             try:
+                if _leads_elsewhere(granted):
+                    raise ValueError(f"it now leads to {Path(granted).resolve()}")
                 out[label] = check_shared_folder(granted)
             except ValueError as e:
                 log(f"{name}: shared folder {granted} left out of this run — {e} (shaft share {name} off {granted})")
         return out
+
+    def _writable_folders(self, name: str, labels: set[str]) -> dict[str, Path]:
+        from .core import check_shared_write, log
+        out = {}
+        for label in self.shared:
+            if label in labels:
+                try:
+                    check_shared_write(self.shared[label])
+                    out[label] = self.shared[label]
+                except ValueError as e:
+                    log(f"{name}: shared folder {self.shared[label]} is read-only in this run — {e}")
+        return out
+
+    def shared_vars(self) -> dict[str, str]:
+        """What a run's environment says of the operator's folders: SHAFT_SHARED, and SHAFT_SHARED_WRITE, a JSON list of
+        the labels it may also change (absent for none; an older template does not read it)."""
+        return ({"SHAFT_SHARED": self.shared_env()} if self.shared else {}) \
+            | ({"SHAFT_SHARED_WRITE": json.dumps(list(self.shared_write))} if self.shared_write else {})
 
     def shared_env(self) -> str:
         """SHAFT_SHARED: the folders this run may read, as a JSON object label -> path; "" for none. One folder
@@ -4185,7 +4207,7 @@ class Broker:
         env_dirs = pyenv.path_dirs(root, self.env_root)     # a broken app runtime: this run's error, before any file
         try:
             profile = sandbox.run_profile(root, HOME, self.shared, egress_port=self.egress.port, env_root=self.env_root,
-                                          job_state=self.run_confined_to)
+                                          job_state=self.run_confined_to, shared_write=self.shared_write)
         except RunRefused as e:
             _refused(self.name, e)
             raise
@@ -4201,8 +4223,7 @@ class Broker:
                "TMPPREFIX": str(home / "zsh"),   # zsh's here-document files (default /tmp/zsh: not writable here)
                "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "TERM": "dumb",
                **self.sandbox_env(), **pyenv.uv_env(root)}
-        if self.shared:
-            env["SHAFT_SHARED"] = self.shared_env()
+        env.update(self.shared_vars())
         if (granted := self.mail_env()):
             env["SHAFT_MAIL"] = granted
         if (granted := self.gdrive_env()):
@@ -8245,7 +8266,10 @@ class Broker:
             raise ValueError(f"{rel}: no such file")
         if real.stat().st_size > IMAGE_FILE_MAX:
             raise ValueError(f"{rel}: {size_text(real.stat().st_size)}, more than {size_text(IMAGE_FILE_MAX)}")
-        return rel, real.read_bytes()
+        try:      # no link followed any more: the instance may write here, and swap one in after the check above
+            return rel, safe_read_bytes(base, real.relative_to(base).as_posix(), limit=IMAGE_FILE_MAX)
+        except (OSError, UnsafePath, ValueError):
+            raise ValueError(f"{rel}: it changed while being read; try again") from None
 
     def _describe_image(self, path: str, question: str = "", zone=None) -> str:
         rel, raw = self._image_file(path)

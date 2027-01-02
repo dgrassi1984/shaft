@@ -159,7 +159,10 @@ The instance writes its profile under `.browser/`, hidden from coder and trial c
 
 ### Shared folders
 
-`shaft share <name> <folder>…` grants read-only folders in the sandbox and in `run`, as many as you like.
+`shaft share <name> <folder>…` grants folders in the sandbox and in `run`, as many as you like. Each is read-only
+unless you also let the instance write there: `--write` in the command, **Read and write** on the folder's row in the
+apps. `--read-only` takes writing back. An instance cannot change this choice, and sharing a folder again without either
+option keeps it.
 The apps grant them too, in Settings → Access and from the composer's + (Folder…), through the same Access API.
 `shaft share <name> off <folder>` removes one (by its path or its label), `shaft share <name> off` all of them. A reply
 or cycle already running keeps the folders it started with. The next one reads the current grants, including in an
@@ -172,6 +175,28 @@ File tools show each folder as `shared/<label>/`, using its folder name and addi
 `run` reads them at their real paths. The grants are kept in `.supervisor/tools/<name>.json`, not in its
 `config.env`; a folder overlapping SHAFT's own state is refused, a folder deleted or moved since it was granted is left
 out of the run (and logged), and battery exams never get any.
+
+With write access an instance can change, add, move and delete whatever is in that folder, in its cycles, its replies,
+`run` and its scheduled jobs. Trial replays never write there. The sandbox holds it to that folder:
+
+- a link inside the folder leads nowhere the instance could not go already, and a hard link to a file it may not
+  write is refused;
+- it cannot move or replace the folder itself. A shared folder whose path has become a link is left out of the run and
+  logged, until you share it again;
+- a read-only folder cannot be inside a writable one. A writable folder inside a read-only one is fine.
+
+Some folders can only be shared read-only, because this Mac or its programs run or obey the files in them: hidden
+folders (`.ssh`, `.git`), `~/Library` except its cloud drives (Apple's own iCloud folders other than iCloud Drive, such as Shortcuts, stay read-only), `~/Applications`, `~/bin` and the system's folders.
+Inside a folder shared for writing, `.git`, `.hg`, `.svn`, `.vscode` and `.envrc` stay read-only for the same reason: a
+git hook written there would run as the operator at their next git command. This is not a complete barrier. An instance
+that may write in a folder can still change a script, a build file or a whole project nested in it, so look at what
+changed before running anything from there.
+
+Before you allow writing, consider two things. SHAFT keeps no old version of these files, so the way back is your own
+backup, such as Time Machine or the cloud drive's history. `write_file` refuses to replace a file the instance has not
+read in full in that run, or one that changed since, but a command in `run` has no such check. And files written there
+are used outside the sandbox: treat a script or an app you find there as a download, and think twice before you allow writing in a code
+repository whose build scripts you run.
 
 ### Mail grants
 
@@ -557,7 +582,7 @@ Commits and `self/stats.md` record what was delegated.
 
 ### Shell commands
 
-`run`: shell commands (`zsh`) in a stricter sandbox; writes only to `notes/`,
+`run`: shell commands (`zsh`) in a stricter sandbox; writes only to folders shared for writing, `notes/`,
 `plugins/`, `skills/`, `tests/`, `shaft/`, `.tmp/`, `.venv/`, `.uv/`, `.browser/`, `.python-version` and
 `requirements.txt`, the internet only through the egress proxy, reads its own folder, the shared Chromium, and any granted shared folders. System runtime reads
 are also allowed by the sandbox profile.
@@ -932,7 +957,7 @@ holds for each `run` command, subject to the orphan discovery limit below. A pro
 folder is ended too (your own shells there keep their parent and are spared). A battery exam's copy, a random
 folder nobody else works in, is swept harder: every process working in it, everything below each, and each one's
 ancestors while they share its session or process group (a parent that left the copy while its child stayed). One
-that left the instance's folder is not found; the sandbox is the boundary then (it can write only the instance's folder, and what it writes there
+that left the instance's folder is not found; the sandbox is the boundary then (it can write only the instance's folder and the folders shared with it for writing, and what it writes there
 later is caught as below). A kept change is committed with exactly the bytes the gate checked, written into
 git's object store and a separate index, never read again from the working tree, and if the file on disk differs
 from them by then, it is put back to them (logged as FAILED, with a journal note); the approved-code record is

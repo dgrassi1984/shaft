@@ -1247,13 +1247,20 @@ private struct InstanceAccessSection: View {
     }
 
     private func foldersSection(_ folders: [AccessResponse.SharedFolder]) -> some View {
-        Section {
-            sharedFolders(folders)
+        let canChooseMode = access?.foldersWritable == true
+        return Section {
+            sharedFolders(folders, canChooseMode: canChooseMode)
         } header: {
             Text("Shared folders")
         } footer: {
-            Text("Read-only; it sees each one as shared/<name>/ from its next run.")
-                .foregroundStyle(Color.textSecondary)
+            Group {
+                if canChooseMode {
+                    Text("New folders are read-only. With Read and write, the instance can also change, add and delete files inside that folder only. It sees each folder as shared/<name>/. Changes apply from its next run.")
+                } else {
+                    Text("Read-only; it sees each one as shared/<name>/ from its next run.")
+                }
+            }
+            .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
     }
@@ -1375,30 +1382,44 @@ private struct InstanceAccessSection: View {
     }
 
     @ViewBuilder
-    private func sharedFolders(_ folders: [AccessResponse.SharedFolder]) -> some View {
+    private func sharedFolders(_ folders: [AccessResponse.SharedFolder], canChooseMode: Bool) -> some View {
         if folders.isEmpty, error == nil {
             Text("No shared folders.").foregroundStyle(Color.textSecondary)
         }
         ForEach(folders, id: \.label) { folder in
             let name = URL(fileURLWithPath: folder.path).lastPathComponent
-            LabeledContent {
-                Button("Stop sharing", role: .destructive) { setGrant(.folderRevoke(folder.path)) }
-                    .buttonStyle(.borderless)
-                    .disabled(saving)
-            } label: {
-                Label {
-                    VStack(alignment: .leading, spacing: Design.Space.s4) {
-                        Text(name.isEmpty ? folder.label : name)
-                        Text(folder.path)
-                            .font(.caption)
-                            .foregroundStyle(Color.textSecondary)
-                        Text("as shared/\(folder.label)/")
-                            .font(.caption)
-                            .foregroundStyle(Color.textSecondary)
-                    }
-                } icon: {
-                    Image(systemName: "folder")
+            let folderLabel = Label {
+                VStack(alignment: .leading, spacing: Design.Space.s4) {
+                    Text(name.isEmpty ? folder.label : name)
+                    Text(folder.path)
+                        .font(.caption)
+                        .foregroundStyle(Color.textSecondary)
+                    Text("as shared/\(folder.label)/")
+                        .font(.caption)
+                        .foregroundStyle(Color.textSecondary)
                 }
+            } icon: {
+                Image(systemName: "folder")
+            }
+            let stopSharing = Button("Stop sharing", role: .destructive) { setGrant(.folderRevoke(folder.path)) }
+                .buttonStyle(.borderless)
+                .disabled(saving)
+            if canChooseMode {
+                VStack(alignment: .leading, spacing: Design.Space.s8) {
+                    folderLabel
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Design.Space.s12) {
+                            folderModePicker(folder)
+                            stopSharing
+                        }
+                        VStack(alignment: .leading, spacing: Design.Space.s8) {
+                            folderModePicker(folder)
+                            stopSharing
+                        }
+                    }
+                }
+            } else {
+                LabeledContent { stopSharing } label: { folderLabel }
             }
         }
         #if os(macOS)
@@ -1413,6 +1434,21 @@ private struct InstanceAccessSection: View {
         #else
         serverFolderEntry
         #endif
+    }
+
+    private func folderModePicker(_ folder: AccessResponse.SharedFolder) -> some View {
+        Picker("Access for \(folder.label)", selection: Binding(
+            get: { self.access?.folders?.first { $0.path == folder.path }?.write == true },
+            set: { setGrant(.folder(folder.path, writable: $0)) }
+        )) {
+            Text("Read only").tag(false)
+            Text("Read and write").tag(true)
+        }
+        .labelsHidden()
+        .accessibilityLabel("Access for \(folder.label)")
+        .pickerStyle(.menu)
+        .controlSize(.small)
+        .disabled(saving)
     }
 
     private var serverFolderEntry: some View {

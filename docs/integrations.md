@@ -861,7 +861,8 @@ due jobs as children.
 Each run happens in the `run` sandbox, with its own broker and egress proxy:
 - supervisor tools with granted mail, calendar, Drive, Google Chat, meeting, Shortcut, and Reminder access, plus shared folders, the instance's keys, its Python environment, and the internet;
 - no model, and no `delegate_coding`, `trial` or `send_message`;
-- writes only to `.jobs/<plugin>/` (gitignored state), `.tmp/` and its browser profile `.browser/`. The broker's
+- writes only to `.jobs/<plugin>/` (gitignored state), `.tmp/`, its browser profile `.browser/` and the folders you
+  shared with it for writing. The broker's
   `run` inside a job may still write notes/ and code as a cycle's does, until the operator sets
   `SHAFT_JOB_RUN_CONFINED=1` (default `0`): then it writes only the job's own set too;
 - at most 120 s and 30 tool calls, at least 5 minutes apart (`SHAFT_JOB_MIN_MINUTES`), at most `SHAFT_JOBS_MAX`

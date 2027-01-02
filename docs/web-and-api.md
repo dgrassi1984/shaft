@@ -1012,8 +1012,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   The Google Docs section lists documents the instance may read and propose changes to. The picker starts
   from **Choose documents** (`/google/documents`). See [Changes to Google Docs](integrations.md#changes-to-google-docs).
   **Personal** contains Reminders, Event threads, the operator's location, meetings without an account, and notes
-  from Claude sessions. **Shared folders** lists read-only folders by their `shared/<label>/` references and lets the
-  operator stop sharing one or all. Shortcuts have their own panel.
+  from Claude sessions. **Shared folders** lists folders by their `shared/<label>/` references, each read-only or read
+  and write. The operator can allow changes, make a folder read-only again, and stop sharing one or all. Shortcuts have their own panel.
 - **Sign-in** in each Google account panel shows the OAuth client, granted scopes, login date, and missing operator scopes.
   Missing scopes show the exact CLI login command and the client's Google Cloud Data Access setup steps.
   Calendar rows show whether they are writable. **Allow writing** and **Read only** change the stored grant by calendar ID.
@@ -1358,7 +1358,7 @@ set by `SHAFT_APP_API_FIXTURES`.
   paragraphs, tables and code, with **↩ Reply** (**+ Quote** once a card waits) beside the selection and in its
   right-click menu, which also has Copy and Reply for the whole message, Copy code and the thumbs. Enter sends,
   Shift-Enter and Option-Enter insert a new line, Cmd-Enter queues (sends now when idle); `/` focuses the composer;
-  files pasted or dropped are attached, also when dropped anywhere on the chat; a folder is refused with a message. Use **+** → **Folder…** to share a folder read-only or insert its existing `shared/<label>/` reference.
+  files pasted or dropped are attached, also when dropped anywhere on the chat; a folder is refused with a message. Use **+** → **Folder…** to share a new folder read-only or insert its existing `shared/<label>/` reference.
   On the server Mac, this opens the folder picker. On iPhone, iPad and remote Mac pairings, choose a shared folder
   or enter a new path on the server Mac. SHAFT uses the grant's returned label and holds Send while sharing.
   On iPhone and iPad, **+** → **Take Photo** opens the camera and attaches the photo to the draft as a JPEG. The

@@ -44,7 +44,7 @@ struct AccessStepView: View {
             }
 
             group("Your Mac") {
-                row(.folder, detail: "\(name) reads it, never writes it, as shared/ and the folder's name. "
+                row(.folder, detail: "\(name) gets read-only access by default and sees it as shared/<name>/. "
                     + "Share more later from the composer's + → Folder…") { folder }
                 row(.browser, detail: "Chromium, shared by every instance, used from inside its run tool. The first "
                     + "install downloads it: a few minutes.") { browser }
@@ -446,6 +446,17 @@ struct AccessStepView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
+                if steps.access?.foldersWritable == true {
+                    Picker("Folder access", selection: $steps.accessFolderWritable) {
+                        Text("Read only").tag(false)
+                        Text("Read and write").tag(true)
+                    }
+                    .labelsHidden()
+                    .accessibilityLabel("Folder access")
+                    .pickerStyle(.menu)
+                    .controlSize(.small)
+                    .fixedSize()
+                }
             }
         }
     }
