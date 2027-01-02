@@ -575,18 +575,24 @@ class SettleBesideTest(unittest.TestCase):
             self.assertTrue(runner._settle("kiln", self.root, "api", before, [], [], defer_code=True))
         self.assertNotIn("hunter2", journal.read_text())
 
-    def test_a_preparation_in_a_cycles_place_leaves_the_personality_to_it(self):
-        """Bug guarded (Codex review): a trait the cycle wrote before it ended went to a judge in the preparation's settle."""
-        from supervisor import metrics
-        traits = self.root / "self/personality.md"
-        traits.parent.mkdir(exist_ok=True)
-        for borrowed in (False, True):
-            with self.subTest(borrowed=borrowed), mock.patch.object(runner, "judge_ok", return_value=True), \
-                    mock.patch.object(metrics, "check_personality") as judged, mock.patch.object(metrics, "write_stats"):
-                before = {**runner._snapshot(self.root), "borrowed": borrowed}
-                traits.write_text(f"## Core\n- calm\n\n## Learned\n- tidy {borrowed}\n")
-                self.assertTrue(runner._settle("kiln", self.root, "api", before, [], []))
-                self.assertEqual(judged.called, not borrowed)
+    def test_a_preparation_in_a_cycles_place_commits_none_of_its_half_written_notes(self):
+        """Bug guarded (pre-gate review): what the cycle was still writing went into the history under the chat's name."""
+        from supervisor import mind
+        note = self.root / "memory/half.md"
+        note.parent.mkdir(exist_ok=True)
+        beside = self.cycle_beside()
+        for borrowed, cycle, commits in ((True, True, False), (True, False, True), (False, False, True)):
+            with self.subTest(borrowed=borrowed, cycle=cycle):
+                if not cycle:
+                    beside.close()                   # it crashed: nobody else is there to settle
+                turn = runner.Turn("kiln", self.root, "api", shared=True)
+                turn.before, turn.held = {**runner._snapshot(self.root), "borrowed": borrowed}, runner.ExitStack()
+                note.write_text(f"half {borrowed} {cycle}\n")
+                with mock.patch.object(mind, "commit", wraps=mind.commit) as committed:
+                    turn.end()
+                self.assertEqual(committed.called, commits)
+                self.assertEqual(note.read_text(), f"half {borrowed} {cycle}\n")
+                self.assertIsNone(turn.held)
 
     def test_secrets_are_looked_for_from_where_the_cycle_began(self):
         """The reply's commit carries what the cycle wrote before the reply started."""

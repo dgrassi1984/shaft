@@ -98,6 +98,10 @@ PREPARE_BESIDE, _ = knob(
     "SHAFT_PREPARE_BESIDE_CYCLE", "off", core.on_off, "prepare a typed session also while a cycle of the instance runs, where "
     "SHAFT_CYCLES_WHILE_TYPING lets the cycle go on beside a typed reply and the Mac has memory to spare; off: a message "
     "written during a cycle starts its process when it is sent", group="Runs and conversations", services=("api",))
+PREPARE_ROOM_GB, _ = knob(
+    "SHAFT_PREPARE_ROOM_GB", "6", whole, "gigabytes this Mac must have to spare to prepare a typed session beside a cycle "
+    "(SHAFT_PREPARE_BESIDE_CYCLE): about what the two may still grow by. Under half of it, or when macOS says memory is "
+    "short, one no reply has used yet is ended", group="Runs and conversations", services=("api",))
 PREPARE_BESIDE_WAIT_S = 3        # a cycle lets the instance go within a poll or two, or is at a step that cannot
 CYCLES_BESIDE_TYPED, _ = knob(
     "SHAFT_CYCLES_WHILE_TYPING", "on", core.on_off, "an instance's cycle also goes on beside a typed reply in the apps and "
@@ -745,6 +749,25 @@ def memory_short() -> bool:
                   ctypes.c_size_t(0)) == 0 and level.value > 1
 
 
+ROOM = re.compile(r"^(?:Pages (?:free|speculative|purgeable)|File-backed pages): +(\d+)\.$", re.M)
+
+
+def room_gb() -> float | None:
+    """What macOS can hand out without compressing or swapping anything, in GB (vm_stat); None when it does not say. Its
+    own "memory free percentage" also counts what programs use."""
+    try:
+        said = subprocess.run(["/usr/bin/vm_stat"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    size, pages = re.search(r"page size of (\d+) bytes", said), ROOM.findall(said)
+    return int(size[1]) * sum(map(int, pages)) / 1e9 if size and len(pages) == 4 else None
+
+
+def has_room(gb: float) -> bool:
+    """Memory to spare for what nobody asked for yet: not when it is short, nor when the system does not say."""
+    return not memory_short() and (room := room_gb()) is not None and room >= gb
+
+
 @contextlib.contextmanager
 def beside_cycle(name: str):
     """Yields Warm.reply's `on_wait` for a typed preparation that finds a cycle at work: it asks the cycle to go on beside
@@ -759,7 +782,7 @@ def beside_cycle(name: str):
             if runner.replying(name):
                 return False
             if until is None:
-                if memory_short() or not alongside.allowed(name) or not runner.knows_beside(name):
+                if not has_room(PREPARE_ROOM_GB) or not alongside.allowed(name) or not runner.knows_beside(name):
                     return False
                 held.enter_context(alongside.prepare(name))
                 until = time.monotonic() + PREPARE_BESIDE_WAIT_S
@@ -864,6 +887,8 @@ class VoiceSessions:
             return "its process ended"
         if s.access_changed():                  # quiet, it would keep a folder no longer shared until the next turn
             return "what its instance may use changed"
+        if s.lent and not has_room(PREPARE_ROOM_GB / 2):
+            return "made ready beside a cycle, and memory is short"
         idle, quiet = s.idle_s or VOICE_SESSION_IDLE_S, time.monotonic() - s.last
         if s.typed and idle > TYPED_SESSION_TIGHT_S < quiet and (self._used_since(s) or memory_short()):
             idle = TYPED_SESSION_TIGHT_S
@@ -884,6 +909,8 @@ class VoiceSessions:
             return
         names = set(instance_names())
         for key, s in sessions:
+            if s.lent and (stop := s.stop_preparing) and not has_room(PREPARE_ROOM_GB / 2):
+                stop()                           # its process is ended by the next sweep (why_end)
             if s.busy() or not (why := self.why_end(s, names)):
                 continue
             self._end_quiet(key, s, f"session over: {why}")

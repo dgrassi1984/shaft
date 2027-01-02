@@ -2422,10 +2422,8 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
                              f"(lost {tried['L']}, won {tried['W']}, tied {tried['T']} replayed cycles). It is on "
                              f"probation and will be reverted on any drop in my judged success.")
     pers = _personality(root)
-    # Beside a cycle (alongside.py) it is the cycle's settle that judges it: a spoken turn never waits for a judge. Nor
-    # does a typed reply made ready while a cycle lent it the instance, which may have ended meanwhile: that settles next.
-    if (pers and pers != before["personality"] and not before.get("borrowed") and not alongside.elsewhere(name)
-            and judge_ok()):
+    # Beside a cycle (alongside.py) it is the cycle's settle that judges it: a spoken turn never waits for a judge.
+    if pers and pers != before["personality"] and not alongside.elsewhere(name) and judge_ok():
         try:
             with core.timed_phase("personality check"):
                 metrics.check_personality(name)
@@ -3080,6 +3078,8 @@ class Turn:
                 self.writer.end(self.ok)
             handoffs = self.broker.handoffs[self.handoffs_seen:] if self.broker else []
             configured = self.broker.config_writes[self.config_seen:] if self.broker else []
+            if self.before.get("borrowed") and _left_to_cycle(self.name, configured):
+                return       # a typed reply made ready in a cycle's place: what there is to commit is the cycle's, half done
             if self.shared:
                 with settling(self.name):
                     _settle_shared(self.name, self, partial(_settle, self.name, self.root, self.kind, self.before,
@@ -3262,6 +3262,7 @@ class Warm:
         self.started = 0                      # processes started so far
         self.prepared_at: float | None = None  # a finished typed preparation, consumed by the first reply
         self.typed = False
+        self.lent = False                     # its process was made ready in a cycle's place, and no reply has used it
         self.idle_s: int | None = None        # typed or Co-work, else the voice default
 
     # -- what the API asks ----------------------------------------------------------------------------------------
@@ -3336,7 +3337,7 @@ class Warm:
             self.turn.ok = False                    # until its request_done came and nobody stopped it
             try:
                 if warming and self.typed:
-                    self.turn.before["borrowed"] = alongside.preparing_here(self.name)   # from a cycle (_settle_now)
+                    self.turn.before["borrowed"] = alongside.preparing_here(self.name)   # from a cycle (Turn.end)
                     talk = (self.turn.before.get("code") or {}).get("shaft/talk.py")
                     if not isinstance(talk, bytes) or TYPED_PREPARE not in talk:
                         self.turn.release()
@@ -3346,8 +3347,11 @@ class Warm:
                 if self.proc is not None and not self._current():
                     self._end_process("it is stale" if self.alive() else "it had ended")
                 if self.proc is None:
+                    self.lent = bool(self.turn.before.get("borrowed"))
                     self._start()
                     self.prepared_at = None
+                if not warming:
+                    self.lent = False
                 # A reply's limits are a run's. Spoken too, one failure of the plan is not the whole conversation's,
                 # but nobody waits again in silence for one that hangs.
                 self.broker.new_reply(retry_plan=True, after_hang=self.typed)
