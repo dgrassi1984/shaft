@@ -283,6 +283,9 @@ def leave_out(name: str, kind: str, path: str, on: bool, trash: bool = False) ->
                 db.executemany("DELETE FROM folder WHERE generation=? AND path=?", [
                     (gen, p) for p, in db.execute("SELECT path FROM folder WHERE generation=?", (gen,)).fetchall()
                     if p == path or archive._in(path, p)])
+                db.executemany("DELETE FROM left_out WHERE generation=? AND kind='in' AND path=?", [   # so was what was let in
+                    (gen, p) for p, in db.execute("SELECT path FROM left_out WHERE generation=? AND kind='in'", (gen,)).fetchall()
+                    if archive._in(path, p)])
         else:
             db.execute("DELETE FROM left_out WHERE generation=? AND (kind='folder')=? AND path=?", (gen, kind == "folder", path))
             if kind == "document":
