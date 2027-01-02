@@ -198,6 +198,11 @@ public final class WorkspaceTabs {
         save()
     }
 
+    /// A closed tab whose page is no longer there is not one to open again.
+    public func forget(_ id: String) {
+        closed.removeAll { $0.tab.id == id }
+    }
+
     @discardableResult
     public func reopen() -> String? {
         while let entry = closed.popLast() {

@@ -44,6 +44,8 @@ struct MessageDocument {
     var find: PageFind? = nil
     /// The document as shown: when it changes, what is being read stays in place.
     var version: DocumentDetail? = nil
+    var selectionActionTitle: String? = nil
+    var citation: CommentAnchor? = nil
 }
 
 struct MessageTextView: NSViewRepresentable {
@@ -94,6 +96,10 @@ struct MessageTextView: NSViewRepresentable {
             // After this update's layout: the text may have just been drawn at a new zoom.
             DispatchQueue.main.async { [weak view] in view?.reveal(thread: reveal.thread) }
         }
+        if let citation = document?.citation, citation != context.coordinator.citation {
+            context.coordinator.citation = citation
+            DispatchQueue.main.async { [weak view] in view?.reveal(citation: citation) }
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageNSView, context: Context) -> CGSize? {
@@ -117,6 +123,7 @@ struct MessageTextView: NSViewRepresentable {
         var document: MessageDocument?
         weak var view: MessageNSView?
         var revealed: DocumentReveal?
+        var citation: CommentAnchor?
         var version: DocumentDetail?
         private var shown: (source: String, markdown: Bool, scale: CGFloat, design: NSFontDescriptor.SystemDesign)?
 
@@ -241,22 +248,28 @@ struct MessageTextView: NSViewRepresentable {
             ReadOnlyTextMenu.trim(menu)
             var top: [NSMenuItem] = []
             // A selection made before the right-click (not the word the click itself selects, for Look Up).
-            if canQuote, let message = self.view, message.selectedBeforeMenu, message.selectedText != nil {
-                if document?.comment != nil {
-                    top.append(MenuAction.item(String(localized: "Comment"), symbol: "text.bubble") { [weak self] in
+            if let message = self.view, message.selectedBeforeMenu, message.selectedText != nil {
+                if document?.comment != nil, canQuote || document?.selectionActionTitle != nil {
+                    let custom = document?.selectionActionTitle
+                    top.append(MenuAction.item(custom ?? String(localized: "Comment"),
+                                               symbol: custom == nil ? "text.bubble" : "quote") { [weak self] in
                         self?.commentOnSelection(dictate: false)
                     })
-                    top.append(MenuAction.item(String(localized: "Dictate Comment"), symbol: "mic") { [weak self] in
-                        self?.commentOnSelection(dictate: true)
-                    })
+                    if custom == nil {
+                        top.append(MenuAction.item(String(localized: "Dictate Comment"), symbol: "mic") { [weak self] in
+                            self?.commentOnSelection(dictate: true)
+                        })
+                    }
                 }
-                top.append(MenuAction.item(quoteTitle, symbol: "arrowshape.turn.up.left") { [weak self] in
-                    self?.quoteSelection()
-                })
-                if document == nil {
-                    top.append(MenuAction.item(String(localized: "Dictate Reply"), symbol: "mic") { [weak self] in
-                        self?.quoteSelection(dictate: true)
+                if canQuote {
+                    top.append(MenuAction.item(quoteTitle, symbol: "arrowshape.turn.up.left") { [weak self] in
+                        self?.quoteSelection()
                     })
+                    if document == nil {
+                        top.append(MenuAction.item(String(localized: "Dictate Reply"), symbol: "mic") { [weak self] in
+                            self?.quoteSelection(dictate: true)
+                        })
+                    }
                 }
             }
             for (index, item) in top.enumerated() { menu.insertItem(item, at: index) }
@@ -595,22 +608,34 @@ final class MessageNSView: NSView {
     /// Scrolls to the comment link and shows a Find indicator for the passage itself.
     func reveal(thread: CommentThread) {
         layoutSubtreeIfNeeded()
+        if let mark = markedPassage(thread.id) {
+            var loose = mark.loose
+            if case .found(let place) = thread.place, place.loose { loose = true }
+            reveal(range: mark.range, indicator: !loose)
+        } else if let place = Anchoring.locate(thread, in: storage.string) {
+            reveal(range: place.range, indicator: !place.loose)
+        }
+    }
+
+    func reveal(citation: CommentAnchor) {
+        layoutSubtreeIfNeeded()
+        if let range = markedPassage("citation")?.range ?? Anchoring.locate(citation, in: storage.string) {
+            reveal(range: range)
+        }
+    }
+
+    private func markedPassage(_ id: String) -> (range: NSRange, loose: Bool)? {
         var found: NSRange?, loose = false
         storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
             let url = (value as? URL) ?? (value as? String).flatMap { URL(string: $0) }
-            if CommentHighlight.threads(in: url)?.contains(thread.id) == true {
+            if CommentHighlight.threads(in: url)?.contains(id) == true {
                 found = found.map { NSUnionRange($0, range) } ?? range
-                loose = loose || CommentHighlight.isLoose(url)      // as it is drawn: the app can be less sure than the server
+                loose = loose || CommentHighlight.isLoose(url)
             } else if found != nil {
                 stop.pointee = true
             }
         }
-        if let found {
-            if case .found(let place) = thread.place, place.loose { loose = true }
-            reveal(range: found, indicator: !loose)
-        } else if let place = Anchoring.locate(thread, in: storage.string) {
-            reveal(range: place.range, indicator: !place.loose)
-        }
+        return found.map { ($0, loose) }
     }
 
     /// Scrolls the enclosing scroll view to a footnote's item and bounces it as a commented passage does.
@@ -708,7 +733,8 @@ final class MessageNSView: NSView {
 
     /// Show Reply (or Quote) beside a chat selection, or Comment and dictation beside a document selection.
     func updateReplyButton() {
-        guard let coordinator, coordinator.canQuote, let range = selectedRange, selectedText != nil, holdsKeyboard
+        guard let coordinator, coordinator.canQuote || coordinator.document?.selectionActionTitle != nil,
+              let range = selectedRange, selectedText != nil, holdsKeyboard
         else {
             hideReplyButtons()
             return
@@ -723,21 +749,22 @@ final class MessageNSView: NSView {
         let rect = convert(manager.boundingRect(forGlyphRange: glyphs, in: container), from: view)
         // In a document the selection is there to be commented on (↩ Reply stays in its right-click menu).
         let comments = coordinator.document?.comment != nil
-        let title = comments ? String(localized: "Comment") : coordinator.quoteTitle
+        let custom = coordinator.document?.selectionActionTitle
+        let title = custom ?? (comments ? String(localized: "Comment") : coordinator.quoteTitle)
         replyButton.title = title
         replyButton.refusesFirstResponder = true
         replyButton.target = self
         replyButton.action = comments ? #selector(commentClicked(_:)) : #selector(replyClicked(_:))
         replyButton.setAccessibilityLabel(title)
-        replyButton.toolTip = comments ? String(localized: "Comment on the selection")
-                                       : String(localized: "Quote the selection in your message")
+        replyButton.toolTip = custom ?? (comments ? String(localized: "Comment on the selection")
+                                                  : String(localized: "Quote the selection in your message"))
         replyButton.sizeToFit()
         let size = replyButton.frame.size
         let gap: CGFloat = 4
         let micWidth = dictateButton.intrinsicContentSize.width
         // The 🎙 stands beside every Reply, Quote and Comment (2026-12-21); a document's ↩ Reply goes to another chat
         // and has none.
-        let mic = comments || coordinator.document == nil
+        let mic = custom == nil && (comments || coordinator.document == nil)
         let width = mic ? size.width + gap + micWidth : size.width
         let x = min(max(0, rect.maxX - width / 2), max(0, bounds.width - width))
         let below = rect.maxY + gap

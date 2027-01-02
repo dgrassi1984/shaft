@@ -355,6 +355,7 @@ struct MacChats: View {
                           contacts: { state.choose(.contacts) },
                           calendar: { state.choose(.calendar) },
                           artifacts: { state.choose(.artifacts) },
+                          archive: { state.choose(.archive) },
                           reminders: { state.choose(.reminders) }, place: state.sidebarPlace,
                           recordingSince: recorder.recordingStarted,
                           meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { state.openPage($0) },
@@ -519,6 +520,10 @@ struct MacChats: View {
         .onChange(of: model.openChat) { restore() }
         // Threads read: the default named by its thread, an ended thread given way.
         .onChange(of: store.threadStates) { settle() }
+        // A server without an archive: its row went from the sidebar, and its screen goes with it.
+        .onChange(of: store.loaded && !store.hasArchive, initial: true) { _, missing in
+            if missing { state.leave(.archive) }
+        }
         // A notification about a reminder or a meeting shows it here (AppDelegate brings the window forward).
         .onChange(of: model.openContacts, initial: true) { _, requested in
             guard requested else { return }
@@ -579,7 +584,12 @@ struct MacChats: View {
                            }, recording: recorder.starting || recorder.isRecording)
                 .environment(store)
         case .artifacts:
-            ArtifactsScreen(client: store.client, open: { state.openPage($0) }).environment(store)
+            ArtifactsScreen(client: store.client, open: { state.openPage($0) }, archive: { state.reveal(.archive) })
+                .environment(store)
+        case .archive:
+            DocumentArchiveScreen(client: store.client, layout: .pane, open: { state.openPage($0) })
+                .id(ObjectIdentifier(store.client))
+                .environment(store)
         case .approvals:
             ApprovalsScreen(client: store.client).environment(store)
         case .work:

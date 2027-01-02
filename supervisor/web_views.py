@@ -2027,7 +2027,9 @@ def _archive_change(doc: str, action: str, label: str, *, path: str = "", confir
 def _archive_meta(doc: dict) -> Html:
     state = {"there": "", "gone": "Its file is gone.", "deleted": "Its instance was deleted."}[doc["file"]]
     moved = doc["moved_to"]
-    return h('<p class="dim">{n}/{path} · {at} · {versions} {v}{comments}</p>{state}{problem}{moved}',
+    return h('<p class="dim">{n}/{path} · {at} · {versions} {v}{comments}</p>{labels}{state}{problem}{moved}',
+             labels=h('<p class="dim">{t}</p>', t=" · ".join(f"{one['kind']}: {one['name']}" for one in doc["labels"]))
+             if doc["labels"] else "",
              n=doc["instance"], path=doc["path"], at=when_label(datetime.fromisoformat(doc["at"]).timestamp()),
              versions=doc["versions"], v="version" if doc["versions"] == 1 else "versions",
              comments=h(" · {n} open {c}", n=doc["open_comments"], c="comment" if doc["open_comments"] == 1 else "comments")
@@ -2081,6 +2083,19 @@ def archive_unsaved(name: str, unsaved: list[dict], token: str) -> Html:
     return h('<section class="panel">{body}{form}</section>', body=body, form=delete_button(name, unsaved=token))
 
 
+def _archive_links(links: list[dict]) -> Html:
+    said = {("related", "out"): "See also", ("related", "in"): "See also", ("revises", "out"): "Takes the place of",
+            ("revises", "in"): "Replaced by", ("cites", "out"): "Cites", ("cites", "in"): "Cited in"}
+    rows = []
+    for one in links:
+        version = h("&amp;history={n}", n=one["version"]) if one["words"] and one["way"] == "out" else ""
+        name = h('<a href="/archive?doc={id}{version}">{title}</a>', id=q(one["document"]), version=version,
+                 title=one["title"]) if not one["deleted"] else Html("a document deleted for good")
+        rows.append(h("<li>{said}: {name}{words}</li>", said=said[one["kind"], one["way"]], name=name,
+                      words=h("<blockquote>{t}</blockquote>", t=one["words"]) if one["words"] else ""))
+    return h("<h3>Links</h3><ul>{rows}</ul>", rows=join(rows)) if rows else Html("")
+
+
 def archive_document(doc: dict, history: dict) -> Html:
     from . import doc_comments
     name, path, sha = doc["instance"], doc["path"], doc["sha"]
@@ -2091,7 +2106,7 @@ def archive_document(doc: dict, history: dict) -> Html:
         content = h('<div class="docmd">{md}</div>{threads}', md=markdown(doc["text"]),
                     threads=_threads_list(name, path, sha, threads, text=doc["text"], read_only=True))
     return h('<p><a href="/archive">All archived documents</a></p><section class="panel"><h2>{title}</h2>'
-             '{meta}{live}{trash}{content}{history}</section>', title=doc["title"], meta=_archive_meta(doc),
+             '{meta}{links}{live}{trash}{content}{history}</section>', links=_archive_links(doc["links"]), title=doc["title"], meta=_archive_meta(doc),
              live=h('<p><a href="{u}">Open the live document</a></p>', u=_doc_url(name, path, "", False))
              if doc["file"] == "there" else "",
              trash=Html('<p class="dim">In the trash.</p>') if doc["trashed"] else

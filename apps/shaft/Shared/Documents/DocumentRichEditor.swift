@@ -113,6 +113,14 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         self.mode = mode
     }
 
+    #if os(iOS)
+    func documentHeight() async -> CGFloat? {
+        guard let webView else { return nil }
+        let result = try? await webView.evaluateJavaScript("document.querySelector('.shaft-editor')?.getBoundingClientRect().height")
+        return (result as? NSNumber).map { CGFloat($0.doubleValue.rounded(.up)) }
+    }
+    #endif
+
     func setZoom(_ zoom: Double) {
         self.zoom = zoom
         guard ready else { return }
@@ -371,6 +379,11 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
     var comment: (() -> Void)? = nil
     var dictateComment: (() -> Void)? = nil
 
+    #if os(iOS)
+    var selectionActionTitle: String? = nil
+    var embedsInPage = false
+    #endif
+
     func make() -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.add(WeakHandler(bridge), name: "shaftEditor")
@@ -379,6 +392,10 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
         configuration.websiteDataStore = .nonPersistent()
         bridge.find.install(in: configuration)
         #if os(iOS)
+        if embedsInPage {
+            configuration.userContentController.addUserScript(WKUserScript(source: Self.embedded, injectionTime: .atDocumentEnd,
+                                                                           forMainFrameOnly: true))
+        }
         let view: WKWebView = CommentMenuWebView(frame: .zero, configuration: configuration)
         #else
         let view = WKWebView(frame: .zero, configuration: configuration)
@@ -413,6 +430,15 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
     private static let linkModifiers = ""
     #endif
 
+    /// Inside another page the text has that page's color and margins, not its own. The page's policy takes no style
+    /// element, but takes a sheet made here. flow-root: the last
+    /// paragraph's margin counts in the height the app asks for, or the text would be cut.
+    private static let embedded = """
+    const style = new CSSStyleSheet();
+    style.replaceSync('html, body, .shaft-editor { background: transparent !important; } .shaft-editor .ProseMirror { max-width: none; min-height: 0; padding: 0; display: flow-root; } .shaft-editor .ProseMirror > :first-child { margin-top: 0; }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, style];
+    """
+
     private static let links = """
     document.addEventListener('click', event => {
       const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
@@ -431,9 +457,11 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
     #else
     func makeUIView(context: Context) -> WKWebView { make() }
     func updateUIView(_ view: WKWebView, context: Context) {
+        view.scrollView.isScrollEnabled = !embedsInPage
         if let menu = view as? CommentMenuWebView {
             menu.comment = comment
             menu.dictateComment = dictateComment
+            menu.selectionActionTitle = selectionActionTitle
         }
     }
     #endif

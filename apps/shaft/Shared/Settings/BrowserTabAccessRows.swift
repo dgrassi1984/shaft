@@ -49,7 +49,7 @@ struct BrowserTabAccessRows: View {
                     Label("Act in my browser", systemImage: "cursorarrow.click")
                 }
                 .toggleStyle(.switch)
-                AccessNote("Only when you write to it. It clicks and types in tabs it opens, signed in as you, and in your own tabs only when you ask. It asks you before sending, publishing, buying, deleting or changing an account, though recognising those is not infallible. It never enters passwords, codes or cards, and only reads on bank and payment sites. Stop on the page, in the SHAFT extension, or this switch ends it at once.")
+                AccessNote("Only when you write to it. It clicks and types in tabs it opens, signed in as you, and in your own tabs only when you ask. It asks you before sending, publishing, buying, deleting or changing an account, though recognising those is not infallible. It never enters your passwords, codes or cards, and only reads on bank and payment sites. When it signs up for you, SHAFT makes a password and keeps it in Keys, where you can view, change or delete it. Stop on the page, in the SHAFT extension, or this switch ends it at once.")
             }
             .alert("Allow acting in your browser?", isPresented: $confirmingAct) {
                 Button("Cancel", role: .cancel) {}
@@ -57,7 +57,8 @@ struct BrowserTabAccessRows: View {
             } message: {
                 Text("Only when you write to it: it clicks and types in tabs it opens, signed in as you, and in your own tabs only when you ask. "
                      + "It asks you before sending, publishing, buying, deleting or changing an account, though recognising those is not infallible. "
-                     + "It never enters passwords, codes or cards, and only reads on bank and payment sites. "
+                     + "It never enters your passwords, codes or cards, and only reads on bank and payment sites. "
+                     + "When it signs up for you, SHAFT makes a password and keeps it in Keys, where you can view, change or delete it. "
                      + "Stop on the page, in the SHAFT extension, or this switch ends it at once.")
             }
             VStack(alignment: .leading, spacing: Design.Space.s8) {

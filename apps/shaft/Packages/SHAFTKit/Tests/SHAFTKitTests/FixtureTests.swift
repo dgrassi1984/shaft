@@ -343,6 +343,56 @@ struct FixtureTests {
         #expect(try SHAFTJSON.decoder().decode(InstanceKeys.self, from: encoded) == listed)
     }
 
+    @Test func instanceAccountDecodesTolerantlyAndRedactsSecret() throws {
+        let payload = Data(#"""
+        {"keys":[
+          {"name":"sitter","kind":"account","hosts":["sitter.example"],"address":"operator@example.com",
+           "created":"2026-12-28T16:20:00","account":{"state":"registered"}},
+          {"name":"future-account","kind":"account","hosts":["future.example"],"address":"op@future.example",
+           "account":{"state":"future-state"}},
+          {"name":"odd-account","kind":"account","hosts":["odd.example"],"address":"op@odd.example",
+           "account":{"state":123}},
+          {"name":"linked-login","kind":"login","login":{
+            "state":"waiting","needs":[],"uses":["user name, as typed","password, as typed"],
+            "digest":"recipe","hosts":["api.sitter.example"],"account":"sitter"
+          }},
+          {"name":"odd-login-account","kind":"login","login":{
+            "state":"waiting","needs":[],"uses":[],"digest":"recipe","hosts":[],"account":42
+          }}
+        ]}
+        """#.utf8)
+        let decoder = SHAFTJSON.decoder()
+        let listed = try decoder.decode(InstanceKeys.self, from: payload)
+        #expect(listed.keys.map(\.name) == [
+            "sitter", "future-account", "odd-account", "linked-login", "odd-login-account",
+        ])
+
+        let sitter = listed.keys[0]
+        #expect(sitter.isAccount && !sitter.isLogin && !sitter.isGoogle)
+        #expect(sitter.hosts == ["sitter.example"])
+        #expect(sitter.address == "operator@example.com")
+        #expect(sitter.account == InstanceKeyAccount(state: "registered"))
+
+        #expect(listed.keys[1].account == InstanceKeyAccount(state: "future-state"))
+        #expect(listed.keys[2].isAccount && listed.keys[2].account == nil)
+        #expect(listed.keys[3].login?.account == "sitter")
+        #expect(listed.keys[4].login?.account == nil)
+
+        let encoded = try SHAFTJSON.encoder().encode(listed)
+        #expect(try decoder.decode(InstanceKeys.self, from: encoded) == listed)
+
+        let secretJSON = Data(#"{"name":"sitter","username":"operator@example.com","password":"Ex4mple-S1tter!9876"}"#.utf8)
+        let secret = try decoder.decode(InstanceAccountSecret.self, from: secretJSON)
+        #expect(secret.name == "sitter")
+        #expect(secret.username == "operator@example.com")
+        #expect(secret.password == "Ex4mple-S1tter!9876")
+        #expect(!String(describing: secret).contains("Ex4mple-S1tter!9876"))
+        #expect(!String(reflecting: secret).contains("Ex4mple-S1tter!9876"))
+        #expect(!String(describing: secret).contains("operator@example.com"))
+        let erased: Any = secret
+        #expect(!(erased is any Encodable))
+    }
+
     @Test func standingOrdersDecodeAndTolerateOptionalAndUnknownFields() throws {
         let decoder = SHAFTJSON.decoder()
         let full = Data(#"""

@@ -230,6 +230,10 @@ struct ChatsLayout: View {
             openNotification(target)
             model.openChat = nil
         }
+        // A server without an archive: its row went from the sidebar, and its screen goes with it.
+        .onChange(of: store.loaded && !store.hasArchive, initial: true) { _, missing in
+            if missing, place == .archive { place = .chat }
+        }
         // Threads read: the default named by its thread, an ended thread given way.
         .onChange(of: store.threadStates) {
             if let settled = store.settle(selection) { selection = settled }
@@ -359,6 +363,8 @@ struct ChatsLayout: View {
             leaveSwitcher(for: .calendar)
         }, artifacts: {
             leaveSwitcher(for: .artifacts)
+        }, archive: {
+            leaveSwitcher(for: .archive)
         }, reminders: {
             leaveSwitcher(for: .reminders)
         }, openArtifact: { pin in
@@ -404,6 +410,7 @@ struct ChatsLayout: View {
                           contacts: { show(.contacts) },
                           calendar: { show(.calendar) },
                           artifacts: { show(.artifacts) },
+                          archive: { show(.archive) },
                           reminders: { show(.reminders) },
                           place: place,
                           recordingSince: recorder.started,
@@ -521,18 +528,20 @@ struct ChatsLayout: View {
         case .unread: unreadScreen
         case .calendar: calendarScreen
         case .artifacts: artifactsScreen
+        case .archive: archiveScreen(.pane)
         case .page(let pin): pinnedPage(pin)
         }
     }
 
     /// A pinned artifact or document where the chat shows (PinnedPage). A document's Reply quotes the passage in the
     /// instance's Main, which then shows.
-    private func pinnedPage(_ pin: SidebarPin) -> some View {
+    private func pinnedPage(_ pin: SidebarPin, open openPage: ((SidebarPin) -> Void)? = nil,
+                            close: (() -> Void)? = nil) -> some View {
         PinnedPage(pin: pin, reply: { text, path in
             if let ref = store.addDocumentQuote(text, path: path, instance: pin.instance, visible: nil) {
                 open(ChatSelection(pin.instance, ref))
             }
-        }, open: { show(.page($0)) }, close: {
+        }, open: openPage ?? { show(.page($0)) }, close: close ?? {
             // A delete that ends after another row was chosen leaves that one on screen.
             if place.shows(pin) { place = .chat }
         })
@@ -599,7 +608,19 @@ struct ChatsLayout: View {
     }
 
     private var artifactsScreen: some View {
-        ArtifactsScreen(client: store.client, open: { show(.page($0)) })
+        ArtifactsScreen(client: store.client, open: { show(.page($0)) }, archive: { show(.archive) })
+            .environment(store)
+            .modifier(RecordingInset(recorder: recorder, place: $place))
+    }
+
+    private func archiveScreen(_ layout: ArchiveLayout) -> some View {
+        // On the phone an instance's document is pushed over the archive, so that Back returns there and not to the chat.
+        DocumentArchiveScreen(client: store.client, layout: layout,
+                              file: layout == .stack ? { pin, open, close in
+                                  AnyView(pinnedPage(pin, open: open, close: close))
+                              } : nil,
+                              open: { show(.page($0)) })
+            .id(ObjectIdentifier(store.client))
             .environment(store)
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }
@@ -644,6 +665,7 @@ struct ChatsLayout: View {
         case .place(.contacts): contactsScreen()
         case .place(.calendar): calendarScreen
         case .place(.artifacts): artifactsScreen
+        case .place(.archive): archiveScreen(.stack)
         case .place(.reminders): remindersScreen
         case .place(.page(let pin)): pinnedPage(pin)
         }
@@ -672,6 +694,7 @@ struct ChatsLayout: View {
         case .unread: "unread"
         case .calendar: "calendar"
         case .artifacts: "artifacts"
+        case .archive: "archive"
         case .page: "page"
         }
         UXLog.shared.record(.control, "place", ["kind": .word(name)])

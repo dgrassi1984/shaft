@@ -870,7 +870,7 @@ def cmd_secret(args) -> int:
     write-ups and, for a cloud-brained instance, the provider's prompt)."""
     from .core import (GoogleKeyRefused, KeyExists, KeyStoreUnreadable, UnsafePath, SECRET_NAME_RE,
                        delete_secret, describe_key, is_google_key, read_secrets, store_secret, validate_secret)
-    from . import cloud, logins
+    from . import accounts, cloud, logins
 
     def fail(code, message, status=1):
         if args.json:
@@ -882,7 +882,14 @@ def cmd_secret(args) -> int:
     def listing(warning=None):
         store = read_secrets(root, strict=True)
         if args.json:
+            def account_row(k, entry):
+                row = accounts.shown(entry)
+                return {"name": k, "kind": "account", "address": row["username"], "hosts": row["hosts"],
+                        "header": "Authorization", "scheme": "Bearer", "created": row["created"],
+                        "account": {"state": row["state"]}}
+
             print(json.dumps({"ok": True, **({"warning": warning} if warning else {}), "keys": [
+                account_row(k, e) if accounts.is_account(e) else
                 {"name": k, "kind": "google" if is_google_key(e) else "login" if logins.is_login(e) else "key",
                  "hosts": e.get("hosts", []),
                  "header": e.get("header", "Authorization"), "scheme": e.get("scheme", "Bearer"),
@@ -956,6 +963,34 @@ def cmd_secret(args) -> int:
             return listing()
         if not args.key:
             return fail("bad_request", "A valid key name is required.", 2)
+        if args.action in ("account", "show"):
+            if not SECRET_NAME_RE.fullmatch(args.key) or args.address:
+                return fail("bad_request", "Give only a valid key name.", 2)
+            if args.action == "show":
+                if args.json or not sys.stdout.isatty():
+                    return fail("bad_request", "Show requires a terminal and no --json.", 2)
+                entry = accounts.get(root, args.key)
+                if entry is None:
+                    return fail("not_found", "There is no account with that name.")
+                log(f"{args.name}: operator showed the password for its account {args.key}")
+                print(entry["password"])
+                return 0
+            try:
+                typed = json.load(sys.stdin)
+                if not isinstance(typed, dict) or set(typed) - {"username", "password"} or not all(
+                        isinstance(v, str) for v in typed.values()):
+                    raise ValueError
+            except ValueError:
+                return fail("bad_request", "An account change takes username and password as JSON on stdin.", 2)
+            try:
+                accounts.change(root, args.key, **typed)
+            except KeyError:
+                return fail("not_found", "There is no account with that name.")
+            log(f"{args.name}: operator saved its account {args.key}")
+            if args.json:
+                return listing()
+            print(f"saved account {args.key}")
+            return 0
         if args.action == "delete":
             if args.json and not SECRET_NAME_RE.fullmatch(args.key):
                 return fail("bad_request", "A valid key name is required.", 2)
@@ -980,12 +1015,22 @@ def cmd_secret(args) -> int:
             if args.json and asked.get("cloud") and not args.cloud:   # an older app cannot show what it would approve
                 return fail("refused", "This login is for cloud devices: update the SHAFT app to read what it does before "
                                        "you approve it.")
+            if args.json and asked.get("account") and not args.account:
+                return fail("refused", "This login uses a saved account: update the SHAFT app to read which one before "
+                                       "you approve it.")
             if sys.stdin.isatty():
                 print(f"{args.name}'s login {args.key} would send, only to {', '.join(asked['hosts'])}:")
                 for line in asked["uses"]:
                     print(f"  {line}" + (f", to {asked['url']}" if asked["url"] and ", to http" not in line else ""))
                 if asked.get("cloud"):
                     _print_cloud(asked["cloud"])
+                if asked.get("account"):         # nothing to type: without this question, reading it would approve it
+                    saved = accounts.get(root, asked["account"])
+                    print(f"It sends the user name and password of the saved account {asked['account']}"
+                          + (f", allowed on {', '.join(saved['hosts'])}." if saved else ", which is gone."))
+                    if input("Approve? [y/N] ").strip().lower() not in ("y", "yes"):
+                        print("nothing approved")
+                        return 1
                 keep = "; blank keeps the one stored" if entry.get("recipe") else ""
                 typed = {"username": input(f"user name{keep}: ") if "username" in asked["needs"] else "",
                          "password": getpass.getpass(f"password (not echoed{keep}): ") if "password" in asked["needs"] else ""}
@@ -3418,8 +3463,10 @@ def _main(argv: list[str]) -> int:
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("secret", help="an instance's own keys: give it one (value read from your terminal), list, delete")
     p.add_argument("name")
-    p.add_argument("action", choices=["set", "login", "code", "devices", "google", "list", "delete"],
-                   help="login: fill in a user name and password it asked for (secret_login); code: a login's one-time code (blank asks the service to send one); devices: the devices of a cloud login: see them, choose which it may use (--allow) and whether it may command them (--commands); google: its own Google account, signed in in your browser (google <key> <address> --client)")
+    p.add_argument("action", choices=["set", "login", "code", "devices", "google", "list", "delete", "account", "show"],
+                   help="login: fill in or approve a login (secret_login); code: a one-time code; devices: a cloud "
+                        "login's device grants; google: its own Google account; account: change a saved account using "
+                        "JSON on stdin; show: reveal an account password on your terminal")
     p.add_argument("key", nargs="?")
     p.add_argument("address", nargs="?", help="google: the instance's own Google address (never one of yours)")
     p.add_argument("--hosts", default="", help="comma-separated hosts the key may be sent to (google: from the scope)")
@@ -3438,6 +3485,7 @@ def _main(argv: list[str]) -> int:
                    help="devices: with --allow, whether it may also command them (default off: it only reads)")
     p.add_argument("--digest", default="", help=argparse.SUPPRESS)   # login: what the app showed when it was filled in
     p.add_argument("--cloud", action="store_true", help=argparse.SUPPRESS)   # login: the app showed its cloud part
+    p.add_argument("--account", action="store_true", help=argparse.SUPPRESS)   # login: the app showed its account
     p = sub.add_parser("share", help="folders of yours an instance may read (read-only, each seen as shared/<name>/): "
                                      "give folders to add them; 'off <folder>' removes one, 'off' alone all")
     p.add_argument("name")

@@ -33,7 +33,7 @@ from pathlib import Path
 
 from . import archive_folder, core, docs
 
-SCHEMA = 1
+SCHEMA = 2                         # 1 until the first label or link, so that an older SHAFT can write it until then
 KEEP_FREE = 10 * 10 ** 9            # what an export leaves on SHAFT's own disk
 DAILY, WEEKLY = 7, 4               # backups kept: the last of each of 7 days, and of each of 4 weeks
 BACKUP_HOUR = 3
@@ -61,6 +61,18 @@ _TABLES = (
     # deleted for good while its folder is kept: it must not come back by itself. A digest, so no name is left behind
     "CREATE TABLE excluded (generation TEXT NOT NULL, path_sha TEXT NOT NULL, PRIMARY KEY (generation, path_sha))",
     "CREATE TABLE tombstone (id TEXT PRIMARY KEY, at TEXT NOT NULL)",
+)
+# What describes a document, and what joins two (archive_about.py). Since 2. off: the operator took it away, which holds
+_ABOUT = (
+    """CREATE TABLE label (doc TEXT NOT NULL REFERENCES document(id), kind TEXT NOT NULL, fold TEXT NOT NULL, name TEXT NOT NULL,
+       by TEXT NOT NULL, at TEXT NOT NULL, off INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (doc, kind, fold))""",
+    # target: also one deleted for good, and then without the version cited (rev) and its words
+    """CREATE TABLE link (id TEXT PRIMARY KEY, doc TEXT NOT NULL REFERENCES document(id), target TEXT NOT NULL,
+       kind TEXT NOT NULL, rev TEXT, exact TEXT NOT NULL DEFAULT '', prefix TEXT NOT NULL DEFAULT '',
+       suffix TEXT NOT NULL DEFAULT '', start INTEGER NOT NULL DEFAULT 0, by TEXT NOT NULL, at TEXT NOT NULL,
+       off INTEGER NOT NULL DEFAULT 0)""",
+    "CREATE INDEX link_doc ON link(doc)",
+    "CREATE INDEX link_target ON link(target)",
 )
 
 
@@ -188,11 +200,34 @@ def _open(path: Path) -> sqlite3.Connection:
     return db
 
 
-@contextmanager
-def _nothing():
-    with closing(sqlite3.connect(":memory:")) as db:
-        for table in _TABLES:
+def _make(db, version: int) -> None:
+    for table in _TABLES + (_ABOUT if version > 1 else ()):
+        db.execute(table)
+    db.execute(f"PRAGMA user_version={version}")
+
+
+def _fit(db) -> None:
+    """One of version 1 reads as one without labels and links. Inside the transaction: until then another process may
+    still bring it to version 2."""
+    if db.execute("SELECT 1 FROM main.sqlite_master WHERE name='label'").fetchone() is None:
+        for table in _ABOUT[:2]:
+            db.execute(table.replace("CREATE TABLE", "CREATE TEMP TABLE", 1).replace(" REFERENCES document(id)", ""))
+
+
+def _widen(db) -> None:
+    """Before the first label or link."""
+    if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+        for table in ("label", "link"):
+            db.execute(f"DROP TABLE temp.{table}")
+        for table in _ABOUT:
             db.execute(table)
+        db.execute("PRAGMA user_version=2")
+
+
+@contextmanager
+def _nothing(version: int = SCHEMA):
+    with closing(sqlite3.connect(":memory:")) as db:
+        _make(db, version)
         yield db
 
 
@@ -224,12 +259,11 @@ def _db(write: bool = False):
                         db.execute("ROLLBACK")
                         return
                     if fresh:
-                        for table in _TABLES:
-                            db.execute(table)
-                        db.execute(f"PRAGMA user_version={SCHEMA}")
+                        _make(db, 1)
                     elif version == 0 or version > SCHEMA and write:
                         raise Unavailable("the archive was written by a newer SHAFT: this one only reads it" if version
                                           else "the archive's file is damaged: see `shaft archive backups`")
+                    _fit(db)
                     yield db
                     db.execute("COMMIT")
                     _set_mark()                                  # also when who made the archive was stopped before this
@@ -870,7 +904,8 @@ def purge(doc: str) -> None:
         _erase(db, doc, gen, rel)
         db.execute("INSERT INTO tombstone VALUES (?, ?)", (doc, _now()))
     _taken.pop(doc, None)
-    from . import doc_lead
+    from . import archive_about, doc_lead
+    archive_about.forget()
     try:
         doc_lead.purged(gen, doc)
     except OSError as e:
@@ -901,12 +936,19 @@ def _note_erased(lines: list[str]) -> None:
 
 def _erase(db, doc: str, gen: str, rel: str) -> None:
     section, = db.execute("SELECT section FROM document WHERE id=?", (doc,)).fetchone()
-    for table in ("revision", "comment", "binding"):
+    for table in ("revision", "comment", "binding", "label", "link"):
         db.execute(f"DELETE FROM {table} WHERE doc=?", (doc,))
     db.execute("DELETE FROM document WHERE id=?", (doc,))
+    _unquote(db)
     db.execute("DELETE FROM blob WHERE sha NOT IN (SELECT sha FROM revision WHERE sha IS NOT NULL)")
     db.execute("DELETE FROM section WHERE id=? AND instance<>'' AND NOT EXISTS (SELECT 1 FROM document WHERE section=?)", (section, section))
     db.execute("INSERT OR IGNORE INTO excluded VALUES (?, ?)", (gen, _path_sha(rel)))
+
+
+def _unquote(db) -> None:
+    """Nothing of a document that is gone stays in the links to it."""
+    db.execute("UPDATE link SET rev=NULL, exact='', prefix='', suffix='', start=0 "
+               "WHERE rev IS NOT NULL AND target NOT IN (SELECT id FROM document)")
 
 
 def moved(doc: str, path: str) -> None:
@@ -999,9 +1041,12 @@ def _shown(db, where: str = "", args: tuple = ()) -> list[dict]:
 
 
 def listing() -> dict:
-    """{"documents": the last changed first, the trash too, "sections", "folders": {instance: [...]}, "backup"}."""
+    """{"documents": the last changed first, the trash too, each with its `labels`, "sections", "folders": {instance: [...]}, "backup"}."""
+    from . import archive_about
     with _db() as db:
-        found = sorted(_shown(db), key=lambda d: d["at"], reverse=True)
+        found, labels = sorted(_shown(db), key=lambda d: d["at"], reverse=True), archive_about.labels(db)
+        for doc in found:
+            doc["labels"] = labels.get(doc["id"], [])
         # instance: whose own it is, while that is there. own: the operator made it
         sections = [{"id": i, "title": t, "instance": n if n and generation(n) == g else None, "own": not n}
                     for i, t, n, g in db.execute("SELECT id, title, instance, generation FROM section ORDER BY title, id")]
@@ -1136,19 +1181,21 @@ def _catch_up(doc: str) -> None:
 
 
 def read(doc: str) -> dict:
-    """One document as listing() tells it, with its `text` and `threads` (as doc_comments.threads gives them)."""
+    """One document as listing() tells it, with its `text`, `links` and `threads` (as doc_comments.threads gives them)."""
+    from . import archive_about
     _catch_up(doc)
     with _db() as db:
         if not (found := _shown(db, "WHERE d.id=?", (doc,))):
             raise Missing("there is no such document in the archive")
         text = _blob(db, found[0]["sha"]).decode(errors="replace")
+        about = {"labels": archive_about.of(db, doc), "links": archive_about.links(db, doc)}
         threads, seen = [], {}
         for tid, body in db.execute("SELECT tid, body FROM comment WHERE doc=? ORDER BY path<>?, path, "
                                     "CAST(SUBSTR(tid, 2) AS INTEGER)", (doc, found[0]["path"])):
             seen[tid] = seen.get(tid, 0) + 1                     # an earlier comments file had numbers of its own
             threads.append({"id": tid if seen[tid] == 1 else f"{tid}-{seen[tid]}",
                             **{k: v for k, v in json.loads(body).items() if k != "source"}})
-    return {**found[0], "text": text, "threads": sorted(threads, key=lambda t: t["state"] != "open")}
+    return {**found[0], **about, "text": text, "threads": sorted(threads, key=lambda t: t["state"] != "open")}
 
 
 def versions(doc: str) -> list[dict]:
@@ -1209,9 +1256,7 @@ def verify(path: Path) -> dict:
             version, = db.execute("PRAGMA user_version").fetchone()
             if not 1 <= version <= SCHEMA:
                 raise Refused(f"{path.name} is not an archive this SHAFT can read")
-            with closing(sqlite3.connect(":memory:")) as fresh:
-                for table in _TABLES:
-                    fresh.execute(table)
+            with _nothing(version) as fresh:
                 made = "SELECT name, sql FROM sqlite_master ORDER BY name"
                 if db.execute(made).fetchall() != fresh.execute(made).fetchall():
                     raise Refused(f"{path.name} is damaged: a part of it is missing")
@@ -1226,10 +1271,22 @@ def verify(path: Path) -> dict:
                     raise Refused(f"{path.name} is damaged: a document is not whole")
             if not all(archive_folder.readable(body) for body, in db.execute("SELECT body FROM comment")):
                 raise Refused(f"{path.name} is damaged: a comment does not read back")
+            _fit(db)
+            if not _joined(db):
+                raise Refused(f"{path.name} is damaged: a label or a link is not whole")
             return {k: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                     for k, t in (("documents", "document"), ("versions", "revision"), ("comments", "comment"))}
     except (sqlite3.Error, zlib.error, OSError) as e:
         raise Refused(f"{path.name} cannot be read: {e}") from e
+
+
+def _joined(db) -> bool:
+    """Whether every label and link is whole, and a citation has a version with a text of the document it is to."""
+    return (all(archive_folder.labelled(*row) for row in db.execute("SELECT kind, fold, name FROM label"))
+            and all(archive_folder.linked(*row) for row in db.execute("SELECT kind, rev, exact, prefix, suffix, start, target IN (SELECT id FROM document) FROM link"))
+            and not db.execute("SELECT 1 FROM link l WHERE (rev IS NOT NULL AND NOT EXISTS (SELECT 1 FROM revision "
+                               "WHERE id=l.rev AND doc=l.target AND sha IS NOT NULL)) OR target=doc OR "
+                               "target NOT IN (SELECT id FROM document UNION ALL SELECT id FROM tombstone)").fetchone())
 
 
 def _sync_file(path: Path) -> None:
@@ -1357,8 +1414,12 @@ def restore(source: Path) -> dict:
                     db.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()      # undo an interrupted write first
             with closing(_open(part)) as db:
                 db.execute("BEGIN IMMEDIATE")
+                _fit(db)
                 _keep_erased(db, *_erased(path))
+                gone = [i for i, in db.execute("SELECT id FROM tombstone")]
+                barred = [f"{g} {s}" for g, s in db.execute("SELECT generation, path_sha FROM excluded")]
                 db.execute("COMMIT")
+            _note_erased([*gone, *barred])                       # what a backup of another Mac knows, should this one be lost
             counts = _swap(part)
         except sqlite3.Error as e:
             raise Unavailable(f"the backup could not be prepared: {e}") from e
@@ -1374,6 +1435,7 @@ def _keep_erased(db, ids: set[str], excluded: set[tuple[str, str]]) -> None:
             _erase(db, doc, gen, rel)
     db.executemany("INSERT OR IGNORE INTO tombstone VALUES (?, ?)", [(doc, _now()) for doc in sorted(ids)])
     db.executemany("INSERT OR IGNORE INTO excluded VALUES (?, ?)", sorted(excluded))
+    _unquote(db)
 
 
 def _remove_part(part: Path) -> None:
@@ -1382,6 +1444,8 @@ def _remove_part(part: Path) -> None:
 
 
 def _restored(source: Path) -> None:
+    from . import archive_about
+    archive_about.forget()
     _taken.clear()
     _comments.clear()
     _log(f"archive put back from {source.name}")
@@ -1466,6 +1530,7 @@ def _export_snapshot():
             _copy_db(_path(), part)
         verify(part)
         with closing(sqlite3.connect(f"{part.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            _fit(db)
             yield db
     finally:
         _remove_part(part)
@@ -1486,7 +1551,15 @@ def _export_rows(db) -> dict:
                           "ORDER BY r.doc, r.n"):
         rev = dict(row)
         documents[rev["doc"]]["revisions"].append(dict(rev, file=archive_folder._history(rev)))
-    return dict(format=archive_folder.FORMAT, version=archive_folder.VERSION, exported=_now(),
+    version = 1
+    if db.execute("SELECT 1 FROM label UNION ALL SELECT 1 FROM link").fetchone():
+        version = 2
+        for doc in documents.values():
+            doc.update(labels=[], links=[])
+        for table, order in (("label", "doc, kind, fold"), ("link", "doc, at, id")):
+            for row in rows(table, order):
+                documents[row["doc"]][table + "s"].append(row)
+    return dict(format=archive_folder.FORMAT, version=version, exported=_now(),
                 sections=rows("section", "id"), documents=list(documents.values()),
                 folders=rows("folder", "generation, path"),
                 excluded_paths=rows("excluded", "generation, path_sha"), deleted=rows("tombstone", "id"))
@@ -1655,13 +1728,16 @@ def _insert_rows(db, rows: dict, text=None) -> None:
                            (sha, rev["size"], zlib.compress(text(sha)) if text is not None else b""))
                 shas.add(sha)
         insert("revision", doc["revisions"])
+        insert("label", doc.get("labels", []))
+        insert("link", doc.get("links", []))
 
 
 def _read_folder(folder: Path) -> tuple:
     try:
         rows, text = archive_folder.read(folder)
-        with _nothing() as db:
+        with _nothing(rows["version"]) as db:
             db.execute("PRAGMA foreign_keys=ON")
+            _fit(db)
             _insert_rows(db, rows)
     except (archive_folder.Invalid, OSError) as e:
         raise Refused(str(e)) from e
@@ -1674,6 +1750,7 @@ def _folder_counts(rows: dict, ids: set[str] | frozenset[str] = frozenset()) -> 
     documents = [d for d in rows["documents"] if d["id"] not in ids]
     return {"documents": len(documents), "versions": sum(len(d["revisions"]) for d in documents),
             "comments": sum(len(d["comments"]) for d in documents),
+            **({k: sum(len(d[k]) for d in documents) for k in ("labels", "links")} if rows["version"] > 1 else {}),
             "documents with missing changes": sum(bool(d["binding"]["problem"]) for d in documents)}
 
 
@@ -1738,9 +1815,8 @@ def restore_folder(source: Path) -> dict:
                 _new_part(part)
                 with closing(_open(part)) as db:
                     db.execute("BEGIN IMMEDIATE")
-                    for table in _TABLES:
-                        db.execute(table)
-                    db.execute(f"PRAGMA user_version={SCHEMA}")
+                    _make(db, rows["version"])
+                    _fit(db)
                     _insert_rows(db, rows, text)
                     db.executemany("INSERT OR IGNORE INTO folder VALUES (?, ?)", followed)
                     _keep_erased(db, ids, excluded)

@@ -117,7 +117,9 @@ def new(name: str, app: str, *, conversation: str, label: str, text: str, accoun
         rows = _load(name)
         if app == "browser":
             existing = next((d for d in rows if d["app"] == "browser" and d["state"] == "pending"
-                             and d["act"]["tab"] == act["tab"] and d["act"]["digest"] == act["digest"]), None)
+                             and d["act"]["tab"] == act["tab"] and d["act"]["digest"] == act["digest"]
+                             and d["act"].get("args", {}).get("account") == act.get("args", {}).get("account")
+                             and d["act"].get("account_created") == act.get("account_created")), None)
             if existing:
                 return existing
         _save(name, rows + [draft])
