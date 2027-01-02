@@ -28,14 +28,14 @@
         height: 28px;
         border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
         border-radius: 6px;
-        opacity: .8;
         cursor: pointer;
         pointer-events: auto;
       }
       button[hidden] { display: none; }
-      button:hover, button:focus-visible { opacity: 1; }
       button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-      svg { pointer-events: none; }
+      /* The icon is dimmed, not the button: the code under it must not show through. */
+      svg { pointer-events: none; opacity: .8; }
+      button:hover svg, button:focus-visible svg { opacity: 1; }
       @media (pointer: coarse) { button { width: 40px; height: 40px; } }
       @media print { :host { display: none !important; } }
     `);
