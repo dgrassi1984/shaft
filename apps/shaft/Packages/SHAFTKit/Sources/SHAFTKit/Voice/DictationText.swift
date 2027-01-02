@@ -1,16 +1,31 @@
 import Foundation
 
-/// The composer's text while you dictate into it (the composer's 🎙): what was there before, then what the on-device
-/// transcriber heard, its final results kept in order and the volatile one after them replaced as it changes
-/// (SpeechTranscriber's own semantics, as `TranscriptEvent` says). No audio here, so the joining is tested on its own.
+/// The composer's draft with dictated words at the caret. Final results accumulate and volatile results replace each other.
 public struct DictationText: Sendable, Equatable {
     /// The draft as it was when dictation started.
     public let base: String
     public private(set) var finals: [String] = []
     public private(set) var volatile = ""
+    private let before: Substring
+    private let after: Substring
 
-    public init(base: String) {
+    /// The caret is a UTF-16 offset rounded down to a character boundary. A nil caret is at the end.
+    public init(base: String, caret: Int? = nil) {
         self.base = base
+        var index = base.endIndex
+        if let caret, caret < base.utf16.count {
+            index = base.startIndex
+            var remaining = max(0, caret)
+            while remaining > 0 {
+                let next = base.index(after: index)
+                let width = base[index..<next].utf16.count
+                guard width <= remaining else { break }
+                remaining -= width
+                index = next
+            }
+        }
+        before = base[..<index]
+        after = base[index...]
     }
 
     /// Take one result: a final is kept and the volatile text starts again empty; a volatile one replaces the last.
@@ -29,28 +44,39 @@ public struct DictationText: Sendable, Equatable {
         (volatile.isEmpty ? finals : finals + [volatile]).joined(separator: " ")
     }
 
-    /// The composer's text: the draft, a space when it ends in a word, then what was heard. With nothing heard yet,
-    /// the draft as it was.
+    private var leadingSpace: String {
+        guard let last = before.last, !last.isWhitespace else { return "" }
+        return " "
+    }
+
+    /// The draft with what was heard inserted at the caret.
     public var text: String {
         let heard = heard
         guard !heard.isEmpty else { return base }
-        guard let last = base.last, !last.isWhitespace else { return base + heard }
-        return base + " " + heard
+        let prefix = String(before) + leadingSpace + heard
+        guard let first = after.first else { return prefix }
+        let separator = first.isWhitespace || ".,;:!?…)]}»”’%".contains(first) ? "" : " "
+        return prefix + separator + String(after)
+    }
+
+    /// UTF-16 offset of the end of the heard words, or the caret if none were heard.
+    public var end: Int {
+        let heard = heard
+        return before.utf16.count + (heard.isEmpty ? 0 : leadingSpace.utf16.count + heard.utf16.count)
     }
 
     /// Snapshot of the span this dictation inserted, for replacing it with a server refinement later.
     public var span: DictationSpan {
         let heard = heard
-        let snapshot = text
-        let start = max(0, snapshot.count - heard.count)
-        return DictationSpan(base: base, snapshot: snapshot, inserted: heard, range: start..<snapshot.count)
+        let start = before.count + (heard.isEmpty ? 0 : leadingSpace.count)
+        return DictationSpan(base: base, snapshot: text, inserted: heard, range: start..<(start + heard.count))
     }
 }
 
 /// The span a finished dictation inserted into a field, tracked across any edits the operator makes while waiting for
 /// the server Mac's refinement. If the operator edits inside or directly attached to the span, the span is invalidated
-/// and the refinement is dropped silently; edits strictly before or after the span (separated by whitespace at the
-/// boundary) keep or shift the span so only the dictated words are replaced.
+/// and the refinement is dropped silently. Edits before or after the span can keep it when the boundary is unchanged
+/// or separated by whitespace.
 public struct DictationSpan: Sendable, Equatable {
     /// The field text before this dictation began.
     public let base: String
@@ -76,9 +102,17 @@ public struct DictationSpan: Sendable, Equatable {
     /// True while the operator has not edited the dictated span.
     public var isIntact: Bool { range != nil }
 
+    /// UTF-16 offset of the span's end while it is intact.
+    public var end: Int? {
+        range.map { lastText.prefix($0.upperBound).utf16.count }
+    }
+
     /// Update the tracked range after the field changed to `newText`.
     public mutating func trackEdit(to newText: String) {
-        guard newText != lastText else { return }
+        guard newText != lastText else {
+            lastText = newText
+            return
+        }
         guard let currentRange = range else {
             lastText = newText
             return
@@ -95,7 +129,8 @@ public struct DictationSpan: Sendable, Equatable {
         // Edit strictly at or after the span: everything through `currentRange.upperBound` is untouched.
         if new.count >= currentRange.upperBound,
            new[..<currentRange.upperBound].elementsEqual(old[..<currentRange.upperBound]) {
-            if new.count == currentRange.upperBound || new[currentRange.upperBound].isWhitespace {
+            let end = currentRange.upperBound
+            if new.count == end || new[end].isWhitespace || (end < old.count && new[end] == old[end]) {
                 lastText = newText
                 return
             }
@@ -109,7 +144,8 @@ public struct DictationSpan: Sendable, Equatable {
         let shiftedEnd = currentRange.upperBound + delta
         if shiftedStart >= 0, shiftedEnd <= new.count,
            new[shiftedStart...].elementsEqual(old[currentRange.lowerBound...]) {
-            if shiftedStart == 0 || new[shiftedStart - 1].isWhitespace {
+            if shiftedStart == 0 || new[shiftedStart - 1].isWhitespace
+                || (currentRange.lowerBound > 0 && new[shiftedStart - 1] == old[currentRange.lowerBound - 1]) {
                 range = shiftedStart..<shiftedEnd
                 lastText = newText
                 return
@@ -124,14 +160,29 @@ public struct DictationSpan: Sendable, Equatable {
         lastText = newText
     }
 
-    /// A field with no recognized words has no dictated span to protect from edits.
+    /// Track field edits, keeping an empty span's place when the edit is on one side of it.
     public mutating func trackFieldEdit(to current: String) {
-        if inserted.isEmpty, isIntact {
-            range = current.count..<current.count
-            lastText = current
-        } else {
+        guard inserted.isEmpty, let place = range?.lowerBound else {
             trackEdit(to: current)
+            return
         }
+        guard current != lastText else {
+            lastText = current
+            return
+        }
+        let oldCount = lastText.count
+        let newCount = current.count
+        let suffixCount = oldCount - place
+        var newPlace = newCount
+        if place < oldCount {
+            if current.prefix(place).elementsEqual(lastText.prefix(place)) {
+                newPlace = place
+            } else if current.suffix(suffixCount).elementsEqual(lastText.suffix(suffixCount)) {
+                newPlace = newCount - suffixCount
+            }
+        }
+        range = newPlace..<newPlace
+        lastText = current
     }
 
     public func needsRetry(refined: String?) -> Bool {
@@ -145,16 +196,10 @@ public struct DictationSpan: Sendable, Equatable {
         let refined = rawRefined.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !refined.isEmpty, let currentRange = range else { return nil }
         if inserted.isEmpty {
-            guard current == lastText else {
-                range = nil
-                return nil
-            }
-            let updated: String
-            if let last = current.last, !last.isWhitespace {
-                updated = current + " " + refined
-            } else {
-                updated = current + refined
-            }
+            let caret = current.prefix(currentRange.lowerBound).utf16.count
+            var dictation = DictationText(base: current, caret: caret)
+            dictation.apply(TranscriptEvent(text: refined, isFinal: true, at: 0))
+            let updated = dictation.text
             lastText = updated
             range = nil
             return updated
