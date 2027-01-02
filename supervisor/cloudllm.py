@@ -38,6 +38,7 @@ import contextvars
 import hashlib
 import json
 import math
+import re
 import time
 import urllib.error
 import urllib.request
@@ -51,6 +52,9 @@ _fallback_label: contextvars.ContextVar[str | None] = contextvars.ContextVar("cl
 # Whom the calls of the request being served are for, as the broker says it (Broker.usage_source): "conversation" (a
 # reply to the operator) or "autonomous" (the instance's own run). Plan channels record from their own threads, so they
 # carry theirs (Channel.source) and pass it to _record.
+# A call nobody waits for is sent once: who asks tries again at its own pace (archive_sort).
+send_once: contextvars.ContextVar[bool] = contextvars.ContextVar("cloudllm_send_once", default=False)
+GUESS_USD = 0.25    # a paid call of the archive's sorting whose cost nobody said: as much as its longest answer at a dear price
 usage_source: contextvars.ContextVar[str | None] = contextvars.ContextVar("cloudllm_usage_source", default=None)
 
 
@@ -178,11 +182,13 @@ def prompt_size(r: dict) -> int:
 
 
 def spent_today(instance: str, until: datetime | None = None) -> float:
+    """With what sorting its documents in the archive cost: one limit holds for both."""
     if not USAGE.exists():
         return 0.0
     today = (until.date() if until else date.today()).isoformat()
     total = 0.0
-    for ts, usd in ledger.spend(USAGE, instance):     # what was appended since the last call, not the whole file
+    # what was appended since the last call, not the whole file
+    for ts, usd in ledger.spend(USAGE, instance) + ledger.spend(USAGE, f"{instance}@archive"):
         if ts.startswith(today) and (until is None or datetime.fromisoformat(ts) < until):
             total += usd or 0.0
     return total
@@ -341,7 +347,17 @@ def _record(instance: str, model: str, tokens_in, tokens_out, usd: float | None,
         model = label
     head = model.split(" (", 1)[0]
     cost = round(usd, 6) if usd is not None else None
+    if instance.endswith("@archive"):   # what a provider writes may quote the operator's documents (archive_sort)
+        error = error and re.match(r"(HTTP \d{3}|\w{1,20})?", str(error))[0] or error and "failed"
+        stop = stop if stop in (None, "stop", "length", "end_turn", "max_tokens", "content_filter", "refusal") else "other"
+        tokens_in, tokens_out = (n if isinstance(n, (int, float)) else None for n in (tokens_in, tokens_out))
+        cache, extra = ({k: v for k, v in (d or {}).items() if isinstance(v, (int, float))} for d in (cache, extra))
     plan_or_hosted = " (fallback " not in model and (planchannel.serves(head) or selfhosted.serves(head))
+    if cost is None and instance.endswith("@archive") and not plan_or_hosted:       # its caps hold only if it counts
+        if (error or "").startswith("HTTP "):                    # turned away: nothing was done, and nothing is asked for it
+            cost = 0.0
+        else:
+            cost, extra = GUESS_USD, {**(extra or {}), "guessed": True}
     if cost is not None or not plan_or_hosted:
         ledger.record_charge(cost)
     source = source or usage_source.get()
@@ -356,7 +372,7 @@ def _record(instance: str, model: str, tokens_in, tokens_out, usd: float | None,
 def _send(req: urllib.request.Request) -> tuple[dict | None, str | None]:
     """POST with retries on overload and network errors; (data, None) or (None, error)."""
     error, throttled = None, 0
-    for wait in (0, 10, 30):
+    for wait in (0,) if send_once.get() else (0, 10, 30):
         time.sleep(wait)
         try:
             with urllib.request.urlopen(req, timeout=600) as resp:

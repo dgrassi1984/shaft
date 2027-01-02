@@ -64,17 +64,8 @@ private struct ArchiveDocumentSheet: ViewModifier {
                     documentToOpen = pin.path
                     selection = nil
                 }
-                let refresh: @MainActor () async -> Void = { await docs.refresh() }
-                NavigationStack {
-                    ArchivedDocumentView(id: selected.id, client: client, open: showLive, changed: refresh)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) { Button("Done") { selection = nil } }
-                        }
-                        .archiveDestinations(client: client, open: showLive, changed: refresh,
-                                             closeArchive: { selection = nil })
-                }
-                .sheetFrame(minWidth: 620, minHeight: 640)
-                .staysThroughQuit()
+                DocumentArchiveScreen(client: client, initialDocumentID: selected.id,
+                                      onChange: { await docs.refresh() }, open: showLive)
             }
             .alert(Text("Document Archive", tableName: "DocumentArchive"), isPresented: Binding(
                 get: { problem != nil }, set: { if !$0 { problem = nil } }

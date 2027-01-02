@@ -34,10 +34,12 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/apns.py` | — | `configured`, `devices`, `widget_devices`, `register`, `register_widgets`, `unregister`, `unregister_widgets`, `status`, `provider_token`, `refresh_widgets` |
 | `supervisor/app_api.py` | `Refusal` | `error`, `fix_of`, `stamp`, `file_url`, `to_json`, `partial`, `device`, `route`, `quote_text`, `settle_files`, `answer_question`, `held`, `sse`, `page_seen_route`, `artifact_state`, `artifact_message`, `deck_data`, `deck_route`, `doc_export_route`, `doc_suggest_route`, `model_menu` |
 | `supervisor/apple_reminders.py` | — | `state`, `problem`, `allow`, `lists`, `items`, `add`, `edit`, `remove`, `new_list`, `normalize`, `one_line`, `list_label`, `find_list`, `allowed_ids`, `parse_due`, `fields`, `additions`, `duplicates`, `short_id`, `match_items`, `details`, `page_text`, `render`, `access`, `change_grant` |
-| `supervisor/archive.py` | `Refused`, `Missing`, `Unfit`, `Unsaved`, `Unavailable`, `Busy` | `generation`, `forget_generation`, `take`, `may_drop`, `sync`, `token`, `unsaved`, `settle`, `retire`, `add`, `keep_folder`, `folders`, `place`, `trash`, `purge`, `moved`, `listing`, `ids`, `keeps`, `count`, `lost`, `text`, `blob`, `had`, `numbered`, `began_again`, `erased`, `bound`, `read`, `versions`, `version`, `backup_state`, `verify`, `backup`, `restore`, `clear_exports`, `export`, `export_zip`, `check_folder`, `restore_folder`, `backup_due`, `tick`, `command` |
+| `supervisor/archive.py` | `Refused`, `Missing`, `Unfit`, `Unsaved`, `Overtaken`, `Unavailable`, `Busy`, `Rules` | `generation`, `forget_generation`, `take`, `may_drop`, `decided`, `low_space`, `sync`, `token`, `unsaved`, `settle`, `retire`, `add`, `keep_folder`, `folders`, `rules`, `enters`, `place`, `trash`, `purge`, `moved`, `listing`, `ids`, `keeps`, `count`, `lost`, `text`, `blob`, `had`, `numbered`, `began_again`, `erased`, `bound`, `read`, `versions`, `version`, `backup_state`, `verify`, `backup`, `restore`, `clear_exports`, `export`, `export_zip`, `check_folder`, `restore_folder`, `backup_due`, `tick`, `command` |
 | `supervisor/archive_about.py` | `Kept` | `clean`, `labels`, `of`, `put`, `take_off`, `change_labels`, `rename`, `period`, `within`, `join`, `part`, `links`, `link`, `unlink`, `forget`, `cited`, `find` |
-| `supervisor/archive_access.py` | `NotVisible`, `CannotUse`, `Stale` | `forget_grants`, `rights`, `change_access`, `readers`, `everyone`, `may_read`, `access`, `sees_new`, `sections`, `create_section`, `rename_section`, `delete_section`, `keeps_file`, `move_preview`, `move`, `find`, `read`, `save`, `label`, `link` |
-| `supervisor/archive_folder.py` | `Invalid` | `excluded`, `labelled`, `linked`, `write`, `readable`, `read` |
+| `supervisor/archive_access.py` | `NotVisible`, `CannotUse`, `Stale` | `forget_grants`, `rights`, `keep_to_before`, `change_access`, `readers`, `everyone`, `may_read`, `access`, `sees_new`, `sections`, `create_section`, `rename_section`, `delete_section`, `keeps_file`, `move_preview`, `move`, `find`, `read`, `save`, `label`, `link` |
+| `supervisor/archive_folder.py` | `Invalid` | `excluded`, `labelled`, `sorted_as`, `linked`, `write`, `readable`, `read` |
+| `supervisor/archive_intake.py` | `Gone` | `start`, `section`, `fill`, `outside`, `known`, `leave_out`, `refillable`, `state` |
+| `supervisor/archive_sort.py` | `Wait`, `Late` | `rows`, `tick`, `run`, `run_within`, `shown`, `set_working`, `state` |
 | `supervisor/artifacts.py` | `Refused`, `Missing`, `Invalid`, `KindChanged` | `slug`, `word_name`, `word_data`, `summary`, `delete`, `clean_title`, `rename`, `listing`, `snapshot`, `changed`, `page`, `create`, `create_word`, `state_revision`, `state`, `state_digest`, `widget_reads`, `widget`, `set_widget`, `set_state` |
 | `supervisor/attention.py` | — | `touches`, `terms`, `matches`, `score`, `section`, `report` |
 | `supervisor/autonomy.py` | `WakeFacts`, `WarmState` | `running`, `launchd_pid`, `installed`, `loaded`, `service_problem`, `service_current`, `service`, `wake_interval`, `next_wake`, `next_cycle`, `describe_schedule`, `editing_lock`, `record`, `last_skip`, `sleep_due`, `scheduler_installed`, `next_sleep`, `replay_next_sleep`, `replay_next_wake`, `wake_gate`, `decide_wakes`, `wake_facts`, `event_wake`, `message_cutoff`, `plan_wait_notice`, `finish_plan_wait`, `message_wakes`, `commitment_wakes`, `talked`, `in_conversation`, `update_jobs`, `updating`, `update_ended`, `serve`, `stop_children_on_signal`, `default_drain_s`, `request_restart`, `cancel_restart`, `restart_request`, `parent_draining`, `drain_status`, `draining_now`, `drain_step`, `drain_tick`, `relaunch`, `restart`, `drain_line`, `battery_jobs`, `night_replay_jobs`, `memory_exam_jobs`, `gate_warm`, `warm_ended`, `regate_recorded`, `regate_after_warm`, `drain_stderr`, `stderr_tail`, `wake`, `start_wake`, `tick`, `autonomy` |
@@ -93,7 +95,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/doc_lead.py` | `Unsettled`, `Changed`, `Damaged`, `Writer`, `NotTaken` | `steady`, `leading`, `head`, `put_in_place`, `keep_unknown`, `writer`, `writing`, `job_begins`, `job_over`, `publish`, `contribute`, `deciding`, `propose`, `proposals`, `adopt`, `waiting`, `states`, `place`, `proposal_text`, `accept`, `taken`, `seen`, `discard`, `lead`, `release`, `released`, `write`, `remove`, `end_all`, `ended`, `purged`, `given_up`, `forget`, `sweep` |
 | `supervisor/doc_search.py` | — | `forget`, `search` |
 | `supervisor/docexport.py` | `ConversionError` | `docx` |
-| `supervisor/docs.py` | `Refused`, `Missing`, `TooMuch` | `folder`, `sha`, `in_time`, `changes`, `merge3`, `read`, `read_bytes`, `sharing_source`, `raw`, `raw_copy`, `shown_title`, `rename`, `forget_title`, `digest`, `listing`, `snapshot`, `changed`, `going`, `staying`, `write`, `remove`, `command` |
+| `supervisor/docs.py` | `Refused`, `Missing`, `TooMuch` | `nfc`, `plain`, `folder`, `sha`, `in_time`, `changes`, `merge3`, `read`, `read_bytes`, `sharing_source`, `raw`, `raw_copy`, `shown_title`, `rename`, `forget_title`, `digest`, `listing`, `misnamed`, `snapshot`, `changed`, `going`, `staying`, `write`, `remove`, `command` |
 | `supervisor/docs_card.py` | `Unknown` | `card_text`, `propose`, `of_message`, `apply`, `decline`, `said`, `told`, `shown` |
 | `supervisor/drive_presets.py` | `Missing` | `presets` |
 | `supervisor/drive_proposals.py` | — | `command` |
@@ -272,6 +274,8 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_archive_about.py` | `AboutBase`, `LabelTest`, `LinkTest`, `KeepTest`, `FindTest`, `InstanceTest` | `version`, `rows`, `anchor` |
 | `supervisor/tests/test_archive_access.py` | `AccessTest`, `GrantTest`, `HiddenTest`, `ReadTest`, `SaveTest`, `SectionTest` | — |
 | `supervisor/tests/test_archive_folder.py` | `FolderArchiveTest` | `tree`, `manifest`, `checksums` |
+| `supervisor/tests/test_archive_intake.py` | `Base`, `FillTest`, `LeaveOutTest`, `NewNameTest`, `RoomTest`, `WhoSeesTest`, `KeptTest`, `CostTest` | — |
+| `supervisor/tests/test_archive_sort.py` | `Base`, `SortTest`, `OperatorTest`, `FailureTest`, `AskTest`, `PaceTest`, `KeptTest` | — |
 | `supervisor/tests/test_artifact_state.py` | `StateStoreTest`, `BridgeTest`, `StateRouteTest`, `WebStateRouteTest` | — |
 | `supervisor/tests/test_artifact_widget.py` | `WidgetTest`, `WidgetMarkdownTest` | — |
 | `supervisor/tests/test_artifacts.py` | `ArtifactsTest`, `SecuredTest`, `RoutesTest` | — |
@@ -357,6 +361,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_doc_lead_crossings.py` | `CrossingsTest` | — |
 | `supervisor/tests/test_doc_lead_runs.py` | `Led`, `JobTest`, `ReplyTest` | — |
 | `supervisor/tests/test_doc_merge.py` | `DocMergeTest` | — |
+| `supervisor/tests/test_doc_names.py` | `NameTest` | — |
 | `supervisor/tests/test_doc_pins.py` | `DocPinsTest` | — |
 | `supervisor/tests/test_doc_search.py` | `DocSearchTest` | — |
 | `supervisor/tests/test_docexport.py` | `DocxTest`, `DocExportRouteTest`, `GoogleDocsUploadTest` | — |

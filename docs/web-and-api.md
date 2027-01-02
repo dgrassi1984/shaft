@@ -808,7 +808,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   edit leaves a newer draft in place. Reloading or leaving warns while the editor has unsaved changes.
   Edit one in the panel, in the field labeled Markdown of that file, or start one: Documents, then New document.
   The name field is labeled Document name (Document name in ucg/ inside a folder): the document goes in the folder
-  shown, and a name like `q4/plan` makes the subfolder too (four levels at most). Once created it opens.
+  shown, and a name like `q4/plan` makes the subfolder too (eight levels at most; letters of any alphabet, digits, space, `.`, `_`, `-`, comma, apostrophe
+  and closed round brackets). Once created it opens.
   Save is refused if it wrote the file meanwhile (you see what changed and keep your text), and it hears of your
   change as a diff; with your next message, or at once if it is replying. If a later write of its drops lines you
   wrote, the panel says so and offers your version back. The instance cannot rewrite a document over an edit it has

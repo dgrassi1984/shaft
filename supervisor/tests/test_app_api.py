@@ -2675,7 +2675,7 @@ class DocsTest(AppTest):
         self.doc("plan.md", "# Plan\n")
         self.doc("q4/notes.md", "notes\n")
         self.assertEqual(self.get("/app/v1/archive")["documents"], [])
-        self.assertEqual(self.get("/app/v1/docs/wisp")["archive"], {"docs": {}, "folders": [], "readers": []})
+        self.assertEqual(self.get("/app/v1/docs/wisp")["archive"], {"docs": {}, "folders": [], "readers": [], "by_itself": False, "left_out": []})
         doc = post("add", {"instance": "wisp", "path": "plan.md"})["id"]
         self.assertEqual(self.get("/app/v1/docs/wisp")["archive"]["docs"], {"plan.md": doc})
         text = self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"]
@@ -2686,7 +2686,7 @@ class DocsTest(AppTest):
         [v] = self.get(f"/app/v1/archive/versions?id={doc}")["versions"]
         self.assertEqual(self.get(f"/app/v1/archive/version?id={doc}&n={v['id']}")["text"], text)
         kept = post("folder", {"instance": "wisp", "folder": "q4", "keep": True})
-        self.assertEqual(kept, {"added": 1, "folders": ["q4"]})
+        self.assertEqual(kept, {"added": 1, "folders": ["", "q4"]})
         refused("change", {"id": doc, "action": "delete"}, 409, "refused")
         post("change", {"id": doc, "action": "trash"})
         post("change", {"id": doc, "action": "delete"})
@@ -2696,6 +2696,33 @@ class DocsTest(AppTest):
         archive._path().write_bytes(b"broken" * 999)
         self.error(self.api("/app/v1/archive"), 503, "archive_unavailable")
         self.assertIsNone(self.get("/app/v1/docs/wisp")["archive"])
+
+    def test_what_enters_by_itself_is_told_and_left_out(self):
+        """§10.15: the intake's progress and reasons, leaving out and letting in, and the same on the documents' own page."""
+        from supervisor import archive, archive_intake
+        for made in (archive._taken, archive_intake._next):
+            made.clear()
+        url = "/app/v1/archive/intake"
+        out = lambda **more: self.get(url, method="POST", data={"instance": "wisp", "kind": "document", "path": "plan.md", "out": True, **more})
+        mine = lambda state: next(one for one in state["instances"] if one["instance"] == "wisp")
+        self.doc("plan.md", "# Plan\n")
+        self.doc("q4/notes.md", "notes\n")
+        before = self.get(url)
+        self.assertEqual((before["on"], mine(before)["documents"], mine(before)["archived"], mine(before)["enters"]), (False, 2, 0, True))
+        state = out()
+        self.assertEqual((state["on"], state["trashed"]), (True, 0))
+        self.assertEqual(mine(state)["out"], [{"path": "plan.md", "title": "plan.md", "why": "left_out", "text": None, "of": None}])
+        self.assertEqual(mine(state)["left_out"], [{"kind": "document", "path": "plan.md"}])
+        page = self.get("/app/v1/docs/wisp")["archive"]
+        self.assertEqual((page["by_itself"], page["left_out"]), (True, [{"kind": "document", "path": "plan.md"}]))
+        self.assertEqual(mine(out(out=False))["left_out"], [])
+        doc = self.get("/app/v1/archive/add", method="POST", data={"instance": "wisp", "path": "plan.md"})["id"]
+        self.assertEqual(out(kind="folder", path="", trash=True)["trashed"], 1)
+        self.assertEqual([d["id"] for d in self.get("/app/v1/archive")["documents"] if d["trashed"]], [doc])
+        for data, status, code in (({"out": "yes"}, 400, "bad_request"), ({"trash": 1}, 400, "bad_request"),
+                                   ({"kind": "label"}, 409, "refused"), ({"path": "../x.md"}, 409, "refused"),
+                                   ({"instance": "nobody"}, 404, "no_instance")):
+            self.error(self.api(url, "POST", {"instance": "wisp", "kind": "document", "path": "plan.md", "out": True, **data}), status, code)
 
     def test_labels_links_and_citations_of_the_archive(self):
         from supervisor import archive, archive_about
@@ -2719,6 +2746,15 @@ class DocsTest(AppTest):
         post("label", {"id": a, "add": [{"kind": "x", "name": "y"}]}, 409, "refused")
         post("label", {"id": a, "add": [{"kind": "tag"}]}, 400, "bad_request")
         post("label", {"id": "doc_x", "add": [tag]}, 404, "not_found")
+        post("label", {"id": a, "add": [{"kind": "topic", "name": "Home"}]})
+        self.assertEqual(post("label", {"id": a, "add": [{"kind": "topic", "name": "Travel"}]}),
+                         {"labels": [{"kind": "topic", "name": "Travel", "by": "operator"}]})
+        post("working", {"id": a, "working": True})
+        post("working", {"id": a, "working": "yes"}, 400, "bad_request")
+        post("working", {"id": "doc_x", "working": True}, 404, "not_found")
+        for shown in (self.get(f"/app/v1/archive/doc?id={a}"), next(d for d in self.get("/app/v1/archive")["documents"] if d["id"] == a)):
+            self.assertEqual([shown[k] for k in ("shown_title", "about", "working", "sorted")], ["Plan", None, True, False])
+        self.assertEqual(set(self.get("/app/v1/archive/intake")["sorting"]), {"documents", "waiting", "minutes", "held"})
         sha = self.get(f"/app/v1/archive/doc?id={b}")["sha"]
         quote = {"exact": "roof is red", "prefix": "the ", "suffix": "", "start": 4}
         cite = {"id": a, "to": b, "kind": "cites", "anchor": quote}
@@ -2757,14 +2793,14 @@ class DocsTest(AppTest):
         self.error(self.api("/app/v1/archive/section", "POST", {"title": "house"}), 409, "refused")
         self.assertEqual(post("archive/section", {"id": there, "title": "Home"}), {"id": there})
         for bad in ({}, {"what": there}, {"what": there, "level": "own"}, {"what": there, "all": True, "level": "read"},
-                    {"what": "--off", "level": "read"}, {"what": there, "level": "read", "action": "revoke"}):
+                    {"what": "--off", "level": "read"}, {"what": there, "level": "read", "action": "revoke"}, {"what": there, "level": "read", "everything": True}):
             self.error(give(**bad), 400, "bad_request")
         for args in self.ran_archive(give, there):
             self.assertEqual(args, ["archive", "access", "wisp", there, "read"])
         archive_access.change_access("wisp", there, "read")
         archive_access.change_access("wisp", "*", "propose")
         seen = self.get("/app/v1/archive")
-        self.assertEqual(seen["readers"], [{"instance": "wisp", "level": "propose"}])
+        self.assertEqual(seen["readers"], [{"instance": "wisp", "level": "propose", "everything": True}])
         self.assertEqual({s["title"]: s["readers"] for s in seen["sections"]},
                          {t: [{"instance": "wisp", "level": "propose", "via": "all"}] for t in ("Home", "wisp")})
         access = self.get("/app/v1/access/wisp")["archive"]
@@ -2786,7 +2822,7 @@ class DocsTest(AppTest):
         [waits] = self.get("/app/v1/archive")["documents"][0]["waiting"]
         self.assertEqual((waits["by"], self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")["by"]), ("wisp", "wisp"))
         # A writer that lost the right is said on the card; of its own document it never does
-        sees = lambda owner: archive_access.may_read(archive_access.everyone(), "wisp", owner, there)
+        sees = lambda owner: archive_access.may_read(archive_access.everyone(), "wisp", owner, there, False)
         self.assertEqual((waits["by_can_read"], sees("moth")), (True, True))
         archive_access.change_access("wisp", there, None)
         self.assertEqual((sees("moth"), sees("wisp")), (False, True))

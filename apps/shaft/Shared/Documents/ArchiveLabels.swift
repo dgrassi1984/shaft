@@ -10,15 +10,10 @@ func archiveLabelTitle(_ kind: ArchiveLabelKind, plural: Bool = false) -> String
     case (.person, false): String(localized: "Person", table: "DocumentArchive")
     case (.person, true): String(localized: "People", table: "DocumentArchive")
     case (.date, false): String(localized: "Date", table: "DocumentArchive")
+    case (.topic, false): String(localized: "Topic", table: "DocumentArchive")
+    case (.topic, true): String(localized: "Topics", table: "DocumentArchive")
     case (.date, true): String(localized: "Dates", table: "DocumentArchive")
     }
-}
-
-func archiveLabelNames(_ kind: ArchiveLabelKind, in documents: [ArchivedDocument]) -> [String] {
-    var seen: Set<String> = []
-    return documents.flatMap(\.labels).filter { $0.knownKind == kind }.map(\.name)
-        .filter { seen.insert($0.folding(options: .caseInsensitive, locale: nil)).inserted }
-        .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
 }
 
 func archivePassage(_ passage: ArchiveFind.Passage) -> AttributedString {
@@ -38,7 +33,7 @@ struct ArchiveLabelsBlock: View {
                 Spacer()
                 Button(action: edit) { Text("Edit…", tableName: "DocumentArchive") }
             }
-            ForEach(ArchiveLabelKind.allCases, id: \.self) { kind in
+            ForEach(ArchiveLabelKind.allCases.filter { $0 != .topic }, id: \.self) { kind in
                 let names = labels.filter { $0.knownKind == kind }.map(\.name)
                 if !names.isEmpty {
                     LabeledContent(archiveLabelTitle(kind, plural: true)) {
@@ -57,7 +52,7 @@ struct ArchiveLabelsSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var labels: [ArchiveLabelName]
-    @State private var documents: [ArchivedDocument] = []
+    @State private var namesByKind: [ArchiveLabelKind: [String]] = [:]
     @State private var kind = ArchiveLabelKind.collection
     @State private var name = ""
     @State private var saving = false
@@ -84,7 +79,7 @@ struct ArchiveLabelsSheet: View {
         NavigationStack {
             Form {
                 LoadWarnings(read.failure, retry: load)
-                ForEach(ArchiveLabelKind.allCases, id: \.self) { kind in
+                ForEach(ArchiveLabelKind.allCases.filter { $0 != .topic }, id: \.self) { kind in
                     let selected = labels.filter { $0.kind == kind }
                     if !selected.isEmpty {
                         Section {
@@ -104,7 +99,7 @@ struct ArchiveLabelsSheet: View {
                 }
                 Section {
                     Picker(selection: $kind) {
-                        ForEach(ArchiveLabelKind.allCases, id: \.self) { kind in
+                        ForEach(ArchiveLabelKind.allCases.filter { $0 != .topic }, id: \.self) { kind in
                             Text(archiveLabelTitle(kind)).tag(kind)
                         }
                     } label: { Text("Label Type", tableName: "DocumentArchive") }
@@ -117,7 +112,7 @@ struct ArchiveLabelsSheet: View {
                         Button(action: addCandidate) { Text("Add Label", tableName: "DocumentArchive") }
                             .disabled(candidate == nil)
                     }
-                    let suggestions = archiveLabelNames(kind, in: documents).filter {
+                    let suggestions = (namesByKind[kind] ?? []).filter {
                         !contains($0, kind: kind) && (name.isEmpty || $0.localizedStandardContains(name))
                     }
                     if !suggestions.isEmpty {
@@ -153,8 +148,9 @@ struct ArchiveLabelsSheet: View {
 
     private static func knownLabels(_ document: ArchivedDocument) -> [ArchiveLabelName] {
         var seen: Set<ArchiveLabelName> = []
-        return document.labels.compactMap { label in
-            label.knownKind.map { ArchiveLabelName(kind: $0, name: label.name) }
+        return document.labels.compactMap { label -> ArchiveLabelName? in
+            guard let kind = label.knownKind, kind != .topic else { return nil }
+            return ArchiveLabelName(kind: kind, name: label.name)
         }.filter { seen.insert($0).inserted }
     }
 
@@ -173,7 +169,10 @@ struct ArchiveLabelsSheet: View {
 
     private func load() async {
         do {
-            documents = try await client.archive().documents
+            let documents = try await client.archive().documents
+            namesByKind = Dictionary(uniqueKeysWithValues: ArchiveLabelKind.allCases.filter { $0 != .topic }.map {
+                ($0, ArchiveBrowser.names($0, in: documents))
+            })
             read.succeed()
         } catch { read.fail(error) }
     }
@@ -189,6 +188,80 @@ struct ArchiveLabelsSheet: View {
             do {
                 let saved = try await client.labelArchiveDoc(document.id, add: add, remove: remove)
                 await changed(saved)
+                dismiss()
+            } catch {
+                problem = APIError.from(error)?.message
+            }
+        }
+    }
+}
+
+struct ArchiveTopicSheet: View {
+    let client: APIClient
+    let document: ArchivedDocument
+    let topics: [String]
+    let changed: @MainActor () async -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var saving = false
+    @State private var problem: String?
+
+    private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var validName: Bool {
+        !trimmed.isEmpty && trimmed.unicodeScalars.count <= 80 && !trimmed.contains(where: \.isNewline)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(topics, id: \.self) { topic in
+                    Button { save(topic) } label: {
+                        HStack {
+                            Text(topic)
+                            Spacer()
+                            if document.topic?.caseInsensitiveCompare(topic) == .orderedSame {
+                                Image(systemName: "checkmark").accessibilityHidden(true)
+                            }
+                        }
+                    }
+                    .accessibilityAddTraits(document.topic?.caseInsensitiveCompare(topic) == .orderedSame ? .isSelected : [])
+                }
+                Button { save(nil) } label: { Text("None", tableName: "DocumentArchive") }
+                    .disabled(document.topic == nil)
+                HStack {
+                    TextField(text: $name) { Text("New Topic", tableName: "DocumentArchive") }
+                        .onSubmit { if validName { save(trimmed) } }
+                    Button { save(trimmed) } label: { Text("Add Topic", tableName: "DocumentArchive") }
+                        .disabled(!validName)
+                }
+            }
+            .disabled(saving)
+            .navigationTitle(Text("Change Topic…", tableName: "DocumentArchive"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Text("Cancel", tableName: "DocumentArchive") }.disabled(saving)
+                }
+            }
+            .alert(Text("Couldn’t change the topic", tableName: "DocumentArchive"),
+                   isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button(role: .cancel) {} label: { Text("OK", tableName: "DocumentArchive") }
+            } message: { Text(problem ?? "") }
+        }
+        .sheetFrame(minWidth: 380, minHeight: 320)
+        .interactiveDismissDisabled(saving)
+    }
+
+    private func save(_ topic: String?) {
+        guard !saving else { return }
+        saving = true
+        let add = topic.map { [ArchiveLabelName(kind: .topic, name: $0)] } ?? []
+        let remove = topic == nil ? document.topic.map { [ArchiveLabelName(kind: .topic, name: $0)] } ?? [] : []
+        Task {
+            defer { saving = false }
+            do {
+                _ = try await client.labelArchiveDoc(document.id, add: add, remove: remove)
+                await changed()
                 dismiss()
             } catch {
                 problem = APIError.from(error)?.message

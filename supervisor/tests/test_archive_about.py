@@ -402,6 +402,10 @@ class InstanceTest(AccessTest):
             with self.subTest(args):
                 self.assertEqual(self.id in self.ok("find", **args), there)
         self.assertNotIn(self.target, self.ok("find", tag="house"))
+        about.change_labels(self.id, [("topic", "Home")], [])
+        self.assertEqual([self.id in self.ok("find", topic=t) for t in ("home", "Travel")], [True, False])
+        for change in ("add", "remove"):                           # a topic is not the instance's to change
+            self.assertIn("topic", self.call("label", id=self.id, **{change: [{"kind": "topic", "name": "Home"}]})["error"])
         self.assertIn("tag: house", self.ok("read", id=self.id))
         self.assertFalse(self.call("find", dates="soon")["ok"])
         self.assertFalse(self.label(("tag", ""))["ok"])

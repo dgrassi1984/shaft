@@ -2369,7 +2369,8 @@ def _docs(req: Request, n: str) -> Response:
     starred, pinned = set(doc_favorites.favorites(n)), order.pinned_docs(n)
     from . import archive, archive_access
     try:
-        kept = {"docs": archive.ids(n), "folders": archive.folders(n), "readers": archive_access.sees_new(n)}
+        kept = {"docs": archive.ids(n), "folders": archive.folders(n), "readers": archive_access.sees_new(n),
+                **archive.rules(n)}
     except (Exception, SystemExit) as e:          # nor the archive
         log(f"app api: the archive: {type(e).__name__}: {e}")
         kept = None
@@ -2510,18 +2511,19 @@ def _archive(req: Request) -> Response:
     with _archive_refusals():
         found, led, held = archive.listing(), doc_lead.states(), archive_access.everyone()
     for section in found["sections"]:
-        section["readers"] = archive_access.readers(held, section["id"])
+        section["readers"] = archive_access.readers(held, section["id"], section["private"])
     at, plain = found["backup"]["at"], {"leads": False, "waiting": []}
-    return _json(200, {**found, "can_lead": True, "can_share": True, "can_label": True,
-                       # those that see all of it, and every section made later
-                       "readers": [{"instance": n, "level": mine["*"]} for n, mine in held.items() if "*" in mine],
+    return _json(200, {**found, "can_lead": True, "can_share": True, "can_label": True, "can_leave_out": True, "can_sort": True,
+                       # those that see all of it, and every section made later. everything: also what enters by itself
+                       "readers": [{"instance": n, "level": level, "everything": archive_access.ALL in mine} for n, mine in held.items()
+                                   if (level := mine.get(archive_access.ALL) or mine.get(archive_access.BEFORE))],
                        "documents": [{**_archived(d), **_led(led.get(d["id"], plain), d, held)} for d in found["documents"]],
                        "backup": {**found["backup"], "at": at and stamp(at)}})
 
 
 def _led(state: dict, d: dict, held: dict) -> dict:
     from .archive_access import may_read
-    return {**state, "waiting": [{**w, "at": stamp(w["at"]), "by_can_read": may_read(held, w["by"], d["instance"], d["section"])}
+    return {**state, "waiting": [{**w, "at": stamp(w["at"]), "by_can_read": may_read(held, w["by"], d["instance"], d["section"], d["private"])}
                                  for w in state["waiting"]]}
 
 
@@ -2627,6 +2629,22 @@ def _archive_folder(req: Request) -> Response:
         return _json(200, {"added": added, "folders": archive.folders(n)})
 
 
+def _archive_intake(req: Request) -> Response:
+    """GET: how far the documents that enter by themselves are, and what stays out with why. POST: leave a folder ("" is the
+    whole instance) or a document out, or let it in again; trash: also what is in already goes to the trash."""
+    from . import archive_intake
+    if req.method == "GET":
+        with _archive_refusals():
+            return _json(200, archive_intake.state())
+    data = _body(req)
+    n, out, trash = _archive_instance(data), data.get("out"), data.get("trash", False)
+    if type(out) is not bool or type(trash) is not bool:
+        raise Refusal(400, "bad_request", "out and trash are true or false.")
+    with _archive_refusals():
+        gone = archive_intake.leave_out(n, _str(data, "kind", ""), _str(data, "path", ""), out, trash)
+        return _json(200, {**archive_intake.state(), "trashed": gone})
+
+
 def _archive_section(req: Request) -> Response:
     """POST: a new section (title), another name for one (id, title), or one without documents away (id, delete: true)."""
     from . import archive_access
@@ -2674,6 +2692,17 @@ def _archive_label(req: Request) -> Response:
         asked[key] = [(r["kind"], r["name"]) for r in rows]
     with _archive_refusals():
         return _json(200, {"labels": archive_about.change_labels(_str(data, "id", ""), **asked)})
+
+
+def _archive_working(req: Request) -> Response:
+    """POST: whether a document is a working note of its instance. What the operator says stays."""
+    from . import archive_sort
+    data = _body(req)
+    if type(data.get("working")) is not bool:
+        raise Refusal(400, "bad_request", "working is true or false.")
+    with _archive_refusals():
+        archive_sort.set_working(_str(data, "id", ""), data["working"])
+        return _said("Done.")
 
 
 def _archive_label_rename(req: Request) -> Response:
@@ -4799,7 +4828,7 @@ GRANT_FIELDS = {"folder": {"what", "writable"}, "browser": set(), "mail": {"alia
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
                 "event_threads_quiet": set(), "location": set(), "ask_first": set(), "allowance": {"what"}, "printing": set(), "printer": {"what"}, "apple_reminders": {"what", "all"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(), "browser_act": set(),
                 "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"},
-                "archive": {"what", "all", "level"}}
+                "archive": {"what", "all", "everything", "level"}}
 GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "docs": "gdocs", "chat": "gchat", "meetings": "meetings"}
 
 
@@ -4815,7 +4844,7 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
     if not isinstance(grant, str) or grant not in GRANT_FIELDS or action not in ("grant", "revoke"):
         raise Refusal(400, "bad_request", f"grant must be one of {', '.join(GRANT_FIELDS)}; action grant or revoke.")
     fields = GRANT_FIELDS[grant]
-    if set(data) - fields - {"grant", "action"} or any(type(data[k]) is not bool for k in ("writable", "all", "signed")
+    if set(data) - fields - {"grant", "action"} or any(type(data[k]) is not bool for k in ("writable", "all", "everything", "signed")
                                                         if k in data):
         raise Refusal(400, "bad_request", f"{grant} takes {', '.join(sorted(fields)) or 'no other field'} "
                                           "(writable, all and signed are true or false).")
@@ -4830,13 +4859,16 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
             raise Refusal(400, "bad_request", "what is a folder's path.")
         mode = [] if "writable" not in data else ["--write"] if data["writable"] else ["--read-only"]
         return [["share", n, *mode, what]]
-    if grant == "archive":   # one section (what: its id), or (all: true) every one, later ones too
+    if grant == "archive":   # one section (what: its id), or (all: true) every one, later ones too. everything: the operator
+        # was shown that it has the documents of every instance that enter by themselves, those of later instances too
         every = data.get("all") is True
         if every == ("what" in data) or action == "grant" and data.get("level") not in ("read", "propose", "write") \
                 or action == "revoke" and "level" in data:
             raise Refusal(400, "bad_request", "archive takes what (a section's id) or all: true, and to grant level: read, "
                                               "propose or write.")
-        what = "all" if every else _text(data, "what", 60)
+        if "everything" in data and (not every or action == "revoke"):
+            raise Refusal(400, "bad_request", "everything goes with all: true, to grant.")
+        what = "everything" if data.get("everything") else "all" if every else _text(data, "what", 60)
         if not every and not what.startswith("sec_"):
             raise Refusal(400, "bad_request", "what is a section's id.")
         return [["archive", "access", n, what, data["level"] if action == "grant" else "off"]]
@@ -5914,10 +5946,12 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/archive/version", {"GET": _archive_version}),
     (r"/archive/add", {"POST": _archive_add}),
     (r"/archive/folder", {"POST": _archive_folder}),
+    (r"/archive/intake", {"GET": _archive_intake, "POST": _archive_intake}),
     (r"/archive/waiting", {"GET": _archive_waiting}),
     (r"/archive/section", {"POST": _archive_section}),
     (r"/archive/find", {"GET": _archive_find}),
     (r"/archive/label", {"POST": _archive_label}),
+    (r"/archive/working", {"POST": _archive_working}),
     (r"/archive/label/rename", {"POST": _archive_label_rename}),
     (r"/archive/link", {"POST": _archive_link}),
     (r"/archive/link/remove", {"POST": _archive_unlink}),

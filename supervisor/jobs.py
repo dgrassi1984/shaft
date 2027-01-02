@@ -218,6 +218,7 @@ def declared(name: str, root: Path | None = None, committed: bool = False) -> tu
     """(jobs, problems): every committed plugin whose manifest has a valid `schedule` (at most MAX_JOBS, by name),
     and why each other committed schedule is not run. A plugin with uncommitted changes is neither: it waits.
     `committed`: `root` is a commit's tree (a trial replay's copy, no git of its own), so every plugin in it is."""
+    from . import docs
     root = Path(root or instance_root(name))
     jobs, problems = [], []
     changing = set() if committed else uncommitted(root)
@@ -248,7 +249,7 @@ def declared(name: str, root: Path | None = None, committed: bool = False) -> tu
             continue
         jobs.append({"plugin": plugin, "every_minutes": int(sched["every_minutes"]), "args": sched.get("args") or {},
                      "can_wake": bool(sched.get("can_wake", False)), "long": bool(sched.get("long", False)),
-                     "publishes": dict(sched.get("publishes") or {}),
+                     "publishes": {docs.nfc(t): source for t, source in (sched.get("publishes") or {}).items()},
                      "hash": hashlib.sha256(json.dumps(sched, sort_keys=True).encode()).hexdigest()[:16]})
     if len(jobs) > MAX_JOBS:
         problems.append(f"{len(jobs)} scheduled plugins; at most {MAX_JOBS} run — not run: "

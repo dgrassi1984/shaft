@@ -88,7 +88,7 @@ class GrantTest(AccessTest):
         self.assertIn("you may change it", self.ok("read", id=self.id))
         self.grant(None)
         self.assertIn("you may only read it", self.ok("read", id=self.id))
-        self.assertEqual(aa.readers(aa.everyone(), later), [{"instance": "moth", "level": "read", "via": "all"}])
+        self.assertEqual(aa.readers(aa.everyone(), later, False), [{"instance": "moth", "level": "read", "via": "all"}])
         self.assertEqual(aa.access("moth")["all"], "read")
 
     def test_an_instance_made_again_with_the_same_name_has_none_of_its_grants(self):
@@ -471,6 +471,22 @@ class SaveTest(AccessTest):
 
 
 class SectionTest(AccessTest):
+    def test_a_move_says_who_goes_on_seeing_it_and_a_section_how_many_it_has(self):
+        self.grant("write")
+        there = aa.create_section("There")
+        self.grant("read", there)
+        seen = aa.move_preview(self.id, there)
+        self.assertEqual((seen["stays"], seen["changes"]), ([], [{"instance": "moth", "level": "read"}]))
+        self.grant("write", there)
+        seen = aa.move_preview(self.id, there)
+        self.assertEqual((seen["stays"], seen["gains"], seen["loses"]), ([{"instance": "moth", "level": "write"}], [], []))
+        held = lambda: {s["id"]: s["documents"] for s in aa.access("moth")["sections"]}[there]
+        self.assertEqual(held(), 0)
+        aa.move(self.id, there, seen["token"])
+        self.assertEqual(held(), 1)
+        archive.trash(self.id, True)
+        self.assertEqual(held(), 0)
+
     def test_a_move_says_who_gains_and_loses_and_that_the_writer_keeps_its_file(self):
         self.instance("newt")
         self.grant("write")

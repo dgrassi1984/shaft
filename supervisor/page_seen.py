@@ -121,6 +121,7 @@ def _mark(name: str, kind: str, item: str, version: str, *, saved: bool) -> bool
             found = artifacts.summary(name, item)
             current = found["version"] if found else None
         elif kind == "docs":
+            item = docs.nfc(item)
             current = docs.digest(name, item)
         else:
             raise order.Refused("invalid page kind")

@@ -25,7 +25,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import metrics, outcomes, use_regrade
+from . import docs, metrics, outcomes, use_regrade
 from .core import jsonl_lines
 
 CHECKPOINTS = (7, 30)                                    # days after the cycle
@@ -33,7 +33,7 @@ STATES = ("idle", "resumed", "delivered", "helped")      # each worth more than 
 FLOOR = {"resumed": 2, "delivered": 2, "helped": 3}      # the judge's scale: 2 = some use, 3 = useful
 OWN = ("own_capability", "own_record")                   # graded under the cap: value_uncapped is their real grade
 DOCS = "notes/docs/"
-TOKEN = re.compile(r"[\w.@+-]+(?:/[\w.@+-]+)+")          # a path inside a shell command, a script or a link
+TOKEN = re.compile(rf"[{docs.LETTERS}.@+-]+(?:/[{docs.LETTERS}.@+-]+)+")          # a path inside a shell command, a script or a link
 DAY = timedelta(days=1)
 
 
@@ -59,9 +59,11 @@ def rows(name: str, sup: Path | None = None) -> dict[str, dict[int, dict]]:
 def _paths(value, found: set[str]) -> None:
     """Every path a call's arguments name: a whole argument (it may hold spaces) or a token inside a longer text."""
     if isinstance(value, str):
+        value = docs.nfc(value)
         if len(value) < 300 and "\n" not in value:
             found.add(use_regrade._clean(value))
         found.update(use_regrade._clean(m) for m in TOKEN.findall(value))
+        found.update(outcomes.NAMED.findall(value))               # a document's name may hold spaces and apostrophes
     elif isinstance(value, dict):
         for v in value.values():
             _paths(v, found)

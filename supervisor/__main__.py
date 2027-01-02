@@ -3130,16 +3130,17 @@ def _main(argv: list[str]) -> int:
     p.add_argument("--file")
     p.add_argument("--expect-sha")
     p.add_argument("--sync", action="store_true")
-    p = sub.add_parser("archive", help="the document archive: list; add INSTANCE PATH; folder INSTANCE [FOLDER] [--off] (new "
-                                       "documents there enter by themselves); show ID; versions ID [N]; trash, untrash or "
+    p = sub.add_parser("archive", help="the document archive: list; add INSTANCE PATH; intake (every document "
+                                       "enters by itself: how far it is, what stays out); sort (now, what still has no topic); out INSTANCE [FOLDER or PATH] (leave it "
+                                       "out; --yes: what is in goes to the trash; --off: it enters again); show ID; versions ID [N]; trash, untrash or "
                                        "delete ID; moved ID PATH; lead INSTANCE PATH (the archive's version counts, the file is "
                                        "the instance's copy); release [INSTANCE [PATH]] (the way back; --yes for all); "
-                                       "access INSTANCE [SECTION or all, read, propose, write or off] (what it may see); "
+                                       "access INSTANCE [SECTION, all or everything, read, propose, write or off] (what it may see); "
                                        "sections; section NAME, or ID NAME to rename it, or ID --off; "
                                        "move ID SECTION [--yes]; proposals INSTANCE [ID]; accept or discard INSTANCE ID; backup; backups; "
                                        "export FOLDER; check [FOLDER]; "
                                        "restore FOLDER or BACKUP [--dry-run | --yes]")
-    p.add_argument("action", nargs="?", choices=["list", "add", "folder", "show", "versions", "trash", "untrash", "delete",
+    p.add_argument("action", nargs="?", choices=["list", "add", "folder", "intake", "sort", "out", "show", "versions", "trash", "untrash", "delete",
                                                  "access", "sections", "section", "move", "moved", "lead", "release", "proposals", "accept", "discard", "backup", "backups",
                                                  "export", "check", "restore"])
     p.add_argument("args", nargs="*")

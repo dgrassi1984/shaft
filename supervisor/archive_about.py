@@ -1,6 +1,7 @@
 """What describes a document of the archive, and what joins two. docs/architecture.md, "Labels, links and citations".
 
-A label is a collection, a tag, a person or a date. A collection is the documents that have its label. A link goes from a
+A label is a topic, a collection, a tag, a person or a date. A document has one topic at most; archive_sort gives it, and the
+operator may give another. A collection is the documents that have its label. A link goes from a
 document to another; a citation is a link with the words cited and the very version they were in, which it never leaves.
 None of it gives anybody access: archive_access decides what an instance sees and may change, and passes its rows here.
 
@@ -17,6 +18,7 @@ from datetime import date
 from . import archive, archive_folder, comment_place, doc_search, web_md
 
 OPERATOR = "operator"
+AUTO = "@auto"                     # archive_sort: never an instance's name
 MOST = 50                          # labels of one kind on a document, and ten times as many links
 FOLLOW_S = 3.0                     # what one look for where a passage is today may take; the next goes on from there
 FOUND = 100                        # documents a search gives, the last changed first
@@ -63,7 +65,12 @@ def put(db, doc: str, label: tuple[str, str, str], by: str) -> None:
     if (row is None or row[0]) and db.execute("SELECT COUNT(*) FROM label WHERE doc=? AND kind=? AND off=0",
                                               (doc, kind)).fetchone()[0] >= MOST:
         raise archive.Refused(f"a document has at most {MOST} labels of one kind")
-    archive._widen(db)
+    if kind == "topic":
+        if not archive.Rules(db, "").auto:                       # version 4 has 3 in it: archive_intake.start() comes first
+            raise archive.Refused("documents do not enter by themselves yet")
+        archive._widen(db, 4)
+        db.execute("DELETE FROM label WHERE doc=? AND kind='topic' AND off=0 AND fold<>?", (doc, fold))
+    archive._widen(db, 2)
     if by == OPERATOR and (spelt := db.execute("SELECT name FROM label WHERE kind=? AND fold=? AND by=? AND off=0 LIMIT 1",
                                                (kind, fold, OPERATOR)).fetchone()):
         name, = spelt
@@ -78,13 +85,21 @@ def take_off(db, doc: str, label: tuple[str, str, str], by: str) -> None:
         db.execute("UPDATE label SET off=1, by=?, at=? WHERE doc=? AND kind=? AND fold=? AND off=0", (by, archive._now(), *key))
     elif row := db.execute("SELECT by FROM label WHERE doc=? AND kind=? AND fold=? AND off=0", key).fetchone():
         if row[0] != by:
-            raise Kept(f"{'the operator' if row[0] == OPERATOR else 'another instance'} put {name} on this document")
+            who = {OPERATOR: "the operator", AUTO: "the archive itself"}.get(row[0], "another instance")
+            raise Kept(f"{who} put {name} on this document")
         db.execute("DELETE FROM label WHERE doc=? AND kind=? AND fold=?", key)
+
+
+def _begun(labels: list[tuple[str, str, str]]) -> None:
+    if any(kind == "topic" for kind, *_ in labels):
+        from . import archive_intake
+        archive_intake.start()
 
 
 def change_labels(doc: str, add: list[tuple], remove: list[tuple]) -> list[dict]:
     """The operator's: [(kind, name)] to put on a document and to take off it."""
     add, remove = [clean(*one) for one in add], [clean(*one) for one in remove]
+    _begun(add)
     with archive._db(write=True) as db:
         archive._there(db, doc)
         for one in remove:
@@ -101,6 +116,7 @@ def rename(kind: str, name: str, to: str | None) -> int:
     if kind == "date":
         raise archive.Refused("a date is changed on each document")
     new = clean(kind, to) if to is not None else None
+    _begun([new] if new else [])
     with archive._db(write=True) as db:
         had = [d for d, in db.execute("SELECT doc FROM label WHERE kind=? AND fold=? AND off=0", (kind, old))]
         if not had:
@@ -192,7 +208,7 @@ def join(db, doc: str, target: str, kind: str, by: str, rev: str = "", given: di
     elif one := next((s for s in same if s[2:4] == (rev or None, words["start"])), None):
         db.execute("UPDATE link SET by=?, off=0 WHERE id=?", (by, one[0]))
         return one[0]
-    archive._widen(db)
+    archive._widen(db, 2)
     ident = archive._id("lnk")
     db.execute("INSERT INTO link VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                (ident, doc, target, kind, rev or None, *words.values(), by, archive._now()))
@@ -326,7 +342,8 @@ def find(q: str) -> list[dict]:
         return []
     with archive._db() as db:
         rows = []
-        for doc, title in db.execute("SELECT id, title FROM document WHERE trashed IS NULL").fetchall():
+        for doc, title in db.execute("SELECT d.id, d.title || ' ' || COALESCE(s.title || ' ' || s.about, '') FROM document d "
+                                     "LEFT JOIN sorting s ON s.doc=d.id WHERE d.trashed IS NULL").fetchall():
             if head := archive._head(db, doc):
                 rows.append((head[3], doc, head[1], doc_search._fold(title)))
         for _, doc, sha, title in sorted(rows, reverse=True):

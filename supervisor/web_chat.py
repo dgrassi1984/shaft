@@ -163,8 +163,10 @@ def _own_cards(name: str, wrote: dict | str | None, made: list[dict], built: lis
     if not isinstance(wrote, dict):
         return made, built
     try:
+        from . import docs
         now = _docs_now(name)
-        docs_cards = [{"path": p, "created": p in wrote["docs_created"]} for p in sorted(wrote["docs"]) if p in now]
+        wrote_docs, created = ({docs.nfc(p) for p in wrote[k]} for k in ("docs", "docs_created"))
+        docs_cards = [{"path": p, "created": p in created} for p in sorted(wrote_docs) if p in now]
         if not wrote["artifacts"]:
             return docs_cards, []
         from . import artifacts
