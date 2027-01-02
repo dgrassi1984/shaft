@@ -293,6 +293,14 @@ class CrossingsTest(test_doc_lead.LeadTest):
         rows = doc_history.rows("wisp", "plan.md")
         with mock.patch.object(doc_history, "rows", return_value=[r for r in rows if r["by"] != "operator"]):
             self.asks("one\n\ntwo\n")
+        with self.subTest("taken away and written again"):
+            self.mine("body\nA\n")
+            self.mine("body\n")
+            lost = docs.sha(b"body\n")
+            self.save("body\nA\nedited\n")
+            known = doc_lead._base_text
+            with mock.patch.object(doc_lead, "_base_text", lambda n, r, sha: None if sha == lost else known(n, r, sha)):
+                self.asks("body\nedited\n")
 
     def test_a_longer_line_does_not_bring_back_the_one_they_took_away(self):
         """Bug guarded: once the operator had written one with the same words, it could come back."""
@@ -302,6 +310,19 @@ class CrossingsTest(test_doc_lead.LeadTest):
                 self.save(now := f"{n}\n{before.replace('SECRET' + chr(10), '', 1)}")
                 self.save(now := f"{now}SECRET more\n")
                 self.asks(f"{now}SECRET\n")
+        with self.subTest("one of two written again"):
+            self.mine("two\nSECRET\nSECRET\n")
+            self.save("two\n")
+            self.save("two\nSECRET\n")
+            self.asks("two\nSECRET\nSECRET\n")
+        with self.subTest("a longer one of a job taken"):
+            self.mine("three\nSECRET\n")
+            self.save("three\n")
+            self.job("three\nSECRET more\n", job="new")
+            doc_lead.accept("wisp", doc_lead.proposals("wisp")[-1]["id"])
+            self.assertEqual(self.now()[0], "three\nSECRET more\n")
+            self.asks("three\nSECRET more\nSECRET\n")
+            self.asks("three\nSECRET more, 2\n", "")             # asked once
 
     def test_a_line_without_words_is_a_line_too(self):
         self.mine("one\n\n---\n\ntwo\n")
@@ -327,7 +348,14 @@ class CrossingsTest(test_doc_lead.LeadTest):
         self.save(lines("x"))
         began = time.monotonic()
         self.asks(lines("x") + "more\n", "")
-        self.assertLess(time.monotonic() - began, 5)
+        marks = "!@#$%^&*()-+=:;?"                                # and when they all have the same words
+        same = "".join(f"x{a}{b}{c}{d}\n" for a in marks for b in marks for c in marks for d in marks[:5])
+        self.mine(f"body\n{same}")
+        self.save("body\n")
+        self.job(now := f"body\n{same.replace('x', 'x.')}", job="new")
+        doc_lead.accept("wisp", doc_lead.proposals("wisp")[-1]["id"])
+        self.asks(f"{now}other\n", "")
+        self.assertLess(time.monotonic() - began, 10)
 
     def test_looking_for_whose_lines_they_are_takes_no_longer_than_the_rest(self):
         self.played("edit")()

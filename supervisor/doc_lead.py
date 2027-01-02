@@ -711,16 +711,22 @@ def _words(text: str) -> dict[str, set[str]]:
 
 def _within(few: dict[str, set[str]], many: dict[str, set[str]], until: float) -> set[str]:
     """Those of `few` whose words are all in one of `many`."""
-    often = Counter(w for words in few.values() for w in words)
-    by: dict[str, list[str]] = {}
-    for x, words in few.items():                                 # each found by its rarest word
-        by.setdefault(min(words, key=lambda w: (often[w], w)), []).append(x)
+    docs.in_time(until)
+    same: dict[frozenset, set[str]] = {}
+    for x, words in few.items():
+        same.setdefault(frozenset(words), set()).add(x)
+    often = Counter(w for words in same for w in words)
+    by: dict[str, set[frozenset]] = {}
+    for words in same:                                           # each found by its rarest word, and once
+        by.setdefault(min(words, key=lambda w: (often[w], w)), set()).add(words)
     found: set[str] = set()
-    for words in many.values():
-        docs.in_time(until)
-        for w in words & by.keys():
+    for its in {frozenset(words) for words in many.values()}:
+        for w in its & by.keys():
             docs.in_time(until)
-            found |= {x for x in by[w] if few[x] <= words}
+            for words in {words for words in by[w] if words <= its}:
+                by[w].remove(words)
+                found |= same[words]
+    docs.in_time(until)
     return found
 
 
@@ -745,7 +751,8 @@ def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str,
     if n and (not todo or (todo[0]["id"], todo[0]["sha"]) != (n, kept["sha"])):        # not the history it was read from
         kept, n = {}, 0
         todo = since(0)
-    added, gone = set(kept.get("added", [])), {x: set(words) for x, words in kept.get("gone", {}).items()}
+    # {line: (how many of it are away, its words, or none once they took one with more in it: then only itself asks)}
+    added, gone = set(kept.get("added", [])), {x: (k, set(words)) for x, (k, words) in kept.get("gone", {}).items()}
     blind = kept.get("blind", False)
     before, last, lost, at = "", None, not n and archive.began_again(one["doc"]), n or 1
     try:
@@ -766,27 +773,27 @@ def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str,
             come, went = {x for x in b if b[x] > a[x]}, {x for x in a if a[x] > b[x]}
             took = "accepted" in row
             theirs = lost or row["by"] == "operator" or len(row.get("took", ())) > row.get("inherited", 0)
-            back = come & gone.keys()
-            if took:                                             # they said yes to it, also to one with more in it
-                back |= _within(gone, {x: words for x, words in _words(text).items() if x in come}, until)
+            more = _within({x: words for x, (_, words) in gone.items() if words},
+                           {x: words for x, words in _words(text).items() if x in come}, until) if took else set()
             added -= {x for x in went if not b[x]}
-            if theirs:
-                added |= come & set(row["accepted"]) if took and not lost else come
-            gone = {x: words for x, words in gone.items() if x not in back}
+            if theirs:                                           # one that is there may have been away in a version that is missing
+                added |= b.keys() if lost else come & set(row["accepted"]) if took else come
+            gone = {x: (left, set() if x in more else words) for x, (k, words) in gone.items()
+                    if (left := k - max(b[x] - a[x], 0)) > 0}
             if theirs and not took:
-                gone |= {x: words for x, words in _words(before).items() if x in went}
+                gone |= {x: (a[x] - b[x] + gone.get(x, (0,))[0], words) for x, words in _words(before).items() if x in went}
             blind = (blind or lost) and not took
             before, last, lost = text, row, False
         a, b = _lines(now), _lines(new)
         come = {x: words for x, words in _words(new).items() if b[x] > a[x]}
         return "yours" if any(b[x] < a[x] for x in added & a.keys()) or come and (blind or lost) \
-            or _within(gone, come, until) else ""
+            or come.keys() & gone.keys() or _within({x: words for x, (_, words) in gone.items() if words}, come, until) else ""
     except docs.TooMuch:
         return "costly"                                          # the next time goes on from here
     finally:
         if last is not None and last["id"] != n:
             _save_json(path, {"doc": one["doc"], "n": last["id"], "sha": last["sha"], "added": sorted(added), "blind": blind,
-                              "gone": {x: sorted(words) for x, words in gone.items()}})
+                              "gone": {x: [k, sorted(words)] for x, (k, words) in gone.items()}})
 
 
 def _far(one: str, other: str, until: float) -> int:
