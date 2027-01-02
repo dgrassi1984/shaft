@@ -66,12 +66,13 @@ class JobProcessesTest(JobCase):
         other = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
         try:
             with jobs._slot("run", "wisp", "report") as mine:
-                mine.write(str(other.pid))
-                mine.flush()
-                jobs._end_left_over("wisp", "report")
-                self.assertIsNone(other.poll())
-            with jobs._slot("run", "wisp", "report"):                  # and the number goes with the next
-                self.assertEqual(jobs._slot_file("run", "wisp", "report").read_text(), "")
+                file = jobs._slot_file("run", "wisp", "report")
+                for boot, later in ((jobs._boot(), 60), ("before the Mac was started again", 0), ("", 0)):
+                    with self.subTest(boot=boot):
+                        file.write_text(f"{other.pid} {boot}")
+                        os.utime(file, (time.time() + later, time.time() + later))
+                        jobs._end_left_over("wisp", "report")
+                        self.assertIsNone(other.poll())
         finally:
             other.kill()
             other.wait()
@@ -95,23 +96,76 @@ class JobProcessesTest(JobCase):
             time.sleep(0.1)
         self.fail("it is still at work")
 
+    def test_what_a_killed_run_started_ends_without_its_first_process(self):
+        """Bug guarded: the plugin was over by then, its slot was free, and what it had started wrote beside the next run."""
+        first = subprocess.Popen(["/bin/sh", "-c", "sleep 60 & echo $!"], start_new_session=True, stdout=subprocess.PIPE)
+        left = int(first.stdout.readline())
+        first.wait()
+        file = jobs._slot_file("run", "wisp", "report")
+        file.parent.mkdir(parents=True)
+        file.write_text(f"{first.pid} {jobs._boot()}")
+        try:
+            jobs._end_left_over("wisp", "report")
+            for _ in range(50):
+                try:
+                    os.kill(left, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.1)
+            self.fail("it is still at work")
+        finally:
+            first.stdout.close()
+
+    def test_a_stop_loses_neither_the_plugin_nor_what_it_gave(self):
+        """Bug guarded: asked to stop as the plugin started, it left it at work; once the plugin was over, it lost the result."""
+        self.plugin("report", "import time\ndef run():\n    time.sleep(0 if open('.jobs/report/go').read() else 60)\n    return 'hello'\n",
+                    schedule={"every_minutes": 60})
+        go = self.root / ".jobs/report/go"
+        go.parent.mkdir(parents=True, exist_ok=True)
+        started, popen, usual = [], subprocess.Popen, signal.getsignal(signal.SIGTERM)
+
+        def starting(*a, **k):
+            proc = popen(*a, **k)
+            if k.get("pass_fds"):
+                started.append(proc)
+                signal.raise_signal(signal.SIGTERM)
+            return proc
+        go.write_text("")
+        with mock.patch.object(subprocess, "Popen", starting), self.assertRaises(KeyboardInterrupt):
+            jobs.run("wisp", "report")
+        self.assertEqual(started[0].returncode, -signal.SIGKILL)
+        self.assertEqual(jobs._slot_file("run", "wisp", "report").read_text(), "")
+        go.write_text("go")
+        outcome = jobs._outcome
+
+        def over(*a):
+            signal.raise_signal(signal.SIGTERM)
+            return outcome(*a)
+        with mock.patch.object(jobs, "_outcome", over):
+            self.assertEqual(jobs.run("wisp", "report"), 0)
+        self.assertTrue(self.rows()[-1]["delivered"])
+        self.assertIs(signal.getsignal(signal.SIGTERM), usual)
+
     def test_a_run_that_began_while_the_last_was_being_looked_for_is_not_ended(self):
         """Bug guarded: of three started together one found the slot taken, and ended the run that had it by then."""
-        healthy = subprocess.Popen(["/bin/sh", "-c", "sleep 60 # -m shaft.plugin_runner report"], start_new_session=True)
-        said = []
+        healthy = subprocess.Popen(["/bin/sh", "-c", "sleep 60"], start_new_session=True)
+        said, run = [], subprocess.run
 
         def looked(*a, **k):
             jobs._update("wisp", "report", running="now", pid=os.getpid())         # it said so before it wrote its number
             said.append(1)
-            return mock.Mock(stdout="python -m shaft.plugin_runner report\n")
+            return run(*a, **k)
         try:
             with jobs._slot("run", "wisp", "report") as mine:
-                mine.write(str(healthy.pid))
+                mine.write(f"{healthy.pid} {jobs._boot()}")
                 mine.flush()
                 with mock.patch.object(subprocess, "run", looked):
                     jobs._end_left_over("wisp", "report")
                 self.assertTrue(said)
                 self.assertIsNone(healthy.poll())
+                jobs._update("wisp", "report", running=None, pid=None)
+                jobs._end_left_over("wisp", "report")            # and with nobody at it, it is what was left
+                self.assertEqual(healthy.wait(5), -signal.SIGKILL)
         finally:
             healthy.kill()
             healthy.wait()
@@ -145,6 +199,7 @@ class PublishedTest(JobCase):
             self.run_with("B")
         self.run_with("A")
         self.assertEqual(self.file.read_text(), "A, by hand")
+        self.assertIsNone(jobs.entry("wisp", "report").get("publishing"))
         self.run_with("C")
         self.assertEqual(self.file.read_text(), "C")
 
