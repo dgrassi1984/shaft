@@ -4,13 +4,16 @@ import Foundation
 public struct DocumentArchiveMembership: Codable, Sendable, Equatable {
     public var docs: [String: String]
     public var folders: [String]
+    public var readers: [ArchiveReader]?
 }
 
 public struct DocumentArchive: Decodable, Sendable, Equatable {
-    public struct Section: Decodable, Sendable, Equatable {
+    public struct Section: Decodable, Sendable, Equatable, Identifiable {
         public var id: String
         public var title: String
         public var instance: String?
+        public var own: Bool?
+        public var readers: [ArchiveReader]?
     }
 
     public struct Backup: Decodable, Sendable, Equatable {
@@ -32,7 +35,10 @@ public struct DocumentArchive: Decodable, Sendable, Equatable {
     public var backup: Backup
     public var canLead: Bool
 
-    private enum CodingKeys: String, CodingKey { case documents, sections, folders, backup, canLead }
+    public var canShare: Bool?
+    public var readers: [ArchiveReader]?
+
+    private enum CodingKeys: String, CodingKey { case documents, sections, folders, backup, canLead, canShare, readers }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -41,6 +47,8 @@ public struct DocumentArchive: Decodable, Sendable, Equatable {
         folders = try fields.decode([String: [String]].self, forKey: .folders)
         backup = try fields.decode(Backup.self, forKey: .backup)
         canLead = try fields.decodeIfPresent(Bool.self, forKey: .canLead) ?? false
+        canShare = try fields.decodeIfPresent(Bool.self, forKey: .canShare)
+        readers = try fields.decodeIfPresent([ArchiveReader].self, forKey: .readers)
     }
 
     /// A section's place comes from its newest matching document. Trash stays separate.
@@ -66,6 +74,40 @@ public struct DocumentArchive: Decodable, Sendable, Equatable {
         }
         return (groups, trash)
     }
+}
+
+public enum ArchiveLevel: String, Codable, Sendable, CaseIterable {
+    case read, propose, write
+}
+
+public struct ArchiveReader: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { instance }
+    public var instance: String
+    public var level: ArchiveLevel
+    public var via: String?
+}
+
+public struct ArchiveAccess: Codable, Sendable, Equatable {
+    public struct Section: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var title: String
+        public var level: ArchiveLevel?
+        public var keeps: [String]?
+    }
+
+    public var all: ArchiveLevel?
+    public var sections: [Section]
+}
+
+public struct ArchiveMovePreview: Decodable, Sendable, Equatable {
+    public var title: String
+    public var section: String
+    public var to: String
+    public var gains: [ArchiveReader]
+    public var loses: [ArchiveReader]
+    public var changes: [ArchiveReader]
+    public var keepsFile: String?
+    public var token: String
 }
 
 public struct ArchivedDocument: Decodable, Sendable, Equatable, Identifiable {
@@ -136,15 +178,17 @@ public struct ArchivedDocumentDetail: Decodable, Sendable, Equatable {
 public struct ArchivedWaitingText: Decodable, Sendable, Equatable, Identifiable {
     public var id: String
     public var at: Date
+    public var by: String?
     public var why: String
     public var reason: String
 
-    private enum CodingKeys: String, CodingKey { case id, at, why, reason }
+    private enum CodingKeys: String, CodingKey { case id, at, by, why, reason }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         id = try fields.decode(String.self, forKey: .id)
         at = try fields.decode(Date.self, forKey: .at)
+        by = try fields.decodeIfPresent(String.self, forKey: .by)
         why = try fields.decode(String.self, forKey: .why)
         reason = try fields.decodeIfPresent(String.self, forKey: .reason) ?? ""
     }
@@ -153,6 +197,7 @@ public struct ArchivedWaitingText: Decodable, Sendable, Equatable, Identifiable 
 public struct ArchivedWaitingTextDetail: Decodable, Sendable, Equatable {
     public var id: String
     public var at: Date
+    public var by: String?
     public var why: String
     public var text: String
     public var now: String
@@ -163,12 +208,13 @@ public struct ArchivedWaitingTextDetail: Decodable, Sendable, Equatable {
     /// The document as it will be once this text is taken. Nil when it can't be.
     public var taken: String?
 
-    private enum CodingKeys: String, CodingKey { case id, at, why, text, now, sha, reason, cut, canAccept, taken }
+    private enum CodingKeys: String, CodingKey { case id, at, by, why, text, now, sha, reason, cut, canAccept, taken }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         id = try fields.decode(String.self, forKey: .id)
         at = try fields.decode(Date.self, forKey: .at)
+        by = try fields.decodeIfPresent(String.self, forKey: .by)
         why = try fields.decode(String.self, forKey: .why)
         text = try fields.decode(String.self, forKey: .text)
         now = try fields.decode(String.self, forKey: .now)
@@ -199,6 +245,36 @@ public enum ArchiveChange: Sendable, Equatable {
 extension APIClient {
     public func archive() async throws -> DocumentArchive {
         try await get("/app/v1/archive")
+    }
+
+    public func saveArchiveSection(id: String? = nil, title: String) async throws -> ArchiveAddResponse {
+        var body = ["title": title]
+        body["id"] = id
+        return try await post("/app/v1/archive/section", json: body)
+    }
+
+    public func deleteArchiveSection(_ id: String) async throws -> SaidResponse {
+        struct Body: Encodable {
+            let id: String
+            let delete = true
+        }
+        return try await post("/app/v1/archive/section", json: Body(id: id))
+    }
+
+    public func archiveMovePreview(_ id: String, section: String) async throws -> ArchiveMovePreview {
+        try await get("/app/v1/archive/move",
+                      query: [URLQueryItem(name: "id", value: id), URLQueryItem(name: "section", value: section)])
+    }
+
+    /// Returns a fresh preview if the operator needs to confirm again.
+    public func confirmArchiveMove(_ id: String, preview: ArchiveMovePreview) async throws -> ArchiveMovePreview? {
+        do {
+            let _: SaidResponse = try await post("/app/v1/archive/move",
+                                                 json: ["id": id, "section": preview.section, "token": preview.token])
+            return nil
+        } catch let error as APIError where error.status == 409 && error.code == "changed" {
+            return try await archiveMovePreview(id, section: preview.section)
+        }
     }
 
     public func downloadArchive(to destination: URL) async throws {

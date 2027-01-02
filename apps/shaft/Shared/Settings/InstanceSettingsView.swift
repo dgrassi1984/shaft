@@ -621,11 +621,13 @@ struct InstanceSettingsView: View {
         let revision = accessRevision
         do {
             let answer = try await instances.client.access(store.instance)
-            guard !Task.isCancelled else { return }
-            if revision == accessRevision { access = answer }   // else a grant answered meanwhile, with newer access
+            guard !Task.isCancelled, revision == accessRevision else { return }
+            access = answer
             accessError = nil
         } catch {
-            if !Task.isCancelled, let failure = APIError.from(error) { accessError = failure.message }
+            if !Task.isCancelled, revision == accessRevision, let failure = APIError.from(error) {
+                accessError = failure.message
+            }
         }
     }
 
@@ -749,6 +751,15 @@ private struct InstanceAccessSection: View {
             #endif
             personalSection(access)
             if let appleReminders = access.appleReminders { appleRemindersSection(appleReminders) }
+            if let archive = access.archive {
+                Section {
+                    ArchiveAccessRows(archive: archive, instance: instance) { setGrant($0) }
+                        .disabled(saving || error != nil)
+                } header: {
+                    Text("Document archive", tableName: "DocumentArchive")
+                }
+                .listRowBackground(Color.elevated)
+            }
             if let tabs = access.browserTabs {
                 Section {
                     BrowserTabAccessRows(tabs: tabs, client: client, showEmpty: error == nil, setGrant: setGrant,
@@ -1441,7 +1452,9 @@ private struct InstanceAccessSection: View {
     }
 
     private func setGrant(_ grant: AccessGrant, onSuccess: (() -> Void)? = nil) {
-        setGrants([grant], onSuccess: onSuccess)
+        let archive = grant.grant == "archive"
+        guard !archive || error == nil && access?.archive != nil else { return }
+        setGrants([grant], reloadOnFailure: archive, onSuccess: onSuccess)
     }
 
     private func setGrants(_ grants: [AccessGrant], reloadOnFailure: Bool = false, onSuccess: (() -> Void)? = nil) {
@@ -1464,7 +1477,10 @@ private struct InstanceAccessSection: View {
                 onSuccess?()
             } catch {
                 changeError = APIError.from(error)?.message ?? error.localizedDescription
-                if reloadOnFailure { await load() }
+                if reloadOnFailure {
+                    revision += 1
+                    await load()
+                }
             }
         }
     }

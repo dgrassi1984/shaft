@@ -99,7 +99,8 @@ INTERMITTENT_WINDOW = 10
 INTERMITTENT_REPORT = 3
 INTERMITTENT_COOLDOWN = 24 * 60 * 60
 BACKOFF_CAP = timedelta(days=1)
-OFF_IN_JOBS = {"link_to_group": "in a scheduled job (link work in a conversation or cycle)",
+OFF_IN_JOBS = {"archive_save": "in a scheduled job (your next cycle can change it)",
+               "link_to_group": "in a scheduled job (link work in a conversation or cycle)",
                "propose_to_group": "in a scheduled job (propose context in a conversation or cycle)",
                "delegate_coding": "in a scheduled job (it is a script; your next cycle can delegate)",
                "doc_suggestion": "in a scheduled job (your next cycle can decide it)",

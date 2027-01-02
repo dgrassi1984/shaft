@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from unittest import mock
 from urllib.parse import urlencode
 
-from supervisor import actions, archive, core, doc_comments, doc_history, docs, kill, web, web_actions, web_chat, web_views
+from supervisor import actions, archive, archive_access, core, doc_comments, doc_history, docs, kill, web, web_actions, web_chat, web_views
 from supervisor.tests.test_web_chat import ChatRoutesCase
 
 
@@ -35,6 +35,12 @@ class DocumentArchiveTest(ChatRoutesCase):
                      headers={"sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(self.cookie)})
         self.assertEqual(r.status, status, r.body)
         return r.body.decode()
+
+    def test_a_section_says_who_else_sees_it(self):
+        self.add("plan.md", "one\n")
+        self.assertIn("Who else can see it: no instance", self.get("/archive"))
+        archive_access.change_access("wisp", "*", "read")
+        self.assertIn("Who else can see it: wisp (read)", self.get("/archive"))
 
     def test_delete_review_and_token(self):
         url = "/archive/unsaved?instance=wisp"

@@ -38,6 +38,25 @@ struct DemoTests {
         #expect(sidebar.waiting == WaitingCounts(count: counted.count, byInstance: byInstance))
     }
 
+    @Test func demoArchiveGrantsAndMovePreviewFollowSavedChanges() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let listing = try await client.archive()
+        let document = try #require(listing.documents.first)
+        let waiting = try #require(document.waiting.first)
+        #expect(try await client.archiveWaiting(document.id, waiting: waiting.id).by == "wisp")
+        let section = try await client.saveArchiveSection(title: "Example")
+        let preview = try await client.archiveMovePreview(document.id, section: section.id)
+        let granted = try await client.grantAccess("wisp", .archive(section: section.id, level: .propose))
+        #expect(granted.archive?.sections.first { $0.id == section.id }?.level == .propose)
+        let fresh = try #require(try await client.confirmArchiveMove(document.id, preview: preview))
+        #expect(fresh.gains.map(\.instance) == ["wisp"])
+        #expect(fresh.keepsFile == document.instance)
+        #expect(try await client.confirmArchiveMove(document.id, preview: fresh) == nil)
+        #expect(try await client.archiveDoc(document.id).document.section == section.id)
+    }
+
     @Test func demoAskFirstRoundTripIsPerInstance() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }

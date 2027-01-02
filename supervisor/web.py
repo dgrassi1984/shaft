@@ -1934,7 +1934,7 @@ def _archive_post(path: str, form: dict) -> Response:
 
 
 def _archive_page(qs: dict, names: list[str], csrf: str) -> Response:
-    from . import archive, web_views as v
+    from . import archive, archive_access, web_views as v
     status = 200
     try:
         if doc := qs.get("doc"):
@@ -1947,7 +1947,7 @@ def _archive_page(qs: dict, names: list[str], csrf: str) -> Response:
                 selected = archive.version(doc, int(history)) if history != "list" else None
                 body = v.archive_document(shown, {"versions": versions, "version": selected})
         else:
-            body = v.archive_listing(archive.listing())
+            body = v.archive_listing(archive.listing(), archive_access.everyone())
     except archive.Unavailable as e:
         status, body = 503, web_pages.h('<p class="bad">{t}</p>', t=str(e))
     except archive.Missing as e:

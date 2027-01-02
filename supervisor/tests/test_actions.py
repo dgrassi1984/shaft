@@ -53,7 +53,7 @@ class ClassificationTest(unittest.TestCase):
 
     def test_table(self):
         self.assertEqual(set(actions.OPERATOR_TOOLS),
-                         set(broker.MAIL_ALL_TOOLS + broker.CALENDAR_TOOLS + broker.DRIVE_TOOLS + broker.GDOC_TOOLS
+                         set(broker.MAIL_ALL_TOOLS + broker.ARCHIVE_TOOLS + broker.CALENDAR_TOOLS + broker.DRIVE_TOOLS + broker.GDOC_TOOLS
                              + broker.GCHAT_TOOLS + broker.MESSENGER_TOOLS + broker.BROWSER_TAB_TOOLS + broker.BROWSER_ACT_TOOLS + broker.SCREEN_TOOLS
                              + broker.SHORTCUT_TOOLS + broker.SSH_TOOLS + broker.PRINT_TOOLS + broker.REMARKABLE_TOOLS + broker.CLOUD_TOOLS + broker.APPLE_REMINDERS_TOOLS + broker.DRAFT_TOOLS + broker.MAP_TOOLS + ("action_approved", "ask_marks", "ask_photo")))
         # a Chat draft only shows the operator a card; sending it posts as the operator to someone else

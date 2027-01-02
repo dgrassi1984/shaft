@@ -46,6 +46,10 @@
     }
   ],
   "meetings_unfiled": false,
+  "archive": {
+    "all": null,
+    "sections": []
+  },
   "claude_notes": true,
   "reminders": false,
   "event_threads": false,
