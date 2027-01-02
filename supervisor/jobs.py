@@ -553,14 +553,16 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
         try:
             out, err = proc.communicate(json.dumps(job["args"]), timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(OSError):                   # refused when nothing but its own ended process is there
+                os.killpg(proc.pid, signal.SIGKILL)
             try:
                 out, err = proc.communicate(timeout=LAST_WORDS_S)
             except subprocess.TimeoutExpired as e:               # one it started in a session of its own holds its output
                 out, err = ((part or b"").decode(errors="replace") for part in (e.stdout, e.stderr))
                 proc.stdout.close()
                 proc.stderr.close()
-            timed_out = True
+            # It may have ended by itself, and only what it left behind held its output: what it gave stays
+            timed_out = proc.wait() == -signal.SIGKILL
         hold = True                                              # it is over: what it gave is not lost for a stop
         code = proc.returncode
     except BaseException:
@@ -811,9 +813,11 @@ def _publish(name: str, root: Path, job: dict, begun: dict[str, str] = {}) -> li
     target atomically (never a half-written note for a cycle to read). The targets published; a problem reaches the
     instance's inbox once (until it changes). `begun`: as _publishing gave it."""
     plugin = job["plugin"]
-    if not job["publishes"]:
-        return []
     e = entry(name, plugin)
+    if not job["publishes"]:
+        if e.get("publishing"):
+            _update(name, plugin, publishing=None, standing=None)
+        return []
     last = e.get("published") if isinstance(e.get("published"), dict) else {}
     # {target: the digests it was about to have}, kept until what is published is said, below. Found here only after a kill:
     # the target may have that text already, and then what was published last is not there any more
@@ -821,7 +825,7 @@ def _publish(name: str, root: Path, job: dict, begun: dict[str, str] = {}) -> li
     from . import archive, doc_lead, docs
     unsure = {t: d for t, d in unsure.items() if t in job["publishes"]}
     # {target: {digest: the file that was there just before it}}: while it still is, that text never got there
-    stood = {t: dict(m) for t, m in (e.get("standing") or {}).items() if t in unsure}
+    stood = {t: dict(m) for t, m in (e.get("standing") or {}).items() if t in unsure and isinstance(m, dict)}
     now, done, problems = {}, [], []
 
     def doubts() -> dict:
@@ -851,7 +855,8 @@ def _publish(name: str, root: Path, job: dict, begun: dict[str, str] = {}) -> li
         # stood there before it: someone changed it since, and this text was published
         was = stood.get(target, {}).get(digest)
         if last.get(target) != digest and digest in unsure.get(target, []) and _document(target) not in doc_lead.leading(name) \
-                and (stands := _stands(root, target)) not in unsure[target] \
+                and (stands := _stands(root, target)) != digest \
+                and (was is not None or stands not in (*unsure[target], last.get(target, "none"))) \
                 and (now_there := _standing(root, target)) != was and (was, now_there) != ("", "none"):
             if stands:
                 now[target] = digest

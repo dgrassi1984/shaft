@@ -91,6 +91,40 @@ class JobTest(Led, JobCase):
             with self.subTest(a=a, b=b):
                 self.assertEqual(order(a, b), want)
 
+    def test_a_moved_line_written_twice_does_not_go_back(self):
+        """Bug guarded: written again at its old place, and then taken away from where the operator had put it."""
+        self.plugin("report", """
+            def run():
+                open(".jobs/report/plan.md", "w").write(open(".jobs/report/next").read())
+                return ""
+            """, schedule={"every_minutes": 60, "publishes": {"notes/docs/plan.md": "plan.md"}})
+        later = self.root / ".jobs/report/next"
+        later.parent.mkdir(parents=True, exist_ok=True)
+        self.file = self.root / "notes/docs/plan.md"
+
+        def run(text):
+            later.write_text(text)
+            self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        run("one\n\ntwo\n\nthree\n")
+        self.lead()
+        self.save("three\n\none\n\ntwo\n")
+        run("three\n\none\n\ntwo\n")
+        run(twice := "three\n\none\n\ntwo\n\nthree\n")
+        self.assertEqual((self.now()[0], self.waiting()), (twice, []))
+        run("one\n\ntwo\n\nthree\n")
+        self.assertEqual((self.now()[0], self.waiting()), (twice, ["one\n\ntwo\n\nthree\n"]))
+
+    def test_the_order_is_looked_at_only_where_the_operator_wrote(self):
+        """Bug guarded: a long history of a job's own long texts took over ten seconds, and its next one waited."""
+        rows = [{"id": i, "sha": str(i), "by": "wisp"} for i in range(1, 40)]
+        looked = []
+        with mock.patch.object(doc_lead, "_base_text", lambda n, r, sha: f"at {sha}\n"), \
+                mock.patch.object(doc_lead, "_order", lambda a, b: (looked.append(b), (set(), set()))[1]), \
+                mock.patch.object(doc_lead.archive, "began_again", lambda doc: False):
+            self.assertEqual(doc_lead._yours("wisp", "g", "plan.md", {"doc": "d", "era": ""}, rows, "at 39\n", "at 40\n",
+                                             float("inf")), "")
+        self.assertEqual(looked, ["at 40\n"])
+
     def test_an_accepted_move_does_not_give_up_another_line(self):
         """Bug guarded: the line that the accepted one went past was the job's to move again."""
         self.plugin("report", """

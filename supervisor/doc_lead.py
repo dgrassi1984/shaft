@@ -777,10 +777,11 @@ def _within(few: dict[str, set[str]], many: dict[str, set[str]], until: float) -
 
 def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str, new: str, until: float) -> str:
     """Why a job's text asks the operator first, whatever it was written from, or "": a line they added that is there would
-    go, or one they took away that is not there would be back, perhaps with more in it, or one they moved would change places. Who added and who took away is read
-    from all the versions, once: what came out is kept, as digests, with the number of the last one looked at. Lines of a
-    job's text that they took (_accept) stay the job's. Of a version that is missing nobody knows who wrote it, nor what
-    was taken away in it: the lines after it are theirs, and any new one asks until they took a text."""
+    go, or one they took away that is not there would be back, perhaps with more in it, or one they moved would change
+    places. Who added and who took away is read from all the versions, once: what came out is kept, as digests, with the
+    number of the last one looked at. Lines of a job's text that they took (_accept) stay the job's. Of a version that is
+    missing nobody knows who wrote it, nor what was taken away in it: the lines after it are theirs, and any new one asks
+    until they took a text."""
     path = _folder("jobs", gen) / f"yours-{_key(one['doc'] + one['era'])}.json"
     try:
         kept = json.loads(path.read_text())
@@ -821,7 +822,7 @@ def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str,
             more = _within({x: words for x, (_, words) in gone.items() if words and x not in come},
                            {x: words for x, words in _words(text).items() if x in come}, until) if took else set()
             added -= {x for x in went if not b[x]}
-            moved, _ = _order(before, text)
+            moved = _order(before, text)[0] if theirs else set()
             placed = placed - moved - come if took else placed | (b.keys() if lost else moved) if theirs else placed
             if theirs:                                           # one that is there may have been away in a version that is missing
                 added |= b.keys() if lost else come & set(row["accepted"]) if took else come
@@ -833,8 +834,8 @@ def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str,
             before, last, lost = text, row, False
         a, b = _lines(now), _lines(new)
         come = {x: words for x, words in _words(new).items() if b[x] > a[x]}
-        # A moved line that is not there now would be back where nobody can say it was put
-        return "yours" if placed & (_order(now, new)[1] | {x for x in come if not a[x]}) or any(b[x] < a[x] for x in added & a.keys()) or come and (blind or lost) \
+        # Of a moved line that is not there now, or of which one of several goes, nobody can say that it is where it was put
+        return "yours" if placed & (_order(now, new)[1] | {x for x in b if not a[x] or b[x] < a[x]}) or any(b[x] < a[x] for x in added & a.keys()) or come and (blind or lost) \
             or come.keys() & gone.keys() or _within({x: words for x, (_, words) in gone.items() if words}, come, until) else ""
     except docs.TooMuch:
         return "costly"                                          # the next time goes on from here

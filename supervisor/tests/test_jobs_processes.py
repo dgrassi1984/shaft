@@ -112,6 +112,23 @@ class JobProcessesTest(JobCase):
         self.assertLess(time.monotonic() - began, 30)
         self.assertTrue(self.rows()[-1]["timed_out"])
 
+    def test_what_a_finished_job_gave_stays_when_another_holds_its_output(self):
+        """Bug guarded: nothing was left to stop, the system refused, and the run ended with an error and no row in the log."""
+        self.plugin("report", """
+            import subprocess
+            def run():
+                left = subprocess.Popen(["/bin/sleep", "40"], start_new_session=True)
+                open(".jobs/report/pid", "w").write(str(left.pid))
+                open(".jobs/report/out.md", "w").write("done")
+                return "all done"
+            """, schedule={"every_minutes": 60, "publishes": {"notes/report.md": "out.md"}})
+        with mock.patch.object(jobs, "TIMEOUT_S", 5), mock.patch.object(jobs, "LAST_WORDS_S", 1):
+            self.assertEqual(jobs.run("wisp", "report"), 0)
+        os.kill(int((self.root / ".jobs/report/pid").read_text()), signal.SIGKILL)
+        row = self.rows()[-1]
+        self.assertEqual((row["exit"], row["timed_out"], row["published"], row["delivered"]), (0, False, ["notes/report.md"], True))
+        self.assertEqual((self.root / "notes/report.md").read_text(), "done")
+
     def test_what_a_killed_run_started_ends_without_its_first_process(self):
         """Bug guarded: the plugin was over by then, its slot was free, and what it had started wrote beside the next run."""
         first = subprocess.Popen(["/bin/sh", "-c", "sleep 60 & echo $!"], start_new_session=True, stdout=subprocess.PIPE)
@@ -282,6 +299,31 @@ class PublishedTest(JobCase):
                 self.assertEqual(self.file.read_text(), want)
                 self.assertEqual([jobs.entry("wisp", "report").get(k) for k in ("publishing", "standing")], [None, None])
                 self.run_with("D")
+
+    def test_an_earlier_text_put_back_by_hand_after_two_kills(self):
+        """Bug guarded: it was one the job had tried to write, so it did not count as the operator's."""
+        self.run_with("A")
+        self.killed_at("B", written=False)
+        self.killed_at("C", written=True)
+        self.file.write_text("B")
+        self.run_with("C")
+        self.assertEqual(self.file.read_text(), "B")
+
+    def test_a_kill_under_a_version_that_did_not_say_what_stood_there(self):
+        for stands, want in (("A", "B"), ("by hand", "by hand")):
+            with self.subTest(stands=stands):
+                self.run_with("A")
+                self.killed_at("B", written=False)
+                jobs._update("wisp", "report", standing=None)
+                self.file.write_text(stands)
+                self.run_with("B")
+                self.assertEqual(self.file.read_text(), want)
+                self.run_with("D")
+
+    def test_a_job_that_publishes_no_more_leaves_no_doubt(self):
+        self.killed_at("B", written=False)
+        jobs._publish("wisp", self.root, {"plugin": "report", "publishes": {}})
+        self.assertEqual([jobs.entry("wisp", "report").get(k) for k in ("publishing", "standing")], [None, None])
 
     def test_a_folder_in_the_way_when_it_was_killed(self):
         """Bug guarded: once the folder was gone the text passed for published, and never was."""
