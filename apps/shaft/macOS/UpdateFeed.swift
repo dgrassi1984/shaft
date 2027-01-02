@@ -67,6 +67,11 @@ struct UpdateReminder {
         self.outcome = outcome
     }
 
+    /// The feed offers nothing newer: a version put off before was withdrawn, or is installed by now.
+    mutating func foundNothing() {
+        ready = nil
+    }
+
     mutating func finish(successfully: Bool) {
         if successfully, outcome == .skip || outcome == .install { ready = nil }
         outcome = nil

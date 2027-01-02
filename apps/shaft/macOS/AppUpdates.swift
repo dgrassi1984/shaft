@@ -75,6 +75,10 @@ final class AppUpdates: NSObject, ObservableObject, @preconcurrency SPUStandardU
         reminder.record(.install)
     }
 
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: any Error) {
+        reminder.foundNothing()
+    }
+
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
         reminder.finish(successfully: error == nil)
         if ready != reminder.ready { ready = reminder.ready }

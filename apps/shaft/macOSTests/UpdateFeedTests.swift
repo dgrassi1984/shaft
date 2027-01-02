@@ -104,6 +104,16 @@ final class UpdateReminderTests: XCTestCase {
         XCTAssertEqual(reminder.ready, "2.0")
     }
 
+    func testAVersionTheFeedNoLongerOffersLeavesTheSidebar() {
+        var reminder = UpdateReminder()
+        reminder.found("2.0", userInitiated: false)
+        reminder.record(.dismiss)
+        reminder.finish(successfully: true)
+        reminder.foundNothing()
+        reminder.finish(successfully: false)
+        XCTAssertNil(reminder.ready)
+    }
+
     func testNewerScheduledVersionReplacesDismissedVersion() {
         var reminder = UpdateReminder()
         reminder.found("2.0", userInitiated: false)
