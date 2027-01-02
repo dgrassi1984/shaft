@@ -797,7 +797,9 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
             problems.append(f"{target}: its source .jobs/{plugin}/{source} cannot be read ({err})")
             continue
         digest = hashlib.sha256(data).hexdigest()
-        if last.get(target) == digest and not (target in unsure and _stands(root, target) in unsure[target]):
+        if last.get(target) == digest and not (target in unsure and (stands := _stands(root, target)) in unsure[target]):
+            if target in unsure and stands:                      # someone changed it since: what it has from now on is theirs
+                del unsure[target]
             continue
         held = unsure.get(target, [])
         try:

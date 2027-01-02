@@ -222,6 +222,10 @@ class PublishedTest(JobCase):
                     self.file.write_text("by hand")
                 self.run_with("A")
                 self.assertEqual(self.file.read_text(), "by hand" if edited else "A")
+                if edited:                                       # bug guarded: put there by hand later, it was replaced
+                    self.file.write_text(f"B{edited}")
+                    self.run_with("A")
+                    self.assertEqual(self.file.read_text(), f"B{edited}")
 
 
 if __name__ == "__main__":
