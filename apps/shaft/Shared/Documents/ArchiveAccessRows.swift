@@ -18,15 +18,26 @@ struct ArchiveLevelPicker: View {
     let instance: String
     var wholeArchive = false
     var keepsDocuments = false
+    var covers: [ArchiveAccess.Coverage]?
+    var everything = false
     let choose: (ArchiveLevel?) -> Void
 
     @State private var pending: ArchiveLevel?
 
     var body: some View {
-        Picker(title, selection: Binding(get: { level }, set: select)) {
-            Text(ArchiveLevel.label(nil)).tag(nil as ArchiveLevel?)
-            ForEach(ArchiveLevel.allCases, id: \.self) { level in
-                Text(ArchiveLevel.label(level)).tag(Optional(level))
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Picker(title, selection: Binding(get: { level }, set: select)) {
+                Text(ArchiveLevel.label(nil)).tag(nil as ArchiveLevel?)
+                ForEach(ArchiveLevel.allCases, id: \.self) { level in
+                    Text(ArchiveLevel.label(level)).tag(Optional(level))
+                }
+            }
+            if wholeArchive, covers != nil, let level, !everything {
+                Text("Does not include what enters by itself", tableName: "DocumentArchive")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                Button { pending = level } label: { Text("Include…", tableName: "DocumentArchive") }
+                    .buttonStyle(.bordered)
             }
         }
         .confirmationDialog(wholeArchive
@@ -39,8 +50,8 @@ struct ArchiveLevelPicker: View {
             let label = ArchiveLevel.label(next)
             let lines = [
                 String(localized: "\(instance): \(label)", table: "DocumentArchive"),
-                wholeArchive ? String(localized: "This includes every section made later.", table: "DocumentArchive") : nil,
-                warnsAboutKeptDocuments(next)
+                wholeArchive ? wholeArchiveScope : nil,
+                (covers == nil && warnsAboutKeptDocuments(next))
                     ? String(localized: "New documents written by each section’s instance in its kept folders will be seen at once.",
                              table: "DocumentArchive") : nil
             ]
@@ -50,7 +61,7 @@ struct ArchiveLevelPicker: View {
 
     private func select(_ next: ArchiveLevel?) {
         guard pending == nil, next != level else { return }
-        if let next, wholeArchive || warnsAboutKeptDocuments(next) {
+        if let next, wholeArchive ? (!everything || covers == nil || raisesLevel(next)) : warnsAboutKeptDocuments(next) {
             pending = next
         } else {
             choose(next)
@@ -58,9 +69,30 @@ struct ArchiveLevelPicker: View {
     }
 
     private func warnsAboutKeptDocuments(_ next: ArchiveLevel) -> Bool {
-        guard keepsDocuments else { return false }
+        keepsDocuments && raisesLevel(next)
+    }
+
+    private func raisesLevel(_ next: ArchiveLevel) -> Bool {
         guard let level else { return true }
         return ArchiveLevel.allCases.drop(while: { $0 != level }).dropFirst().contains(next)
+    }
+
+    private var wholeArchiveScope: String {
+        guard let covers else {
+            return String(localized: "This includes every section made later.", table: "DocumentArchive")
+        }
+        let names = covers.map { row in
+            row.documents == 1
+                ? String(localized: "\(row.instance) (1 document)", table: "DocumentArchive")
+                : String(localized: "\(row.instance) (\(row.documents) documents)", table: "DocumentArchive")
+        }.formatted(.list(type: .and))
+        let count = covers.count
+        let summary = count == 1
+            ? String(localized: "1 instance: \(names)", table: "DocumentArchive")
+            : String(localized: "\(count) instances: \(names)", table: "DocumentArchive")
+        let scope = String(localized: "This includes documents from all instances, even instances and documents added later.",
+                           table: "DocumentArchive")
+        return covers.isEmpty ? scope : [summary, scope].joined(separator: "\n")
     }
 }
 
@@ -85,8 +117,9 @@ struct ArchiveAccessRows: View {
     var body: some View {
         ArchiveLevelPicker(title: String(localized: "Whole archive", table: "DocumentArchive"), level: archive.all,
                            instance: instance, wholeArchive: true,
-                           keepsDocuments: archive.sections.contains { $0.keeps?.isEmpty == false }) {
-            setGrant(.archive(section: nil, level: $0))
+                           keepsDocuments: archive.sections.contains { $0.keeps?.isEmpty == false },
+                           covers: archive.covers, everything: archive.everything == true) {
+            setGrant(.archive(section: nil, level: $0, everything: archive.covers != nil))
         }
         ForEach(archive.sections) { section in
             VStack(alignment: .leading) {
@@ -95,7 +128,7 @@ struct ArchiveAccessRows: View {
                                    keepsDocuments: keepsDocuments) {
                     setGrant(.archive(section: section.id, level: $0))
                 }
-                if let all = archive.all {
+                if let all = archive.all, section.private != true || archive.everything == true {
                     archiveWholeAccess(all)
                 }
                 if keepsDocuments { ArchiveKeptDocumentsNote() }

@@ -358,7 +358,7 @@ interfaces, and notification setup, and `supervisor/apns.py` for native push del
 
 ### The document archive
 
-`supervisor/archive.py` keeps the documents the operator chose, or those of a folder they keep, in one SQLite file,
+`supervisor/archive.py` keeps the documents of every instance, but for those the operator leaves out, in one SQLite file,
 `.supervisor/archive/archive.db`. The operator can read the whole archive. Instances use broker tools for the sections
 the operator grants.
 
@@ -452,6 +452,30 @@ A folder restore checks the files and the store constraints before replacing an 
 the same verified swap as a backup restore. IDs and generations survive, so a restored document keeps following
 its file on the same Mac. On a Mac without that instance generation, the document shows its instance as deleted.
 
+#### What enters by itself
+
+`archive_intake.py` takes in every document of every instance, those there are and the new ones. The operator can leave
+out an instance, a folder or a document (`left_out`), and the rule of the nearest folder holds. The scheduler does it a
+few at a time (`BUDGET_S` of each turn, the last changed first), and only reads the instances' files. Each document is one
+transaction, so a stop costs nothing. A file waits until it has been still for two minutes. What is deleted for good, in the trash, too
+big or not valid text stays out, and `state` says which and why. With less than 10 GB free on the disk nothing enters until
+there is more (`low_space`); what is in still takes in its changes.
+
+What is out stays out under another name (`known`). The texts of the documents that are out are kept in their history
+(`doc_history`, beside the files, not the archive). A new file with the last text of one whose file is gone is that one. An
+older text of it, a copy, a text that has half of its words in common, or a file moved from a folder left out is not
+certain: it waits for the operator (`doubt`). What is found is written down in `left_out`, so it holds when the text changes
+again and when a backup is put back. A document whose file the instance moves goes on with it, where the same text
+makes that certain. Outside the instance's own section, where others may read it, the text must also be long and of that one
+file only: otherwise the new file waits as a `doubt` and the document stays as it was, so that nobody reads what follows. Nothing leads because it entered: the file still decides.
+
+Entering never widens who sees a document. Each instance has a private section for what enters by itself (`intake`), which no
+grant made before covers, not even one of the whole archive. One the operator
+puts in by hand goes there too, and so do the new ones of a folder they kept before. The archive goes to version 3 when the first document enters,
+and an older SHAFT then only reads it.
+
+Deleting an instance first takes in what had not entered yet, unless the operator left it out.
+
 #### Labels, links and citations
 
 `archive_about.py` keeps what describes a document (collections, tags, people, dates) and what joins two: related,
@@ -470,7 +494,9 @@ and leaves a citation of it without its words.
 #### Who sees what
 
 Each document is in one section. The operator can give an instance a section or the whole archive, including sections
-made later. There are no grants by default. Grants in the instance's tool settings count only for that generation and
+made later. A grant of the whole archive made before documents entered by themselves (`BEFORE`) leaves out the private
+sections until the operator confirms it on a card that names the instances. Confirmed (`ALL`), it also covers what enters by itself
+and the instances made later, and nothing is asked again. There are no grants by default. Grants in the instance's tool settings count only for that generation and
 that archive. Restoring a backup or an exported folder drops the grants.
 
 `archive_access.py` is the only gate from the broker to the archive. It checks access on every call and gives the same

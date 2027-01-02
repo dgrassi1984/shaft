@@ -2010,8 +2010,7 @@ def archive_folder_control(name: str, folder: str, kept: bool) -> Html:
              '<input type="hidden" name="folder" value="{f}"><input type="hidden" name="keep" value="{keep}">'
              '<button type="submit" class="small">{label}</button></form>',
              n=name, f=folder, keep="0" if kept else "1", a=post_attrs("Documents"),
-             label="Stop keeping this folder in the archive" if kept else
-             "Keep this folder in the archive: new documents enter by themselves")
+             label="Leave this folder out of the archive" if kept else "Let this folder's documents enter the archive")
 
 
 def _archive_change(doc: str, action: str, label: str, *, path: str = "", confirm: str = "") -> Html:
@@ -2040,14 +2039,14 @@ def _archive_meta(doc: dict) -> Html:
                      button=_archive_change(doc["id"], "moved", "It was moved", path=moved)) if moved and not doc["trashed"] else "")
 
 
-def _archive_readers(held: dict[str, dict[str, str]], section: str) -> Html:
+def _archive_readers(held: dict[str, dict[str, str]], section: dict) -> Html:
     from . import archive_access
-    seen = [f"{r['instance']} ({r['level']})" for r in archive_access.readers(held, section)]
+    seen = [f"{r['instance']} ({r['level']})" for r in archive_access.readers(held, section["id"], section["private"])]
     return h('<p class="dim">{t}</p>', t="Who else can see it: " + (", ".join(seen) or "no instance"))
 
 
 def archive_listing(found: dict, held: dict[str, dict[str, str]]) -> Html:
-    sections = {s["id"]: s["title"] for s in found["sections"]}
+    sections = {s["id"]: s for s in found["sections"]}
     active, trash = {}, []
     for doc in found["documents"]:
         row = h('<p><a href="/archive?doc={id}">{title}</a></p>{meta}',
@@ -2063,8 +2062,8 @@ def archive_listing(found: dict, held: dict[str, dict[str, str]]) -> Html:
     backup = found["backup"]
     return h('{active}{trash}<p class="dim">Last good backup: {at}. Archive size: {size}.</p>',
              active=join(h('<section class="panel"><h2>{title}</h2>{who}<ul>{rows}</ul></section>',
-                           title=sections[section], who=_archive_readers(held, section), rows=join(rows)) for section, rows in active.items()) if active else
-             Html('<p>No documents in the archive yet. Open a document and choose Add to the archive.</p>'),
+                           title=sections[section]["title"], who=_archive_readers(held, sections[section]), rows=join(rows)) for section, rows in active.items()) if active else
+             Html('<p>No documents in the archive yet. They enter by themselves, a few at a time.</p>'),
              trash=h('<details class="panel"><summary>Trash ({n})</summary><ul>{rows}</ul></details>',
                      n=len(trash), rows=join(trash)) if trash else "",
              at=when_label(datetime.fromisoformat(backup["at"]).timestamp()) if backup["at"] else "none yet",

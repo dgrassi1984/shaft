@@ -5,6 +5,88 @@ public struct DocumentArchiveMembership: Codable, Sendable, Equatable {
     public var docs: [String: String]
     public var folders: [String]
     public var readers: [ArchiveReader]?
+    public var byItself: Bool?
+    public var leftOut: [ArchiveIntake.Rule]?
+
+    public enum Standing: Sendable, Equatable {
+        case inArchive, entersByItself, documentLeftOut, folderLeftOut, notKept
+    }
+
+    public func standing(of path: String) -> Standing {
+        if docs[path] != nil { return .inArchive }
+        if leftOut?.contains(where: { $0.kind == .document && $0.path == path }) == true {
+            return .documentLeftOut
+        }
+        if let kept = folderRule(parent(of: path)) {
+            return kept ? .entersByItself : .folderLeftOut
+        }
+        return byItself == true ? .entersByItself : .notKept
+    }
+
+    public func folderEnters(_ path: String) -> Bool {
+        folderRule(path) ?? (byItself == true)
+    }
+
+    private func folderRule(_ path: String) -> Bool? {
+        var folder = path
+        while true {
+            if leftOut?.contains(where: { $0.kind == .folder && $0.path == folder }) == true { return false }
+            if folders.contains(folder) { return true }
+            if folder.isEmpty { return nil }
+            folder = parent(of: folder)
+        }
+    }
+
+    private func parent(of path: String) -> String {
+        path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
+    }
+}
+
+public struct ArchiveIntake: Decodable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable {
+        case folder, document
+    }
+
+    public struct Rule: Codable, Sendable, Equatable, Hashable {
+        public var kind: Kind
+        public var path: String
+    }
+
+    public struct Entry: Decodable, Sendable, Equatable, Identifiable {
+        public enum Reason: String, Decodable, Sendable {
+            case leftOut = "left_out"
+            case deleted, trash, big, failed, doubt, moved, unknown
+
+            public init(from decoder: Decoder) throws {
+                let value = try decoder.singleValueContainer().decode(String.self)
+                self = Self(rawValue: value) ?? .unknown
+            }
+        }
+
+        public var id: String { path }
+        public var path: String
+        public var title: String
+        public var why: Reason
+        public var text: String?
+        /// Of a doubt: why the document it may be stays out, or that it was moved.
+        public var of: Reason?
+    }
+
+    public struct Instance: Decodable, Sendable, Equatable, Identifiable {
+        public var id: String { instance }
+        public var instance: String
+        public var documents: Int
+        public var archived: Int
+        public var waiting: Int
+        public var enters: Bool
+        public var out: [Entry]
+        public var leftOut: [Rule]
+    }
+
+    public var on: Bool
+    public var lowSpace: Bool?
+    public var instances: [Instance]
+    public var trashed: Int?
 }
 
 public struct DocumentArchive: Decodable, Sendable, Equatable {
@@ -13,6 +95,7 @@ public struct DocumentArchive: Decodable, Sendable, Equatable {
         public var title: String
         public var instance: String?
         public var own: Bool?
+        public var `private`: Bool?
         public var readers: [ArchiveReader]?
     }
 
@@ -37,9 +120,10 @@ public struct DocumentArchive: Decodable, Sendable, Equatable {
     public var canLabel: Bool
 
     public var canShare: Bool?
+    public var canLeaveOut: Bool?
     public var readers: [ArchiveReader]?
 
-    private enum CodingKeys: String, CodingKey { case documents, sections, folders, backup, canLead, canLabel, canShare, readers }
+    private enum CodingKeys: String, CodingKey { case documents, sections, folders, backup, canLead, canLabel, canShare, canLeaveOut, readers }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -50,6 +134,7 @@ public struct DocumentArchive: Decodable, Sendable, Equatable {
         canLead = try fields.decodeIfPresent(Bool.self, forKey: .canLead) ?? false
         canLabel = try fields.decodeIfPresent(Bool.self, forKey: .canLabel) ?? false
         canShare = try fields.decodeIfPresent(Bool.self, forKey: .canShare)
+        canLeaveOut = try fields.decodeIfPresent(Bool.self, forKey: .canLeaveOut)
         readers = try fields.decodeIfPresent([ArchiveReader].self, forKey: .readers)
     }
 
@@ -87,6 +172,7 @@ public struct ArchiveReader: Codable, Sendable, Equatable, Identifiable {
     public var instance: String
     public var level: ArchiveLevel
     public var via: String?
+    public var everything: Bool?
 }
 
 public struct ArchiveAccess: Codable, Sendable, Equatable {
@@ -95,9 +181,17 @@ public struct ArchiveAccess: Codable, Sendable, Equatable {
         public var title: String
         public var level: ArchiveLevel?
         public var keeps: [String]?
+        public var `private`: Bool?
+    }
+
+    public struct Coverage: Codable, Sendable, Equatable {
+        public var instance: String
+        public var documents: Int
     }
 
     public var all: ArchiveLevel?
+    public var everything: Bool?
+    public var covers: [Coverage]?
     public var sections: [Section]
 }
 
@@ -257,6 +351,23 @@ public enum ArchiveChange: Sendable, Equatable {
 extension APIClient {
     public func archive() async throws -> DocumentArchive {
         try await get("/app/v1/archive")
+    }
+
+    public func archiveIntake() async throws -> ArchiveIntake {
+        try await get("/app/v1/archive/intake")
+    }
+
+    public func leaveOutOfArchive(instance: String, kind: ArchiveIntake.Kind, path: String,
+                                  out: Bool, trash: Bool) async throws -> ArchiveIntake {
+        struct Body: Encodable {
+            let instance: String
+            let kind: ArchiveIntake.Kind
+            let path: String
+            let out: Bool
+            let trash: Bool
+        }
+        return try await post("/app/v1/archive/intake", json: Body(instance: instance, kind: kind, path: path,
+                                                                  out: out, trash: trash))
     }
 
     public func saveArchiveSection(id: String? = nil, title: String) async throws -> ArchiveAddResponse {

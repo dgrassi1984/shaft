@@ -16,7 +16,7 @@ from pathlib import Path
 from . import core, docs
 
 FORMAT = "shaft-document-archive"
-VERSION = 2                        # written as 1 while there are no labels and links: an older SHAFT reads that
+VERSION = 3                        # written as 1 or 2 while nothing entered by itself (1: nor labels and links): an older SHAFT reads that
 MAX_TEXT = 64 * 1024 ** 2             # over all that one document's history may hold
 MAX_MANIFEST = 1024 ** 3
 MANIFEST = "manifest.json"
@@ -37,11 +37,14 @@ SCALARS = {
     "folder": dict(generation="gen", path="folder"),
     "excluded": dict(generation="gen", path_sha="sha"),
     "tombstone": dict(id="doc", at="time"),
+    "intake": dict(section="sec", generation="gen"),
+    "left_out": dict(generation="gen", kind="leave", path="str", at="time", of="str"),
     "label": dict(doc="doc", kind="label", fold="str", name="str", by="str", at="time", off="flag"),
     "link": dict(id="lnk", doc="doc", target="doc", kind="link", rev="?rev", exact="str", prefix="str", suffix="str",
                  start="int", by="str", at="time", off="flag"),
 }
 LABELS = ("collection", "tag", "person", "date")
+LEAVES = {"folder": "folder", "document": "path", "trash": "path", "doubt": "path", "in": "path"}
 LINKS = ("related", "revises", "cites")
 DATE = re.compile(r"[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?")
 MAX_NAME = 80
@@ -342,8 +345,8 @@ def _valid(value, kind: str) -> bool:
         return True
     if kind in ("name", "owner"):
         return bool(core.NAME_RE.fullmatch(value))
-    if kind in ("label", "link"):
-        return value in (LABELS if kind == "label" else LINKS)
+    if kind in ("label", "link", "leave"):
+        return value in {"label": LABELS, "link": LINKS, "leave": LEAVES}[kind]
     if kind == "tid":
         return bool(re.fullmatch(r"c[1-9][0-9]{0,8}", value))
     if kind == "sha":
@@ -377,9 +380,14 @@ def _manifest(data: bytes) -> dict:
             and type(rows.get("version")) is int and rows["version"] > VERSION):
         raise Invalid(f"{MANIFEST} was made by a newer SHAFT.")
     _shape(rows, dict(format="str", version="int", exported="time", sections="list", documents="list",
-                      folders="list", excluded_paths="list", deleted="list"), "archive")
+                      folders="list", excluded_paths="list", deleted="list", **(
+                          dict(intake="list", left_out="list") if isinstance(rows, dict) and rows.get("version") == 3 else {})), "archive")
     if rows["format"] != FORMAT or not 1 <= rows["version"] <= VERSION:
         _bad("format or version")
+    for table in ("intake", "left_out") if rows["version"] > 2 else ():
+        _list(rows[table], table)
+    if not all(_valid(row["path"], LEAVES[row["kind"]]) for row in rows.get("left_out", [])):
+        _bad("left_out path")
     _list(rows["sections"], "section")
     _list(rows["folders"], "folder")
     _list(rows["excluded_paths"], "excluded")
@@ -407,6 +415,8 @@ def _references(rows: dict) -> None:
     documents, revisions = {d["id"] for d in rows["documents"]}, set()
     if any(s["generation"] != s["id"] if not s["instance"] else not _valid(s["generation"], "gen") for s in rows["sections"]):
         _bad("section")
+    if any(not sections.get(i["section"], {}).get("instance") for i in rows.get("intake", [])):
+        _bad("intake section")
     if len(sections) != len(rows["sections"]) or len(documents) != len(rows["documents"]):
         _bad("section or document ID")
     if documents.intersection(d["id"] for d in rows["deleted"]):

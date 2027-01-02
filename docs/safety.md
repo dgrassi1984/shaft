@@ -337,6 +337,8 @@ SHAFT and key stores are refused. A note never wakes the instance. See
 
 The sandbox denies `.supervisor/` to every instance. The broker checks the operator's document archive grants on every
 call. A grant covers one section or the whole archive, including later sections. There is no access by default.
+Documents enter the archive by themselves, each into a private section of its instance. A grant of the whole archive covers those
+only once the operator confirmed it with the instances named, and then future instances too. A topic or a label gives no access.
 Taking a grant back leaves what the instance has already read. Restoring the archive drops grants.
 
 A citation keeps the words it cites, and the version they were in. An instance that may read both documents sees those

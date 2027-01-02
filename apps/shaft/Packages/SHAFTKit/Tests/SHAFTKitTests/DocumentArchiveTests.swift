@@ -509,10 +509,11 @@ struct DocumentArchiveTests {
         for (section, level) in grants {
             _ = try await client.grantAccess("example", .archive(section: section, level: level))
         }
+        _ = try await client.grantAccess("example", .archive(section: nil, level: .read, everything: true))
         let requests = server.requests
-        #expect(requests.map(\.method) == Array(repeating: "POST", count: 7))
+        #expect(requests.map(\.method) == Array(repeating: "POST", count: 8))
         #expect(requests.map(\.path) == Array(repeating: "/app/v1/archive/section", count: 3)
-                + Array(repeating: "/app/v1/access/example", count: 4))
+                + Array(repeating: "/app/v1/access/example", count: 5))
         let bodies: [[String: Any]] = [
             ["title": "Reference"],
             ["id": "sec_reference", "title": "Later"],
@@ -521,6 +522,7 @@ struct DocumentArchiveTests {
             ["grant": "archive", "action": "grant", "all": true, "level": "write"],
             ["grant": "archive", "action": "revoke", "what": "sec_reference"],
             ["grant": "archive", "action": "revoke", "all": true],
+            ["grant": "archive", "action": "grant", "all": true, "level": "read", "everything": true],
         ]
         for (request, body) in zip(requests, bodies) {
             #expect(NSDictionary(dictionary: request.json ?? [:]) == NSDictionary(dictionary: body))
@@ -624,6 +626,106 @@ struct DocumentArchiveTests {
         let membership = try #require(try await client.docs(owner).archive)
         #expect(membership.folders == [""])
         #expect(membership.readers == [ArchiveReader(instance: reader, level: .read, via: "section")])
+    }
+
+    @Test func olderServerMembershipAndSharingStillDecode() throws {
+        let membership = try decode(DocumentArchiveMembership.self, """
+            {"docs":{"here.md":"d1"},"folders":["kept"]}
+            """)
+        #expect(membership.byItself == nil)
+        #expect(membership.leftOut == nil)
+        #expect(membership.standing(of: "here.md") == .inArchive)
+        #expect(membership.standing(of: "elsewhere.md") == .notKept)
+        #expect(membership.folderEnters("kept/sub"))
+        #expect(!membership.folderEnters("kept-other"))
+        let archive = try decode(DocumentArchive.self, """
+            {"documents":[],"sections":[{"id":"s1","title":"Notes"}],"folders":{},
+             "backup":{"kept":0,"bytes":0},"readers":[{"instance":"example","level":"read"}]}
+            """)
+        #expect(archive.canLeaveOut == nil)
+        #expect(archive.sections.first?.private == nil)
+        #expect(archive.readers?.first?.everything == nil)
+        let access = try decode(ArchiveAccess.self, """
+            {"all":"read","sections":[{"id":"s1","title":"Notes","keeps":[""]}]}
+            """)
+        #expect(access.all == .read)
+        #expect(access.everything == nil)
+        #expect(access.covers == nil)
+        #expect(access.sections.first?.private == nil)
+    }
+
+    @Test func nearestFolderWinsAndASingleDocumentCanStayOut() throws {
+        let membership = try decode(DocumentArchiveMembership.self, """
+            {"by_itself":true,"docs":{"a/kept.md":"d1"},"folders":["a/b"],
+             "left_out":[{"kind":"folder","path":"a"},{"kind":"folder","path":"a/b/c"},
+                         {"kind":"document","path":"a/b/skip.md"},{"kind":"document","path":"a/kept.md"}]}
+            """)
+        #expect(membership.folderEnters(""))
+        #expect(!membership.folderEnters("a"))
+        #expect(membership.folderEnters("a/b/inside"))
+        #expect(!membership.folderEnters("a/b/c/inside"))
+        #expect(membership.standing(of: "a/kept.md") == .inArchive)
+        #expect(membership.standing(of: "a/wait.md") == .folderLeftOut)
+        #expect(membership.standing(of: "a/b/skip.md") == .documentLeftOut)
+        #expect(membership.standing(of: "a/b/go.md") == .entersByItself)
+        #expect(membership.standing(of: "ab/go.md") == .entersByItself)
+
+        let root = try decode(DocumentArchiveMembership.self, """
+            {"by_itself":true,"docs":{},"folders":["one"],"left_out":[{"kind":"folder","path":""}]}
+            """)
+        #expect(!root.folderEnters(""))
+        #expect(root.standing(of: "root.md") == .folderLeftOut)
+        #expect(root.folderEnters("one"))
+    }
+
+    @Test func intakeDecodesReasonsAndMutationCount() throws {
+        let intake = try decode(ArchiveIntake.self, """
+            {"on":true,"low_space":true,"trashed":1,"instances":[{"instance":"example","documents":4,"archived":0,"waiting":1,
+              "enters":false,"left_out":[{"kind":"folder","path":""}],"out":[
+               {"path":"one.md","title":"One","why":"future_reason","text":null},
+               {"path":"two.md","title":"Two","why":"failed","text":"Could not read the file."},
+               {"path":"three.md","title":"Three","why":"doubt","text":null,"of":"trash"},
+               {"path":"four.md","title":"Four","why":"doubt","text":null,"of":"moved"}]}]}
+            """)
+        let instance = try #require(intake.instances.first)
+        #expect(intake.on)
+        #expect(intake.trashed == 1)
+        #expect(!instance.enters)
+        #expect(instance.waiting == 1)
+        #expect(instance.leftOut.first?.kind == .folder)
+        #expect(instance.out.map(\.why) == [.unknown, .failed, .doubt, .doubt])
+        #expect(instance.out[1].text == "Could not read the file.")
+        #expect(instance.out.suffix(2).map(\.of) == [.trash, .moved])
+        #expect(intake.lowSpace == true)
+    }
+
+    @Test func demoUpdatesIntakeAndWholeArchiveGrant() async throws {
+        let run = DemoServer.start(replyNow: { Date() })
+        defer { DemoServer.finish(run.id) }
+        let client = APIClient(credential: .init(baseURL: DemoServer.baseURL, device: "demo", secret: "demo",
+                                                 name: "demo", login: "demo"), session: run.session)
+        let listing = try await client.archive()
+        #expect(listing.canLeaveOut == true)
+        let document = try #require(listing.documents.first)
+        let section = try #require(listing.sections.first { $0.id == document.section })
+        #expect(section.private == true)
+        let instance = document.instance
+        let reader = try #require(try await client.archiveIntake().instances.first { $0.instance != instance }?.instance)
+        let kept = try await client.grantAccess(reader, .archive(section: nil, level: .read))
+        #expect(kept.archive?.everything == false)
+        #expect(try await client.archive().sections.first { $0.id == section.id }?.readers?.isEmpty == true)
+        let all = try await client.grantAccess(reader, .archive(section: nil, level: .read, everything: true))
+        #expect(all.archive?.everything == true)
+        #expect(all.archive?.covers?.contains { $0.instance == instance && $0.documents == 1 } == true)
+        #expect(try await client.archive().readers?.first { $0.instance == reader }?.everything == true)
+        #expect(try await client.archive().sections.first { $0.id == section.id }?.readers?.first?.instance == reader)
+
+        let leftOut = try await client.leaveOutOfArchive(instance: instance, kind: .folder, path: "", out: true, trash: true)
+        #expect(leftOut.trashed == 1)
+        #expect(leftOut.instances.first { $0.instance == instance }?.out.first?.why == .trash)
+        #expect(try await client.docs(instance).archive?.folderEnters("") == false)
+        let letIn = try await client.leaveOutOfArchive(instance: instance, kind: .folder, path: "", out: false, trash: false)
+        #expect(letIn.instances.first { $0.instance == instance }?.enters == true)
     }
 
     private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {

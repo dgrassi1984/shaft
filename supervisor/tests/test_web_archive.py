@@ -129,7 +129,7 @@ class DocumentArchiveTest(ChatRoutesCase):
     def test_listing_groups_recent_documents_and_shows_file_states(self):
         empty = self.get("/archive")
         self.assertIn('href="/archive" class="on" aria-current="page"', empty)
-        self.assertIn("Open a document and choose Add to the archive.", empty)
+        self.assertIn("They enter by themselves, a few at a time.", empty)
         self.assertIn("Last good backup: none yet. Archive size: 0 B.", empty)
         old = self.add("old.md", "old")
         new = self.add("new.md", "new", minute=2)
@@ -214,14 +214,17 @@ class DocumentArchiveTest(ChatRoutesCase):
         file.parent.mkdir(parents=True)
         file.write_text("A plan")
         panel = "/fragment/docs/wisp?dir=plans"
-        self.assertIn("Keep this folder in the archive: new documents enter by themselves", self.get(panel))
+        self.add("other.md", "Before anything entered by itself")
+        keep, leave = "Let this folder&#x27;s documents enter the archive", "Leave this folder out of the archive"
+        self.assertIn(keep, self.get(panel))
         self.assertIn('name="folder" value="plans"', self.get(panel))
         self.post("/archive/folder", instance="wisp", folder="plans", keep="1")
-        self.assertIn("Stop keeping this folder in the archive", self.get(panel))
-        self.assertEqual(archive.folders("wisp"), ["plans"])
+        self.assertIn(leave, self.get(panel))
+        self.assertEqual(archive.folders("wisp"), ["", "plans"])
         self.assertIn("plans/first.md", archive.ids("wisp"))
         self.post("/archive/folder", instance="wisp", folder="plans", keep="0")
-        self.assertEqual(archive.folders("wisp"), [])
+        self.assertEqual(archive.folders("wisp"), [""])
+        self.assertFalse(archive.enters("wisp", "plans"))
         self.assertIn("plans/first.md", archive.ids("wisp"))
 
     def test_trash_restore_and_delete_for_good(self):

@@ -1,6 +1,26 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ (%lld documents)": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ (%2$lld documenti)"
+          }
+        }
+      }
+    },
+    "%@ (1 document)": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (1 documento)"
+          }
+        }
+      }
+    },
     "%@ can no longer see this document.": {
       "localizations": {
         "it": {
@@ -31,12 +51,42 @@
         }
       }
     },
+    "%lld instances: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld istanze: %2$@"
+          }
+        }
+      }
+    },
+    "%lld of %lld in the archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld di %2$lld in archivio"
+          }
+        }
+      }
+    },
     "%lld open comments": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "%lld commenti aperti"
+          }
+        }
+      }
+    },
+    "%lld stay out": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld restano fuori"
           }
         }
       }
@@ -61,12 +111,32 @@
         }
       }
     },
+    "1 instance: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 istanza: %@"
+          }
+        }
+      }
+    },
     "1 open comment": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "1 commento aperto"
+          }
+        }
+      }
+    },
+    "1 stays out": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 resta fuori"
           }
         }
       }
@@ -261,6 +331,16 @@
         }
       }
     },
+    "Collapsed": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chiuso"
+          }
+        }
+      }
+    },
     "Combining this text with the edits made in the meantime would exceed 256 KB.": {
       "localizations": {
         "it": {
@@ -287,6 +367,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Commenti"
+          }
+        }
+      }
+    },
+    "Couldn’t add it": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile aggiungerlo"
           }
         }
       }
@@ -381,6 +471,16 @@
         }
       }
     },
+    "Deleted from the archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminato dall’archivio"
+          }
+        }
+      }
+    },
     "Discard": {
       "localizations": {
         "it": {
@@ -441,6 +541,16 @@
         }
       }
     },
+    "Does not include what enters by itself": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non include ciò che entra da solo"
+          }
+        }
+      }
+    },
     "Done": {
       "localizations": {
         "it": {
@@ -461,12 +571,32 @@
         }
       }
     },
+    "Every document enters by itself. The files stay where they are.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ogni documento entra da solo. I file restano dove sono."
+          }
+        }
+      }
+    },
     "Every version will be deleted. Backups made before keep it until they expire, normally within four weeks.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Verranno eliminate tutte le versioni. Resterà nei backup già fatti finché scadono, di norma entro quattro settimane."
+          }
+        }
+      }
+    },
+    "Expanded": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aperto"
           }
         }
       }
@@ -531,12 +661,32 @@
         }
       }
     },
+    "In the archive trash": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nel cestino dell’archivio"
+          }
+        }
+      }
+    },
     "In the Trash": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Nel cestino"
+          }
+        }
+      }
+    },
+    "Include…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Includi…"
           }
         }
       }
@@ -571,12 +721,112 @@
         }
       }
     },
+    "Keep What Is There": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tieni ciò che c’è"
+          }
+        }
+      }
+    },
     "Last good backup: %@": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Ultimo backup riuscito: %@"
+          }
+        }
+      }
+    },
+    "Leave Folder Out of the Archive…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lascia la cartella fuori dall’archivio…"
+          }
+        }
+      }
+    },
+    "Leave out of the archive?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lasciare fuori dall’archivio?"
+          }
+        }
+      }
+    },
+    "Leave Out of the Archive…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lascia fuori dall’archivio…"
+          }
+        }
+      }
+    },
+    "Left out": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lasciato fuori"
+          }
+        }
+      }
+    },
+    "Let Folder into the Archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fai entrare la cartella nell’archivio"
+          }
+        }
+      }
+    },
+    "Let In": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fai entrare"
+          }
+        }
+      }
+    },
+    "Let in %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fai entrare %@"
+          }
+        }
+      }
+    },
+    "Let in documents from %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fai entrare i documenti di %@"
+          }
+        }
+      }
+    },
+    "Let into the Archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fai entrare nell’archivio"
           }
         }
       }
@@ -607,6 +857,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sposta"
+          }
+        }
+      }
+    },
+    "Move It to the Trash": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sposta nel cestino"
           }
         }
       }
@@ -871,6 +1131,16 @@
         }
       }
     },
+    "Refresh": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiorna"
+          }
+        }
+      }
+    },
     "Rename Section": {
       "localizations": {
         "it": {
@@ -957,6 +1227,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mostra nell’archivio"
+          }
+        }
+      }
+    },
+    "Stays out": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resta fuori"
           }
         }
       }
@@ -1131,6 +1411,16 @@
         }
       }
     },
+    "This includes documents from all instances, even instances and documents added later.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Include i documenti di tutte le istanze, comprese le istanze e i documenti aggiunti in futuro."
+          }
+        }
+      }
+    },
     "This is now the latest version of the document. Anything it replaced is in the previous version.": {
       "localizations": {
         "it": {
@@ -1271,6 +1561,16 @@
         }
       }
     },
+    "Too big": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Troppo grande"
+          }
+        }
+      }
+    },
     "Trash": {
       "localizations": {
         "it": {
@@ -1337,6 +1637,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hai scartato il testo in attesa."
+          }
+        }
+      }
+    },
+    "What Enters the Archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cosa entra nell’archivio"
           }
         }
       }
@@ -2027,6 +2337,56 @@
           "stringUnit": {
             "state": "translated",
             "value": "L’etichetta «%@» verrà rimossa da tutti i documenti. I documenti non verranno eliminati."
+          }
+        }
+      }
+    },
+    "Less than 10 GB is free on the server’s disk. New documents wait until there is more room.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sul disco del server restano meno di 10 GB. I nuovi documenti aspettano finché non c’è più spazio."
+          }
+        }
+      }
+    },
+    "It may be a document you deleted, under a new name. Let it in?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Potrebbe essere un documento che hai eliminato, con un altro nome. Farlo entrare?"
+          }
+        }
+      }
+    },
+    "It may be a document in the trash, under a new name. Let it in?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Potrebbe essere un documento nel cestino, con un altro nome. Farlo entrare?"
+          }
+        }
+      }
+    },
+    "It may be a document you left out, under a new name. Let it in?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Potrebbe essere un documento che hai escluso, con un altro nome. Farlo entrare?"
+          }
+        }
+      }
+    },
+    "It may be a document from a section you chose, moved here. Let it in as a new one?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Potrebbe essere un documento di una sezione scelta da te, spostato qui. Farlo entrare come nuovo?"
           }
         }
       }
