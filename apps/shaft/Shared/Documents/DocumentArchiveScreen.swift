@@ -359,7 +359,7 @@ struct DocumentArchiveScreen: View {
             guard !Task.isCancelled else { return }
             found = (term, result)
         } catch {
-            if !Task.isCancelled { failedFind = term }
+            if !Task.isCancelled { (found, failedFind) = (nil, term) }
         }
     }
 
