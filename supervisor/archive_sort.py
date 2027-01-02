@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import re
+import signal
 import time
 import urllib.parse
 import urllib.request
@@ -67,6 +69,10 @@ class Wait(Exception):
     """This instance's model cannot be asked now, and why."""
 
 
+class Late(BaseException):
+    """The run was ended: whoever was being asked never answered. Not an Exception, so that nobody takes it for a refusal."""
+
+
 # -- which model ------------------------------------------------------------------------------------------------------
 def _route(name: str) -> tuple[str, str, str]:
     """(who gets the text, the model, its address) as the instance thinks now. Who: a provider, a server, or "local"."""
@@ -76,6 +82,8 @@ def _route(name: str) -> tuple[str, str, str]:
         raise Wait("it has no model")
     if url != "broker":
         return "local", model, url
+    if not planchannel.serves(model) and selfhosted.serves(model):
+        return f"server {model.partition('/')[0]}", model, url   # named by the operator: as a provider is, maybe
     return "claude" if model.startswith("claude-") else model.partition("/")[0], model, url
 
 
@@ -102,7 +110,7 @@ def _may(name: str) -> None:
         raise Wait("the instance's own limit for today is reached: it goes on tomorrow")
     if plan := planchannel.prefix(route[1]):
         for w in usage.plan_allowance(plan)["windows"]:
-            if not w["expired"] and w["used_percent"] >= max(HALF, w["elapsed_percent"] or 0):
+            if not w["expired"] and w["used_percent"] >= HALF and w["used_percent"] > (w["elapsed_percent"] or 0):
                 raise Wait("its plan's allowance is going fast: what is left is for the instance")
     if _here(route):                                             # one machine: never in the way of who thinks on it
         from . import runner
@@ -134,6 +142,7 @@ def _ask(name: str, route: tuple[str, str, str], text: str) -> str:
                 reply = channel.complete(body)
             finally:
                 channel.close()
+                planchannel.save_rate(None, planchannel.prefix(model))    # this process ends: the next one looks at it
         elif selfhosted.serves(model):
             reply = selfhosted.complete(_usage(name), body, fallback=False)
         else:
@@ -274,17 +283,18 @@ def _sort(name: str) -> int:
     _may(name)
     route = _route(name)
     who, size = route[0], HERE if _here(route) else BATCH
+    size = min(size, _pace()["size"].get(name, size))
     with archive._db() as db:
         due = _due(db, name)[:size]
         batch = [(rel, archive._blob(db, sha).decode(errors="replace")) for _, rel, sha in due]
         topics, avoid, _ = _topics(db, who)
-    while due:
-        said = _answers(_ask(name, route, _question(batch, topics, avoid)))
-        if said or len(due) == 1:
-            break
-        half = len(due) // 2                                     # no answer at all tells nothing of each: fewer at once
-        due, batch = due[:half], batch[:half]
-        _may(name)
+    if not due:
+        return 0
+    said = _answers(_ask(name, route, _question(batch, topics, avoid)))
+    if not said and len(due) > 1:                                # no answer at all tells nothing of each: fewer next time
+        _set_size(name, len(due) // 2)
+        return 0
+    _set_size(name, None)
     with archive._db(write=True) as db:
         for n, (doc, _, sha) in enumerate(due, 1):
             _keep(db, doc, sha, said.get(n), who)
@@ -299,9 +309,16 @@ def _held() -> dict:
     """{instance: {why, until}} of those whose model could not be asked."""
     try:
         found = json.loads((archive._root() / "sorting.json").read_text())
-    except (OSError, ValueError):
+        return {n: {"why": str(v["why"]), "until": float(v["until"])} for n, v in found.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
-    return found if isinstance(found, dict) else {}
+
+
+def _write(file: str, data: dict) -> None:
+    """Whole or not at all: this process may be ended at any moment."""
+    path = archive._root() / file
+    path.with_suffix(".new").write_text(json.dumps(data))
+    os.replace(path.with_suffix(".new"), path)
 
 
 def _hold(name: str, why: str | None) -> None:
@@ -310,16 +327,26 @@ def _hold(name: str, why: str | None) -> None:
     if why:
         now[name] = {"why": why, "until": time.time() + REST_S}
     if now != was:
-        core.safe_write_bytes(archive._root(), "sorting.json", json.dumps(now).encode())
+        _write("sorting.json", now)
 
 
 def _pace() -> dict:
-    """{"next": {who: when it may be asked again}, "last": {instance: when it asked}}."""
+    """{"next": {who: when it may be asked again}, "last": {instance: when it asked}, "size": {instance: how many documents to
+    ask about, after an answer that said nothing}}."""
     try:
         found = json.loads((archive._root() / "sorting-pace.json").read_text())
-        return {k: {n: float(t) for n, t in found[k].items()} for k in ("next", "last")}
+        return {k: {n: int(t) for n, t in found[k].items()} for k in ("next", "last", "size")}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {"next": {}, "last": {}}
+        return {"next": {}, "last": {}, "size": {}}
+
+
+def _set_size(name: str, size: int | None) -> None:
+    pace = _pace()
+    was = pace["size"].pop(name, None)
+    if size:
+        pace["size"][name] = size
+    if was != size:
+        _write("sorting-pace.json", pace)
 
 
 def _begin(name: str, route: tuple[str, str, str]) -> None:
@@ -327,7 +354,7 @@ def _begin(name: str, route: tuple[str, str, str]) -> None:
     pace, now = _pace(), time.time()
     pace["next"][route[0]] = max(now, pace["next"].get(route[0], 0)) + (PAUSE_HERE_S if _here(route) else PAUSE_S)
     pace["last"][name] = now
-    core.safe_write_bytes(archive._root(), "sorting-pace.json", json.dumps(pace).encode())
+    _write("sorting-pace.json", pace)
 
 
 def _ready() -> list[str]:
@@ -335,14 +362,18 @@ def _ready() -> list[str]:
     held, pace, found = _held(), _pace(), []
     with archive._db() as db:
         for name in core.instance_names():
-            if time.time() < held.get(name, {}).get("until", 0) or not _due(db, name):
-                continue
             try:
+                if time.time() < held.get(name, {}).get("until", 0) or not _due(db, name):
+                    continue
                 _may(name)
                 if time.time() >= pace["next"].get(_route(name)[0], 0):
                     found.append(name)
             except Wait:
                 continue
+            except archive.Unavailable:
+                raise
+            except Exception as e:                               # noqa: BLE001: one instance never costs the others
+                core.log(f"archive: {name}'s documents cannot be looked at: {type(e).__name__}")
     return sorted(found, key=lambda n: pace["last"].get(n, 0))
 
 
@@ -375,12 +406,33 @@ def run(budget: float = RUN_S) -> int:
                 with suppress(Wait):                             # what _may says is looked at afresh each time
                     _may(names[0])
                     _hold(names[0], str(e))
+            except Late:
+                _hold(names[0], "its model did not answer: it is asked again in half an hour")
+                raise
             except archive.Unavailable:
                 raise
             except Exception as e:                               # noqa: BLE001: one instance never costs the others
                 core.log(f"archive: {names[0]}'s documents could not be sorted: {type(e).__name__}")
                 _hold(names[0], "they could not be sorted: it is tried again in half an hour")
     return count
+
+
+def run_within(limit: int = LIMIT_S) -> int:
+    """run, ended after this many seconds: what it started is closed first, and a minute later it ends all the same."""
+    def late(*_):
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.alarm(60)
+        raise Late
+    was = signal.signal(signal.SIGALRM, late)
+    signal.alarm(limit)
+    try:
+        return run()
+    except Late:
+        core.log("archive: sorting was ended: a model never answered")
+        return 0
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, was)
 
 
 # -- what others see of it --------------------------------------------------------------------------------------------

@@ -38,6 +38,7 @@ import contextvars
 import hashlib
 import json
 import math
+import re
 import time
 import urllib.error
 import urllib.request
@@ -341,8 +342,11 @@ def _record(instance: str, model: str, tokens_in, tokens_out, usd: float | None,
         model = label
     head = model.split(" (", 1)[0]
     cost = round(usd, 6) if usd is not None else None
-    if error and instance.endswith("@archive"):   # a provider's refusal may quote the operator's documents (archive_sort)
-        error = str(error).partition(":")[0][:80]
+    if instance.endswith("@archive"):   # what a provider writes may quote the operator's documents (archive_sort)
+        error = error and re.match(r"(HTTP \d{3}|\w{1,20})?", str(error))[0] or error and "failed"
+        stop = stop if stop in (None, "stop", "length", "end_turn", "max_tokens", "content_filter", "refusal") else "other"
+        tokens_in, tokens_out = (n if isinstance(n, (int, float)) else None for n in (tokens_in, tokens_out))
+        cache, extra = ({k: v for k, v in (d or {}).items() if isinstance(v, (int, float))} for d in (cache, extra))
     plan_or_hosted = " (fallback " not in model and (planchannel.serves(head) or selfhosted.serves(head))
     if cost is not None or not plan_or_hosted:
         ledger.record_charge(cost)

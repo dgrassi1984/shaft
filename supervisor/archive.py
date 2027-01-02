@@ -23,7 +23,6 @@ import os
 import re
 import secrets
 import shutil
-import signal
 import sqlite3
 import stat
 import sys
@@ -2152,11 +2151,7 @@ def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool, 
             print(f"  {one['instance']}: {one['why']}")
     elif action == "sort":
         from . import archive_sort
-        signal.alarm(archive_sort.LIMIT_S)                       # a model that never ends its answer: the next run goes on
-        try:
-            print(f"{archive_sort.run()} document(s) read")
-        finally:
-            signal.alarm(0)
+        print(f"{archive_sort.run_within()} document(s) read")
     elif action == "show":
         sys.stdout.write(read(args[0])["text"])
     elif action == "versions" and len(args) == 2:
