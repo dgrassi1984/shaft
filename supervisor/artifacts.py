@@ -1376,6 +1376,10 @@ def _widget_summary(raw: str | bytes) -> dict:
         value = json.loads(raw, parse_constant=_no_constant)
     except (ValueError, RecursionError) as e:
         raise Invalid(f"{WIDGET} is not valid JSON: {e}") from None
+    return _checked_summary(value)
+
+
+def _checked_summary(value) -> dict:
     if not isinstance(value, dict):
         raise Invalid(f"{WIDGET} must be a JSON object")
     summary = {}
@@ -1452,8 +1456,7 @@ def _draw_widget(name: str, s: str, version: str) -> tuple[dict, bool]:
         with contextlib.suppress(Invalid):
             summary, own = _widget_summary(found["published"]), True
     if summary is None:
-        summary = _widget_summary(json.dumps({"items": found["items"]} if found.get("items")
-                                             else {"text": found.get("text", "")}))
+        summary = _checked_summary({"items": found["items"]} if found.get("items") else {"text": found.get("text", "")})
     with _drawn_lock:
         _drawn[(name, s)] = (shown["version"], rev, time.monotonic(), summary, own)
         _drawn.move_to_end((name, s))

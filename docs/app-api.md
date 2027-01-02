@@ -2337,10 +2337,16 @@ sent while a reply runs, it waits for its end, and what he sends while it is ans
 
 Send exactly one of `?slug=<artifact slug>` or `?path=<path inside notes/docs/>`. Use the usual app bearer.
 The response has `kind` (`artifact` or `document`), `title` (the operator's name when given), `text`, `items`
-(up to 12 open item texts in order), `open` and `done` (counts across the whole list, both null when there is no
-list), `updated` (the summary file's modification time, or null) and `problem` (empty when all is well).
+(up to 12 open item texts in order), `done_items` (up to 12 finished item texts in order), and `open` and `done`
+(counts across the whole summary list, both null when there is no list). It also has `updated` (the source's
+modification time, or null), `problem` (empty when all is well), and `reason`. For a summary read from a drawn
+page, `updated` is the later modification time of the page and its saved state.
+`reason` is `"empty"` for a page or Markdown source with no content to show, `"no_browser"` when the page needs
+to be read and shared headless Chromium is missing, and `"no_summary"` for a deck or Word artifact without a
+widget file. It is `""` when there is summary content or a `problem`.
 A deleted or missing selection gives `404 gone`. An older server gives `404 not_found` for the unknown route.
-Bad parameters give `400 bad_request`.
+Bad parameters give `400 bad_request`. If a page could not be drawn this time and there is no published summary
+to fall back to, the server gives `503 not_drawn`.
 
 A page publishes with `await SHAFT.widget({text: "Shopping", items: [{text: "Milk", done: false}]})`.
 The promise uses the existing state `set` operation with the reserved key `shaft.widget`. It writes
@@ -2351,14 +2357,24 @@ version and time alone.
 The file is one JSON object of at most 64 KB. `text` is optional and has at most 300 characters. `items` is an
 optional list of at most 500 entries. Each entry has non-empty `text` of at most 200 characters and optional
 boolean `done` (default false). Whitespace runs become single spaces and the ends are trimmed. Unknown keys
-are ignored. `views` is reserved. A bad summary sent by a page gives `400 bad_request`; a bad file on disk
-gives a `problem` and no summary text or items.
+are ignored. `views` is reserved. A bad summary sent to the state endpoint gives `400 bad_request`. A bad file on
+disk gives a `problem` and no summary text or items.
+
+For `index.html`, the server reads the assembled page if `widget.json` is absent or older than the page or its
+saved state. It runs the page in shared headless Chromium (`shaft browser install`) in a temporary sandbox with
+no network. The page sees a copy of its saved state. Writes made during this read are discarded. The server
+uses a valid `SHAFT.widget` publication first. Otherwise, when there is no widget file, it looks for visible
+checklist or table rows, stacked checkbox labels, or a list with struck-through items. If there are no such
+items, it uses the page's text. The derived summary takes up to 500 items of 200 characters each or 300
+characters of text. A stale widget file stays in use unless the page publishes a valid replacement during the
+read. The replacement is used for the response. The file stays as it was.
+
+The server allows 7 seconds for a draw, including waiting for the browser's turn. A successful read can be
+reused for up to 25 minutes while the page version and saved state stay the same.
 
 Documents and Markdown artifacts without a widget file use their task items or the first paragraph, up to 300
 characters of plain text. Their `updated` is the Markdown file's modification time. A Markdown artifact over 256 KB
-gives a `problem` instead. A document that cannot be read whole, even on a second try, gives `409 refused`. Other artifacts without a
-widget file show their title only.
-The widget only reads summaries. It runs no page scripts.
+gives a `problem` instead. A document that cannot be read whole, even on a second try, gives `409 refused`.
 
 ### 10.8.2 `POST|GET /app/v1/artifacts/<n>/word`
 

@@ -968,9 +968,12 @@ The supervisor provides only these:
 Everything else is the instance's: Playwright in its `.venv`, its plugin, signing up and logging in. The template's
 `skills/writing-plugins.md` tells it how.
 
-A browser runs only in `run` and in scheduled jobs, whose sandboxes reach nothing but the egress proxy (and a job's
+An instance can launch a browser in `run` and in scheduled jobs, whose sandboxes reach the egress proxy (and a job's
 own broker). The agent's own sandbox, which its plugins inherit, carries the broker token and reaches the model ports,
 so it cannot read `.browsers/` and a launch there fails. A plugin browses through `broker.call("run", …)`.
+
+The supervisor also uses the shared headless Chromium to read artifact pages for iPhone widgets. Each read runs
+in a temporary sandbox with no network and uses a copy of the page's saved state. See app API §10.8.1b.
 
 Playwright sends localhost and the LAN through the proxy too, which refuses them, and every host lands in the egress
 log. Chromium runs without its own sandbox: ours is the wall around it. Playwright's fake keychain keeps it away from

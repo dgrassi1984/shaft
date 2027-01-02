@@ -144,7 +144,7 @@ Give an instance screen access in that instance's **Settings → Access**.
 | Widget | Where | Shows |
 |---|---|---|
 | **Waiting for You** | Home Screen (small, medium), Lock Screen, StandBy | approvals, questions, asks, drafts, contacts, logins, SSH hosts, due reminders and meetings to name or file. Tapping the widget opens Work and the circle completes a reminder. |
-| **Artifact** | Home Screen (small, medium, large) | a summary of one artifact or document. Choose it in Edit Widget, then tap the widget to open the page in SHAFT. |
+| **Artifact** | Home Screen (small, medium, large) | the list or text of one artifact or document: open items first, then finished ones where there is room, or why there is nothing to show. Choose it in Edit Widget, then tap the widget to open the page in SHAFT. |
 | **Instance** | Home Screen (medium) | a chosen instance's state and last line, with **Write**, **Dictate** and **Talk** |
 | **Talk** | Lock Screen | opens voice mode with a chosen instance |
 | **Talk**, **Dictate**, **Write** | Control Center, Lock Screen, Action button | the same, as controls |

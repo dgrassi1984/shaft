@@ -1,0 +1,194 @@
+"""Read assembled artifacts in the shared headless Chromium and its page sandbox."""
+import json
+import os
+import subprocess
+import threading
+import time
+import unittest
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+from supervisor import artifacts, browser, core, page_draw
+from supervisor.core import PROJECT
+
+
+class PageDrawTest(unittest.TestCase):
+    def setUp(self):
+        # A gate copy is inside the main checkout. A linked worktree points to its Git directory.
+        roots = [PROJECT, *PROJECT.parents]
+        git = PROJECT / ".git"
+        if git.is_file():
+            gitdir = (PROJECT / git.read_text().split(":", 1)[1].strip()).resolve()
+            roots.append(gitdir.parents[2])
+        for root in roots:
+            with mock.patch.object(browser, "BROWSERS", root / ".browsers"):
+                if browser.headless() is not None:
+                    break
+        else:
+            self.skipTest("no shared headless Chromium (shaft browser install)")
+        self.enterContext(mock.patch.object(browser, "BROWSERS", root / ".browsers"))
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        instance = self.root / "example"
+        self.enterContext(mock.patch.object(artifacts, "instance_root", return_value=instance))
+        self.enterContext(mock.patch.object(core, "SUP_DIR", self.root / "supervisor"))
+        self.addCleanup(artifacts._cache.clear)
+        self.folder = instance / "notes" / "artifacts" / "shopping"
+        self.folder.mkdir(parents=True)
+
+    def draw(self, html):
+        (self.folder / "index.html").write_text(html)
+        shown = artifacts.page("example", "shopping")
+        return page_draw.read(shown["html"], artifacts.state("example", "shopping"))
+
+    def assert_items(self, found):
+        self.assertEqual(found["items"], [{"text": "Milk", "done": False}, {"text": "Bread", "done": True}])
+
+    def test_list_drawn_from_data_and_state(self):
+        (self.folder / "data.json").write_text('["Milk", "Bread"]')
+        state = self.folder / "state.json"
+        state.write_text('{"checked":"Bread"}')
+        before = state.read_bytes(), state.stat().st_mtime_ns
+        self.assert_items(self.draw("""
+            <ul id="shopping"></ul>
+            <script>(async () => {
+                const checked = await SHAFT.state.get('checked');
+                await SHAFT.state.set('checked', 'Milk');
+                document.querySelector('#shopping').innerHTML = SHAFT_DATA.map(item =>
+                    `<li><input type="checkbox" ${checked === item ? 'checked' : ''}>${item}</li>`).join('');
+            })();</script>
+        """))
+        self.assertEqual((state.read_bytes(), state.stat().st_mtime_ns), before)
+
+    def test_filter_beside_list_is_not_an_item(self):
+        self.assert_items(self.draw("""
+            <label><input type="checkbox">Show finished</label>
+            <ul><li><input type="checkbox">Milk</li><li><input type="checkbox" checked>Bread</li></ul>
+        """))
+
+    def test_inline_filters_are_not_a_list(self):
+        found = self.draw("""
+            <label><input type="checkbox">Milk</label>
+            <label><input type="checkbox" checked>Bread</label>
+        """)
+        self.assertEqual(found["items"], [])
+
+    def test_stacked_labels_are_a_list(self):
+        self.assert_items(self.draw("""
+            <style>label { display: block; }</style>
+            <label><input type="checkbox">Milk</label>
+            <label><input type="checkbox" checked>Bread</label>
+        """))
+
+    def test_table_rows_are_a_list(self):
+        self.assert_items(self.draw("""
+            <table><tr><td><input type="checkbox"></td><td>Milk</td></tr>
+            <tr><td><input type="checkbox" checked></td><td>Bread</td></tr></table>
+        """))
+
+    def test_struck_through_list_item_is_finished(self):
+        self.assert_items(self.draw("<ul><li>Milk</li><li><s>Bread</s></li></ul>"))
+
+    def test_hidden_checkbox_in_a_visible_custom_row_counts(self):
+        self.assert_items(self.draw("""
+            <div role="list">
+                <div role="listitem"><input type="checkbox" hidden>Milk</div>
+                <div role="listitem"><input type="checkbox" hidden checked>Bread</div>
+            </div>
+        """))
+
+    def test_plain_text_omits_title_heading_and_buttons(self):
+        found = self.draw("""
+            <title>Shopping</title><h1>Shopping</h1>
+            <p>Milk and Bread.</p><button>Refresh</button>
+        """)
+        self.assertEqual(found, {"published": None, "text": "Milk and Bread.", "items": []})
+
+    def test_empty_page(self):
+        self.assertEqual(self.draw("<title>Shopping</title><body></body>"),
+                         {"published": None, "text": "", "items": []})
+
+    def test_widget_publication_is_captured(self):
+        found = self.draw('<script>SHAFT.widget({text: "Shopping"});</script><p>Milk</p>')
+        self.assertEqual(json.loads(found["published"]), {"text": "Shopping"})
+        self.assertFalse((self.folder / "widget.json").exists())
+
+    def test_alert_does_not_block_the_page(self):
+        found = self.draw('<script>alert("Shopping");</script><p>Milk</p>')
+        self.assertEqual(found["text"], "Milk")
+
+    def test_endless_loop_stops_at_deadline_and_cleans_up(self):
+        launched = []
+        popen = subprocess.Popen
+
+        def capture(*args, **kwargs):
+            proc = popen(*args, **kwargs)
+            launched.append((proc, kwargs["cwd"]))
+            return proc
+
+        with mock.patch.object(page_draw, "DEADLINE_S", 2), mock.patch.object(subprocess, "Popen", side_effect=capture):
+            start = time.monotonic()
+            with self.assertRaisesRegex(page_draw.NotDrawn, "the page took too long"):
+                self.draw("<script>while (true) {}</script>")
+            self.assertLess(time.monotonic() - start, 3)
+        (proc, folder), = launched
+        self.assertIsNotNone(proc.poll())
+        self.assertFalse(folder.exists())
+        # Descendants may take a moment to leave the killed process group.
+        until = time.monotonic() + 1
+        while True:
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                break
+            if time.monotonic() >= until:
+                self.fail("the browser process group survived the deadline")
+            time.sleep(0.01)
+
+    def test_raw_page_cannot_load_local_http_or_a_file_outside_its_folder(self):
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
+        requests = []
+
+        class ImageHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml")
+                self.end_headers()
+                self.wfile.write(svg)
+
+            def log_message(self, *_):
+                pass
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), ImageHandler))
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 1)
+        self.addCleanup(server.shutdown)
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/direct.svg")
+        response = conn.getresponse()
+        self.assertEqual((response.status, response.read()), (200, svg))
+
+        outside = self.root / "outside.svg"
+        outside.write_bytes(svg)
+        found = page_draw.read(f"""<!doctype html>
+            <p id="http">HTTP pending</p><p id="file">File pending</p>
+            <script>
+                function load(id, name, url) {{
+                    const status = document.getElementById(id);
+                    const image = new Image();
+                    image.onload = () => status.textContent = `${{name}} loaded`;
+                    image.onerror = () => status.textContent = `${{name}} blocked`;
+                    image.src = url;
+                    document.body.append(image);
+                }}
+                load('http', 'HTTP', 'http://127.0.0.1:{server.server_port}/page.svg');
+                load('file', 'File', '{outside.as_uri()}');
+            </script>
+        """, "{}")
+        self.assertEqual(found["text"], "HTTP blocked · File blocked")
+        self.assertEqual(requests, ["/direct.svg"])

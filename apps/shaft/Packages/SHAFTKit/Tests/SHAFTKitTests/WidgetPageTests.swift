@@ -148,6 +148,81 @@ struct WidgetPageTests {
         #expect(await f.loader.loadPage(Self.document) == .unavailable(.notReachable))
     }
 
+    @Test func oldServerJSONDecodesWithEmptyDoneItemsAndReason() async throws {
+        let f = Fixture { _ in
+            .json(200, #"{"kind":"artifact","title":"Shopping","text":"","items":["Milk"],"open":1,"done":2,"updated":null,"problem":""}"#)
+        }
+        defer { f.cleanUp() }
+        let page = try await f.server.client.widgetPage(Self.artifact)
+        #expect(page.title == "Shopping")
+        #expect(page.items == ["Milk"])
+        #expect(page.doneItems == [])
+        #expect(page.reason == "")
+    }
+
+    @Test func newServerJSONDecodesDoneItemsAndReasonAndRoundTripsOnDisk() async throws {
+        let f = Fixture { _ in
+            .json(200, #"""
+            {"kind":"artifact","title":"Shopping","text":"","items":["Milk"],
+             "done_items":["Bread"],"open":1,"done":1,"updated":null,"problem":"","reason":""}
+            """#)
+        }
+        defer { f.cleanUp() }
+        let now = Date.now
+        let expected = WidgetPage(kind: .artifact, title: "Shopping", text: "", items: ["Milk"],
+                                  doneItems: ["Bread"], open: 1, done: 1, updated: nil, problem: "", reason: "")
+        #expect(await f.loader.loadPage(Self.artifact, now: now) == .page(expected, fetchedAt: now, failure: nil))
+        #expect(f.loader.keptPage(Self.artifact) == expected)
+
+        for (offset, reason) in ["empty", "no_browser", "no_summary"].enumerated() {
+            f.server.setAnswer { _ in
+                .json(200, #"""
+                {"kind":"artifact","title":"Shopping","text":"","items":[],"done_items":[],
+                 "open":null,"done":null,"updated":null,"problem":"","reason":"\#(reason)"}
+                """#)
+            }
+            let later = now.addingTimeInterval(Double(offset + 1))
+            let emptyPage = WidgetPage(kind: .artifact, title: "Shopping", text: "", items: [],
+                                       doneItems: [], open: nil, done: nil, updated: nil, problem: "", reason: reason)
+            #expect(await f.loader.loadPage(Self.artifact, now: later) == .page(emptyPage, fetchedAt: later, failure: nil))
+            #expect(f.loader.keptPage(Self.artifact) == emptyPage)
+        }
+    }
+
+    @Test func unknownReasonIsToleratedAndKept() async throws {
+        let f = Fixture { _ in
+            .json(200, #"""
+            {"kind":"artifact","title":"Shopping","text":"","items":[],"done_items":[],
+             "open":null,"done":null,"updated":null,"problem":"","reason":"future_reason"}
+            """#)
+        }
+        defer { f.cleanUp() }
+        let now = Date.now
+        let expected = WidgetPage(kind: .artifact, title: "Shopping", text: "", items: [],
+                                  doneItems: [], open: nil, done: nil, updated: nil, problem: "", reason: "future_reason")
+        #expect(await f.loader.loadPage(Self.artifact, now: now) == .page(expected, fetchedAt: now, failure: nil))
+        #expect(f.loader.keptPage(Self.artifact) == expected)
+    }
+
+    @Test func oldKeptFileWithoutDoneItemsOrReasonStillShowsItsPage() async throws {
+        let f = Fixture { _ in throw StubServer.NetworkDown() }
+        defer { f.cleanUp() }
+        let credential = f.server.credential
+        let fetchedAt = Date(timeIntervalSinceReferenceDate: Date.now.timeIntervalSinceReferenceDate.rounded(.towardZero))
+        let bytes = Data(#"""
+        {"pairing":"\#(credential.baseURL.absoluteString) \#(credential.device)",
+         "pages":{"wisp/checklist":{"page":{"kind":"artifact","title":"Shopping","text":"","items":["Milk"],
+                                            "open":1,"done":2,"problem":""},
+                                    "fetchedAt":\#(fetchedAt.timeIntervalSinceReferenceDate)}}}
+        """#.utf8)
+        try bytes.write(to: f.file)
+        let expected = WidgetPage(kind: .artifact, title: "Shopping", text: "", items: ["Milk"],
+                                  doneItems: [], open: 1, done: 2, updated: nil, problem: "", reason: "")
+        #expect(f.loader.keptPage(Self.artifact) == expected)
+        #expect(await f.loader.loadPage(Self.artifact, now: fetchedAt.addingTimeInterval(60))
+                == .page(expected, fetchedAt: fetchedAt, failure: .notReachable))
+    }
+
     @Test func oldKeptFileDecodesAndKeepsItsSnapshotWhenAPageIsAdded() async throws {
         let f = Fixture()
         defer { f.cleanUp() }

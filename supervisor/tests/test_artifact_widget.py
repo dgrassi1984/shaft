@@ -2,15 +2,18 @@
 import json
 import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 from urllib.parse import quote
 
-from supervisor import apns, app_api, artifacts, docexport, docs, web_md
+from supervisor import apns, app_api, artifacts, browser, docexport, docs, page_draw, web_md
 from supervisor.tests import test_app_api
 
 
 class WidgetTest(test_app_api.AppTest):
     endpoint = "/app/v1/widget/wisp"
+    widget_url = endpoint + "?slug=wish"
     state_url = "/app/v1/artifacts/wisp/state?slug=wish"
 
     def setUp(self):
@@ -18,8 +21,13 @@ class WidgetTest(test_app_api.AppTest):
         self.root = self.inst / "wisp" / "notes"
         self.page = self.root / "artifacts" / "wish"
         self.page.mkdir(parents=True)
-        (self.page / "index.html").write_text("<title>Wishlist</title>")
+        self.index = self.page / "index.html"
+        self.index.write_text("<title>Wishlist</title>")
         self.file = self.page / "widget.json"
+        browsers = self.enterContext(TemporaryDirectory())
+        self.enterContext(mock.patch.object(browser, "BROWSERS", Path(browsers)))
+        artifacts._drawn.clear()
+        self.addCleanup(artifacts._drawn.clear)
         self.addCleanup(artifacts._cache.clear)
         apns.refresh_widgets.reset_mock()
 
@@ -28,6 +36,127 @@ class WidgetTest(test_app_api.AppTest):
         if not remove:
             data["json"] = json.dumps(summary)
         return self.api(self.state_url, "POST", data)
+
+    def save_checked(self, value):
+        return self.get(self.state_url, method="POST",
+                        data={"slug": "wish", "op": "set", "key": "checked", "json": json.dumps(value)})
+
+    @mock.patch.object(page_draw, "read", return_value={"items": [{"text": "Milk", "done": False},
+                                                                  {"text": "Bread", "done": True}]})
+    def test_page_without_widget_file_shows_the_drawn_list(self, read):
+        self.assertEqual(self.get(self.widget_url),
+                         {"kind": "artifact", "title": "Wishlist", "text": "", "items": ["Milk"],
+                          "done_items": ["Bread"], "open": 1, "done": 1,
+                          "updated": app_api.stamp(self.index.stat().st_mtime), "problem": "", "reason": ""})
+        read.assert_called_once()
+        self.assertEqual(read.call_args.args[1], "{}")
+        self.assertFalse(self.file.exists())
+
+    @mock.patch.object(page_draw, "read", return_value={"text": "Milk and Bread."})
+    def test_page_without_a_list_shows_text(self, read):
+        self.assertEqual(self.get(self.widget_url),
+                         {"kind": "artifact", "title": "Wishlist", "text": "Milk and Bread.", "items": [],
+                          "done_items": [], "open": None, "done": None,
+                          "updated": app_api.stamp(self.index.stat().st_mtime), "problem": "", "reason": ""})
+
+    @mock.patch.object(page_draw, "read")
+    def test_page_publication_wins_when_valid(self, read):
+        for published, expected in (('{"text":"Shopping"}', "Shopping"), ('{"text":1}', "Milk")):
+            with self.subTest(published=published):
+                artifacts._drawn.clear()
+                read.return_value = {"published": published, "text": "Milk"}
+                self.assertEqual(self.get(self.widget_url)["text"], expected)
+
+    def test_empty_page_and_document_and_page_without_a_browser(self):
+        self.assertEqual(self.get(self.widget_url)["reason"], "no_browser")
+        with mock.patch.object(page_draw, "read", return_value={"text": "", "items": []}):
+            self.assertEqual(self.get(self.widget_url)["reason"], "empty")
+        (self.root / "docs" / "shop.md").write_text("")
+        self.assertEqual(self.get(self.endpoint + "?path=shop.md")["reason"], "empty")
+
+    @mock.patch.object(page_draw, "read", side_effect=page_draw.NotDrawn("the page took too long"))
+    def test_failed_draw_returns_503_or_keeps_the_published_summary(self, read):
+        self.error(self.api(self.widget_url), 503, "not_drawn")
+        self.assertEqual(self.publish({"text": "Shopping"}).status, 200)
+        older = self.index.stat().st_mtime - 60
+        os.utime(self.file, (older, older))
+        self.assertEqual(self.get(self.widget_url)["text"], "Shopping")
+        self.assertEqual(read.call_count, 2)
+
+    @mock.patch.object(page_draw, "read")
+    def test_changed_page_replaces_old_summary_only_with_its_own_publication(self, read):
+        self.file.write_text('{"text":"Shopping"}')
+        before = self.file.stat()
+        self.index.write_text("<title>Wishlist</title><p>Milk</p>")
+        newer = before.st_mtime + 60
+        os.utime(self.index, (newer, newer))
+        read.return_value = {"text": "Milk"}
+        self.assertEqual(self.get(self.widget_url)["text"], "Shopping")
+        read.assert_called_once()
+        self.index.write_text("<title>Wishlist</title><p>Bread</p>")
+        os.utime(self.index, (newer + 60, newer + 60))
+        read.return_value = {"text": "Bread", "published": '{"text":"Milk and Bread"}'}
+        self.assertEqual(self.get(self.widget_url)["text"], "Milk and Bread")
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(self.file.read_text(), '{"text":"Shopping"}')
+        self.assertEqual(self.file.stat().st_mtime_ns, before.st_mtime_ns)
+
+    @mock.patch.object(page_draw, "read")
+    def test_newer_widget_file_skips_the_draw(self, read):
+        self.file.write_text('{"text":"Shopping"}')
+        newer = self.index.stat().st_mtime + 60
+        os.utime(self.file, (newer, newer))
+        self.assertEqual(self.get(self.widget_url)["text"], "Shopping")
+        read.assert_not_called()
+
+    @mock.patch.object(artifacts, "time")
+    @mock.patch.object(page_draw, "read", return_value={"text": "Milk"})
+    def test_draw_cache_expires_on_state_page_or_time_change(self, read, clock):
+        clock.monotonic.return_value = 10
+        self.get(self.widget_url)
+        self.get(self.widget_url)
+        read.assert_called_once()
+        self.save_checked(True)
+        self.get(self.widget_url)
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(json.loads(read.call_args.args[1]), {"checked": True})
+        self.index.write_text("<title>Wishlist</title><p>Bread</p>")
+        self.get(self.widget_url)
+        self.assertEqual(read.call_count, 3)
+        self.assertIn("<p>Bread</p>", read.call_args.args[0])
+        clock.monotonic.return_value += artifacts.DRAWN_S
+        self.get(self.widget_url)
+        self.assertEqual(read.call_count, 4)
+
+    @mock.patch.object(page_draw, "read", return_value={"text": "Milk"})
+    def test_saving_state_refreshes_widgets_after_a_draw(self, read):
+        other = self.page.parent / "shopping"
+        other.mkdir()
+        (other / "index.html").write_text("<title>Shopping</title>")
+        self.save_checked(False)
+        apns.refresh_widgets.assert_not_called()
+        self.get(self.widget_url)
+        self.get(self.state_url, method="POST",
+                 data={"slug": "shopping", "op": "set", "key": "checked", "json": "true"})
+        apns.refresh_widgets.assert_not_called()
+        self.save_checked(True)
+        apns.refresh_widgets.assert_called_once_with()
+
+    @mock.patch.object(page_draw, "read", return_value={"published": '{"text":"Milk"}'})
+    def test_widget_read_leaves_saved_state_alone(self, read):
+        state = self.page / "state.json"
+        self.get(self.widget_url)
+        self.assertFalse(state.exists())
+        self.save_checked(True)
+        before = state.read_bytes(), state.stat().st_mtime_ns
+        self.assertEqual(self.get(self.widget_url)["text"], "Milk")
+        self.assertEqual(json.loads(read.call_args.args[1]), {"checked": True})
+        self.assertEqual((state.read_bytes(), state.stat().st_mtime_ns), before)
+
+    def test_a_long_drawn_list_is_not_held_to_the_size_of_a_file(self):
+        rows = [{"text": "x" * 200, "done": False}] * 500
+        with mock.patch("supervisor.page_draw.read", return_value={"published": None, "items": rows, "text": ""}):
+            self.assertEqual(self.get(self.endpoint + "?slug=wish")["open"], 500)
 
     def test_page_publication_keeps_state_and_version_and_only_refreshes_on_change(self):
         self.get(self.state_url, method="POST", data={"slug": "wish", "op": "set", "key": "checked", "json": "true"})
@@ -48,7 +177,8 @@ class WidgetTest(test_app_api.AppTest):
         apns.refresh_widgets.assert_called_once_with()
         self.assertEqual(self.get(self.endpoint + "?slug=wish"),
                          {"kind": "artifact", "title": "Wishlist", "text": "Shopping today", "items": ["Milk"],
-                          "open": 1, "done": 1, "updated": app_api.stamp(self.file.stat().st_mtime), "problem": ""})
+                          "done_items": ["Bread"], "open": 1, "done": 1,
+                          "updated": app_api.stamp(self.file.stat().st_mtime), "problem": "", "reason": ""})
         after = artifacts.summary("wisp", "wish")
         self.assertEqual((after["version"], after["mtime"]), (before["version"], before["mtime"]))
         apns.refresh_widgets.reset_mock()
@@ -114,13 +244,14 @@ class WidgetTest(test_app_api.AppTest):
     def test_markdown_list_counts_every_item_and_uses_the_operator_title(self):
         doc = self.root / "docs" / "shop.md"
         doc.write_text("# Shopping\n\n- [x] Bread\n- [ ] **Milk**\n"
-                       + "".join(f"- [ ] Item {i}\n" for i in range(15)) + "+ [X] Butter\n")
+                       + "".join(f"- [ ] Item {i}\n- [x] Bread {i}\n" for i in range(15)))
         self.get("/app/v1/docs/wisp/rename", method="POST", data={"path": "shop.md", "title": "Groceries"})
         apns.refresh_widgets.assert_called_once_with()
         self.assertEqual(self.get(self.endpoint + "?path=shop.md"),
                          {"kind": "document", "title": "Groceries", "text": "",
-                          "items": ["Milk", *[f"Item {i}" for i in range(11)]], "open": 16, "done": 2,
-                          "updated": app_api.stamp(doc.stat().st_mtime), "problem": ""})
+                          "items": ["Milk", *[f"Item {i}" for i in range(11)]],
+                          "done_items": ["Bread", *[f"Bread {i}" for i in range(11)]], "open": 16, "done": 16,
+                          "updated": app_api.stamp(doc.stat().st_mtime), "problem": "", "reason": ""})
 
     def test_artifact_rename_and_delete_refresh_the_widget(self):
         self.get("/app/v1/artifacts/wisp/rename", method="POST", data={"slug": "wish", "title": "Groceries"})
@@ -157,7 +288,8 @@ class WidgetTest(test_app_api.AppTest):
                 url = self.endpoint + "?slug=" + slug
                 before = artifacts.summary("wisp", slug)
                 self.assertEqual(self.get(url), {"kind": "artifact", "title": title, "text": "", "items": [],
-                                                 "open": None, "done": None, "updated": None, "problem": ""})
+                                                 "done_items": [], "open": None, "done": None, "updated": None,
+                                                 "problem": "", "reason": "no_summary"})
                 path = self.page.parent / slug / "widget.json"
                 path.write_text('{"text":"Milk"}')
                 os.utime(path, (before["mtime"] + 60, before["mtime"] + 60))
