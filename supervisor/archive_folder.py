@@ -342,7 +342,7 @@ def _valid(value, kind: str) -> bool:
             return bool(datetime.fromisoformat(value))
         if kind in ("path", "folder"):                           # as stored, which docs' own checks would read again
             parts = value.split("/") if value or kind == "path" else []
-            return (len(parts) <= (4 if kind == "path" else 3) and all(map(docs.NAME.fullmatch, parts))
+            return (len(parts) <= docs.DEPTH - (kind == "folder") and all(map(docs.plain, parts))
                     and (kind == "folder" or value.endswith(".md")))
     except ValueError:
         return False

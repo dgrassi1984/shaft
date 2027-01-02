@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from datetime import datetime, timedelta
@@ -130,10 +131,10 @@ def records(name: str, now: datetime | None = None, since: datetime | None = Non
         paths = {att["path"] for att in attached if isinstance(att, dict) and isinstance(att.get("path"), str)} \
             if isinstance(attached, list) else set()
         text = row.get("text")
-        named = set(re.findall(r"(?<![\w/])notes/docs/[\w ./-]+?\.md(?![\w./-])", text)) if isinstance(text, str) else set()
+        named = set(re.findall(r"(?<![\w/])notes/docs/[\w ./-]+?\.md(?![\w./-])", unicodedata.normalize("NFC", text))) if isinstance(text, str) else set()
         for path in paths:
             marker = "notes/docs/"
-            named.add(path[path.index(marker):] if marker in path else path)
+            named.add(unicodedata.normalize("NFC", path[path.index(marker):] if marker in path else path))
         for doc in named:
             docs.setdefault(doc, []).append(row)
     for thread in comments:

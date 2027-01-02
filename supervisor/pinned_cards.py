@@ -67,7 +67,7 @@ def _pin_content(name, title, body, open, reopen, *, root=None):
             flags, is_expected = os.O_DIRECTORY, stat.S_ISDIR
         elif open.startswith(docs.DIR + "/"):
             rel = docs._rel(open)
-            if open != f"{docs.DIR}/{rel}" or not all(docs.NAME.fullmatch(part) for part in rel.split("/")):
+            if docs.nfc(open) != f"{docs.DIR}/{rel}":
                 raise ValueError()
             flags, is_expected = os.O_NONBLOCK, stat.S_ISREG
         else:

@@ -17,6 +17,7 @@ import re
 import stat
 import sys
 import time
+import unicodedata
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -28,7 +29,7 @@ from .core import TooBig, UnsafePath, _read_upto, config_lock, contained, instan
 
 DIR = "notes/docs"
 MAX_BYTES = 256 * 1024
-NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]*$")        # one path component: no hidden files, no separators
+DEPTH = 8                          # folders and file of a document's path
 
 
 class Refused(Exception):
@@ -39,23 +40,37 @@ class Missing(Refused):
     pass
 
 
+def nfc(text: str) -> str:
+    """Each accented letter as one character. macOS keeps a file's name as it was written, one character or a letter and its
+    accent, and finds the file by either: everything SHAFT keeps of a document goes by this one."""
+    return unicodedata.normalize("NFC", text)
+
+
+def plain(name: str) -> bool:
+    """Whether it may be one part of a document's path: letters of any alphabet, digits, space, . _ -, each letter as nfc()
+    has it. No hidden file, no separator."""
+    return name == nfc(name) and name[:1].isalnum() and all(c in " _.-" or unicodedata.category(c)[0] in "LMN" for c in name)
+
+
 def _rel(path: str) -> str:
-    """A document's path inside notes/docs/, checked: Markdown, plain names, no way out of the folder."""
-    p = str(path).strip().removeprefix(DIR + "/")
+    """A document's path inside notes/docs/, checked: Markdown, plain names, no way out of the folder. The one a document
+    goes by everywhere, however its name came (nfc)."""
+    p = nfc(str(path)).strip().removeprefix(DIR + "/")
     parts = p.split("/")
-    if not p.endswith(".md") or not all(NAME.fullmatch(x) and x not in (".", "..") for x in parts) or len(parts) > 4:
-        raise Refused(f"{path!r}: a document is a .md file under {DIR}/, named with letters, digits, space, . _ -")
+    if not p.endswith(".md") or not all(map(plain, parts)) or len(parts) > DEPTH:
+        raise Refused(f"{path!r}: a document is a .md file under {DIR}/, named with letters, digits, space, . _ -, "
+                      f"at most {DEPTH} levels deep")
     return p
 
 
 def folder(path: str) -> str:
     """A folder inside notes/docs/ ("" is notes/docs/ itself), checked as _rel checks a document's: a document in it
-    still fits the four levels."""
-    p = str(path).strip("/ \t\n")
+    still fits the levels."""
+    p = nfc(str(path)).strip("/ \t\n")
     p = "" if p == DIR else p.removeprefix(DIR + "/")
     parts = p.split("/") if p else []
-    if not all(NAME.fullmatch(x) and x not in (".", "..") for x in parts) or len(parts) > 3:
-        raise Refused(f"{path!r}: a folder under {DIR}/ is named with letters, digits, space, . _ -, at most 3 deep")
+    if not all(map(plain, parts)) or len(parts) >= DEPTH:
+        raise Refused(f"{path!r}: a folder under {DIR}/ is named with letters, digits, space, . _ -, at most {DEPTH - 1} deep")
     return p
 
 
@@ -403,9 +418,8 @@ def _listing(name: str, unreadable=None) -> list[dict]:
     out, found = [], set()
     names = display_names.names()
     for p in base.rglob("*.md") if base.is_dir() else []:
-        rel = p.relative_to(base).as_posix()
         try:
-            _rel(rel)
+            rel = _rel(p.relative_to(base).as_posix())
         except Refused:
             continue
         try:
