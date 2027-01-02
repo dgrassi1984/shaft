@@ -750,6 +750,7 @@ private func waitingReason(_ reason: String, fallback: String) -> String {
     switch reason {
     case "conflict": String(localized: "This text and another edit made in the meantime changed the same words.", table: "DocumentArchive")
     case "long": String(localized: "This text is larger than 256 KB.", table: "DocumentArchive")
+    case "costly": String(localized: "Comparing this text with the edits made in the meantime takes too long.", table: "DocumentArchive")
     case "long_together": String(localized: "Combining this text with the edits made in the meantime would exceed 256 KB.", table: "DocumentArchive")
     case "empty": String(localized: "This text is empty.", table: "DocumentArchive")
     case "not_text": String(localized: "The file does not contain valid UTF-8 text.", table: "DocumentArchive")

@@ -754,7 +754,7 @@ shaft archive sections
 shaft archive section TITLE
 shaft archive section SECTION TITLE
 shaft archive section SECTION --off
-shaft archive move ID SECTION [--yes]
+shaft archive move ID SECTION [--yes --seen TOKEN]
 shaft archive show|versions ID [N]
 shaft archive trash|untrash ID
 shaft archive delete ID --yes

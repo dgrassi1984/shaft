@@ -1837,7 +1837,7 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 | `dir` | str | `"notes/docs"` |
 | `max_bytes` | int | 262144: a larger document can only be downloaded (§10.3) |
 | `can_rename` | bool | true: the operator can name a document (§10.5.3); absent from an older server |
-| `archive` | object | `{"docs": {"<path>": "<document id>"}, "folders": [path]}`: which of these documents are in the archive (§10.15) and which folders are kept (`""` is all of `notes/docs/`); `null` when the archive cannot be read now; absent from an older server. Offer the archive only when it is there |
+| `archive` | object | `{"docs": {"<path>": "<document id>"}, "folders": [path], "readers": [{instance, level, via}]}`: which of these documents are in the archive (§10.15), which folders are kept (`""` is all of `notes/docs/`), and which other instances see at once what enters from a kept folder: name them before keeping one. `readers` is absent from older servers; `null` when the archive cannot be read now; absent from an older server. Offer the archive only when it is there |
 | `docs` | list | `{path, title, bytes, mtime, sha, too_big, open_comments, in_chat, comments_rev, favorite, pinned, changed}` |
 | `path` | str | |
 | `title` | str | the operator's name, else the file name with its extension; absent on an older server |
@@ -2151,7 +2151,7 @@ A `document`:
 | `moved_to` | str or null | with `gone`: a file with the same text that is not in the archive. Offer `moved` below |
 | `problem` | str or null | why its latest changes are not in, to show as it is |
 | `leads` | bool | the archive's version counts, and the file is the instance's copy |
-| `waiting` | list | `{id, at, why, reason, by}`: texts for the operator to take or discard. `by` names the contributing instance, or is empty for the document's own instance. `why` is readable text. `reason` is a key to say it in the app's own language: `conflict`, `long`, `long_together`, `empty`, `not_text`, `older`, `alone`, `stopped`, `late`, `deleted`, `restored`, `unwritten`, `first`, `asks`, `follows`. They are in no backup and no export |
+| `waiting` | list | `{id, at, why, reason, by}`: texts for the operator to take or discard. `by` names the contributing instance, or is empty for the document's own instance. `why` is readable text. `reason` is a key to say it in the app's own language: `conflict`, `costly`, `long`, `long_together`, `empty`, `not_text`, `older`, `alone`, `stopped`, `late`, `deleted`, `restored`, `unwritten`, `first`, `asks`, `follows`. They are in no backup and no export |
 | `trashed` | str or null | since when it is in the trash. Show these apart |
 | `added`, `at` | str | when it entered; when its last version was made |
 | `by` | str | who made the last version: `operator` or an instance name |
@@ -3437,7 +3437,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `calendar` | [{`account`, `calendar`, `name`, `write`: bool}] | calendars by id, with their title when granted |
 | `drive` | [{`account`, `reach`}] | `reach` `own` or `all` |
 | `docs` | [{`account`, `file`, `name`}] | Google Docs the instance may read and propose changes to. `file` is the Google document ID. |
-| `archive` | {`all`, `sections`: [{`id`, `title`, `level`}]} or null | Document archive grants (§10.15). `all` and each `level` give the grant made for that scope, or null if none. The whole field is null while access cannot be read and absent on older servers. |
+| `archive` | {`all`, `sections`: [{`id`, `title`, `level`, `keeps`}]} or null | Document archive grants (§10.15). `keeps` lists the kept folders whose new documents enter that section by themselves (`""` is all of `notes/docs/`), so whoever gets access sees them at once: say so before giving it. `all` and each `level` give the grant made for that scope, or null if none. The whole field is null while access cannot be read and absent on older servers. |
 | `chat` | [{`account`, `send`: bool, `signed`: bool}] | Google Chat accounts; `send`: it may write drafts the operator sends as himself (`gchat_draft`); `signed`: posts open with the instance's signature |
 | `messengers` | [{`app`, `name`, `state`, `problem`: str or null, `all`: bool, `chats`: [{`id`, `name`}]}] | Signal and WhatsApp on the server's Mac. `app`: `signal` or `whatsapp`; `state`: `ready`, `absent` (not set up there), `needs-app`, `needs-disk-access`, `needs-keychain`, `timeout` or `failed`; `problem`: what to do, in words, null when ready; `all`: every conversation is granted; `chats`: the conversations granted one by one, as named then |
 | `meetings` | [{`account`}] (optional) | Accounts whose published meeting transcripts the instance may read. Omitted when there are no filed-account grants. |

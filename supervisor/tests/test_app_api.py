@@ -2675,7 +2675,7 @@ class DocsTest(AppTest):
         self.doc("plan.md", "# Plan\n")
         self.doc("q4/notes.md", "notes\n")
         self.assertEqual(self.get("/app/v1/archive")["documents"], [])
-        self.assertEqual(self.get("/app/v1/docs/wisp")["archive"], {"docs": {}, "folders": []})
+        self.assertEqual(self.get("/app/v1/docs/wisp")["archive"], {"docs": {}, "folders": [], "readers": []})
         doc = post("add", {"instance": "wisp", "path": "plan.md"})["id"]
         self.assertEqual(self.get("/app/v1/docs/wisp")["archive"]["docs"], {"plan.md": doc})
         text = self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"]
@@ -2796,6 +2796,10 @@ class DocsTest(AppTest):
         [waits] = listed()["waiting"]
         one = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
         self.assertEqual(one["taken"], "hers\n\nb\n\nc\n\nmine\n")          # what is shown before it is taken is what it makes
+        with mock.patch.object(doc_lead, "MERGE_S", -1):            # past the limit it is read or discarded only
+            late = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
+            self.assertEqual((late["can_accept"], late["taken"], late["text"]), (False, None, one["text"]))
+            self.error(act({"action": "accept", "waiting": waits["id"], "sha": late["sha"]}), 409, "refused")
         post({"id": doc, "action": "accept", "waiting": waits["id"], "sha": one["sha"]})
         self.assertEqual(self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"], one["taken"])
         long = "x" * (docs.MAX_BYTES * 2 // 3) + "\n"

@@ -106,9 +106,22 @@ def everyone() -> dict[str, dict[str, str]]:
 
 
 def access(name: str) -> dict:
-    """For the operator: {"all": level or None, "sections": [{id, title, level or None}]}."""
-    held = rights(name)
-    return {"all": held.get(ALL), "sections": [{"id": s["id"], "title": s["title"], "level": held.get(s["id"])} for s in sections()]}
+    """For the operator: {"all": level or None, "sections": [{id, title, level or None, keeps}]}. `keeps`: the folders whose
+    new documents enter it by themselves, and are seen at once by whoever sees it."""
+    held, keeps = rights(name), {}
+    with archive._db() as db:
+        for ident, path in db.execute("SELECT s.id, f.path FROM section s JOIN folder f ON f.generation=s.generation ORDER BY f.path"):
+            keeps.setdefault(ident, []).append(path)
+    return {"all": held.get(ALL), "sections": [
+        {"id": s["id"], "title": s["title"], "level": held.get(s["id"]), "keeps": keeps.get(s["id"], [])} for s in sections()]}
+
+
+def sees_new(name: str) -> list[dict]:
+    """Which other instances see what enters by itself from this one's folders, as readers()."""
+    gen = archive.generation(name)
+    with archive._db() as db:
+        own = db.execute("SELECT id FROM section WHERE generation=?", (gen,)).fetchone() if gen else None
+    return [r for r in readers(everyone(), own[0] if own else "") if r["instance"] != name]
 
 
 # -- sections ---------------------------------------------------------------------------------------------------------
@@ -219,15 +232,17 @@ _SEEN = """SELECT d.id, d.title, d.section, s.title, b.instance, b.generation, b
     JOIN section s ON s.id=d.section JOIN binding b ON b.doc=d.id WHERE d.trashed IS NULL"""
 
 
-def _seen(db, held: dict[str, str]) -> list[tuple]:
+def _seen(db, name: str, held: dict[str, str]) -> list[tuple]:
     """The documents it may read, and only those: nothing else here asks the archive for documents."""
+    if rights(name) != held:                                     # a backup took the archive's place since the call began
+        raise NotVisible(NOT_VISIBLE)
     if ALL in held:
         return db.execute(_SEEN).fetchall()
     return db.execute(f"{_SEEN} AND d.section IN (SELECT value FROM json_each(?))", (json.dumps(list(held)),)).fetchall()
 
 
-def _one(db, held: dict[str, str], doc) -> tuple:
-    row = next((r for r in _seen(db, held) if r[0] == doc), None) if isinstance(doc, str) else None
+def _one(db, name: str, held: dict[str, str], doc) -> tuple:
+    row = next((r for r in _seen(db, name, held) if r[0] == doc), None) if isinstance(doc, str) else None
     if row is None or archive._head(db, doc) is None:
         raise NotVisible(NOT_VISIBLE)
     return row
@@ -251,7 +266,7 @@ def find(name: str, text: str = "", section: str = "", since: str = "", cursor: 
     phrase = " ".join(words)
     found = []
     with _reading(name) as held, archive._db() as db:
-        for doc, title, _, place, owner, *_ in _seen(db, held):
+        for doc, title, _, place, owner, *_ in _seen(db, name, held):
             if (head := archive._head(db, doc)) is None or head[3] < after \
                     or section and section.casefold() != place.casefold():
                 continue
@@ -299,10 +314,10 @@ def read(name: str, doc, page=1, version="") -> str:
         raise ValueError("page is a number and version a string")
     with _reading(name) as held:
         with archive._db() as db:
-            _one(db, held, doc)
+            _one(db, name, held, doc)
         archive._catch_up(doc)
         with archive._db() as db:
-            _, title, section, place, owner, *_ = _one(db, held, doc)
+            _, title, section, place, owner, *_ = _one(db, name, held, doc)
             n, sha, author, at, _ = archive._head(db, doc)
             mark = _mark(doc, n, sha, archive.generation(name))
             if version and version != mark:
@@ -344,7 +359,7 @@ def save(name: str, doc, version, edits) -> str:
     from . import doc_lead
     with _reading(name) as held:
         with archive._db() as db:
-            _, title, section, _, owner, gen, rel = _one(db, held, doc)
+            _, title, section, _, owner, gen, rel = _one(db, name, held, doc)
             _may_change(held, section)
             epoch, = db.execute("SELECT epoch FROM binding WHERE doc=?", (doc,)).fetchone()
             mine = archive.generation(name)
@@ -359,7 +374,7 @@ def save(name: str, doc, version, edits) -> str:
         def level() -> str:
             """Again, where nothing can move the document any more."""
             with archive._db() as db:
-                return _may_change(held, _one(db, held, doc)[2])
+                return _may_change(held, _one(db, name, held, doc)[2])
         try:
             done = doc_lead.contribute(owner, gen, rel, doc, data, base[1], base[2], name, level)
         except doc_lead.NotTaken:

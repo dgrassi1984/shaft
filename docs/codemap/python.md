@@ -91,7 +91,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/doc_lead.py` | `Unsettled`, `Changed`, `Damaged`, `Writer`, `NotTaken` | `leading`, `head`, `put_in_place`, `keep_unknown`, `writer`, `writing`, `publish`, `contribute`, `deciding`, `propose`, `proposals`, `adopt`, `waiting`, `states`, `place`, `proposal_text`, `accept`, `taken`, `seen`, `discard`, `lead`, `release`, `released`, `write`, `remove`, `end_all`, `ended`, `purged`, `given_up`, `forget`, `sweep` |
 | `supervisor/doc_search.py` | — | `forget`, `search` |
 | `supervisor/docexport.py` | `ConversionError` | `docx` |
-| `supervisor/docs.py` | `Refused`, `Missing`, `TooMuch` | `folder`, `sha`, `changes`, `merge3`, `read`, `read_bytes`, `sharing_source`, `raw`, `raw_copy`, `shown_title`, `rename`, `forget_title`, `digest`, `listing`, `snapshot`, `changed`, `going`, `staying`, `write`, `remove`, `command` |
+| `supervisor/docs.py` | `Refused`, `Missing`, `TooMuch` | `folder`, `sha`, `in_time`, `changes`, `merge3`, `read`, `read_bytes`, `sharing_source`, `raw`, `raw_copy`, `shown_title`, `rename`, `forget_title`, `digest`, `listing`, `snapshot`, `changed`, `going`, `staying`, `write`, `remove`, `command` |
 | `supervisor/docs_card.py` | `Unknown` | `card_text`, `propose`, `of_message`, `apply`, `decline`, `said`, `told`, `shown` |
 | `supervisor/drive_presets.py` | `Missing` | `presets` |
 | `supervisor/drive_proposals.py` | — | `command` |

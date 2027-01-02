@@ -408,6 +408,68 @@ class SaveTest(AccessTest):
         self.assertEqual(len(self.waiting()), 3)
 
 
+    def test_the_same_text_made_of_a_later_version_is_another_question(self):
+        """Bug guarded: it was dropped as a double of the first, and the instance was told that it waits."""
+        self.grant("propose")
+        self.change("two", "TWO")
+        self.doc("one\n\nTWO!\n\nthree\n")
+        archive.sync("wisp")
+        for _ in range(2):
+            self.assertIn("waits", self.change("TWO!", "TWO")["result"])
+        self.assertEqual([t for t, *_ in self.waiting()], ["one\n\nTWO\n\nthree\n"] * 2)
+
+    def test_a_save_that_waited_for_the_writers_end_changes_nothing(self):
+        """Bug guarded: the generation was read before its lock was had, so the save went on with the one that was gone."""
+        self.lead()
+        self.grant("propose")
+        mark, real, done = self.version(), archive._retire, []
+        late = threading.Thread(target=lambda: done.append(self.change(version=mark)))
+
+        def retire(*args):
+            late.start()
+            late.join(0.5)                                         # it has asked for the lock that is held here
+            return real(*args)
+        with mock.patch.object(archive, "_retire", retire):
+            archive.retire("wisp")
+        late.join(20)
+        self.assertIn("was deleted", done[0]["error"])
+        self.assertEqual(list((archive._root() / "proposals").rglob("*.json")), [])
+
+    def test_a_text_that_came_after_the_agreement_stops_the_delete(self):
+        """Bug guarded: it waited beside one that the operator had agreed to lose, and went with it."""
+        self.grant("propose")
+        self.change(new="first")
+        agreed, real = archive.token(archive.unsaved("wisp")), archive.settle
+
+        def settle(*args):
+            found = real(*args)
+            self.change(new="second")
+            return found
+        with mock.patch.object(archive, "settle", settle), self.assertRaises(archive.Unsaved):
+            archive.retire("wisp", agreed)
+        self.assertEqual(len(self.waiting()), 2)
+
+    def test_a_call_that_began_before_a_restore_sees_nothing_of_what_came_back(self):
+        self.grant("read", aa.ALL)
+        with aa._reading("moth") as held:
+            archive.restore(archive.backup())
+            with archive._db() as db, self.assertRaises(aa.NotVisible):
+                aa._seen(db, "moth", held)
+
+    def test_it_says_what_enters_by_itself_and_who_sees_it_at_once(self):
+        self.assertEqual([s["keeps"] for s in aa.access("moth")["sections"]], [[]])
+        archive.keep_folder("wisp", "reports", True)
+        self.assertEqual([s["keeps"] for s in aa.access("moth")["sections"]], [["reports"]])
+        self.assertEqual(aa.sees_new("wisp"), [])
+        self.grant()
+        self.grant("read", name="wisp")
+        self.assertEqual(aa.sees_new("wisp"), [{"instance": "moth", "level": "read", "via": "section"}])
+        self.instance("newt")
+        self.assertEqual(aa.sees_new("newt"), [])                  # without a section yet, only who sees everything
+        self.grant("propose", aa.ALL)
+        self.assertEqual(aa.sees_new("newt"), [{"instance": "moth", "level": "propose", "via": "all"}])
+
+
 class SectionTest(AccessTest):
     def test_a_move_says_who_gains_and_loses_and_that_the_writer_keeps_its_file(self):
         self.instance("newt")
@@ -452,6 +514,7 @@ class SectionTest(AccessTest):
     def test_a_moved_document_goes_through_an_export_and_back(self):
         there = aa.create_section("There")
         aa.move(self.id, there, aa.move_preview(self.id, there)["token"])
+        empty = aa.create_section("Empty")
         self.grant("read", there)
         out = self.base / "out"
         with contextlib.redirect_stdout(io.StringIO()):
@@ -460,7 +523,7 @@ class SectionTest(AccessTest):
             [folder] = [p.parent for p in out.rglob("manifest.json")]
             archive.command("restore", [str(folder)], yes=True)
         self.assertEqual((aa.rights("moth"), self.one(self.id)["section"]), ({}, there))
-        self.assertIn("There", [s["title"] for s in aa.sections()])
+        self.assertEqual({s["id"] for s in aa.sections()}, {there, empty, self.sec})      # as after a backup
 
     def test_the_operators_commands(self):
         def run(action, *args, **kw):
@@ -474,9 +537,16 @@ class SectionTest(AccessTest):
         with contextlib.redirect_stderr(io.StringIO()) as told:
             run("access", "moth", there)
             self.assertIn("wisp wrote it and keeps its file", run("move", self.id, there))
-        self.assertEqual(told.getvalue().splitlines(), ["say what it may do: read, propose, write or off",
-                                                        "this moves 'plan.md' to There: add --yes"])
-        self.assertIn("moved", run("move", self.id, there, yes=True))
+            first, asked = told.getvalue().splitlines()
+            self.assertEqual(first, "say what it may do: read, propose, write or off")
+            self.assertTrue(asked.startswith(f"to move 'plan.md' to There as said here: shaft archive move {self.id} {there} --yes --seen "))
+            self.grant("write", there)                             # who sees it changed since
+            run("move", self.id, there, yes=True, seen=asked.split()[-1])
+            run("move", self.id, there, yes=True)
+            self.assertEqual(self.one(self.id)["section"], self.sec)
+            *_, late, _ = told.getvalue().splitlines()
+            self.assertIn("changed since you looked", late)
+        self.assertIn("moved", run("move", self.id, there, yes=True, seen=late.split()[-1]))
         self.assertIn("renamed", run("section", there, "Here"))
         self.assertIn("deleted", run("section", self.sec, off=True))
         self.assertIn("later: no", run("access", "moth", "all", "off"))

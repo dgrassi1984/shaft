@@ -2367,9 +2367,9 @@ def _docs(req: Request, n: str) -> Response:
         log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
         counts, revs = {}, {}
     starred, pinned = set(doc_favorites.favorites(n)), order.pinned_docs(n)
-    from . import archive
+    from . import archive, archive_access
     try:
-        kept = {"docs": archive.ids(n), "folders": archive.folders(n)}
+        kept = {"docs": archive.ids(n), "folders": archive.folders(n), "readers": archive_access.sees_new(n)}
     except (Exception, SystemExit) as e:          # nor the archive
         log(f"app api: the archive: {type(e).__name__}: {e}")
         kept = None
@@ -2532,7 +2532,10 @@ def _archive_waiting(req: Request) -> Response:
             raise Refusal(404, "not_found", "That text no longer waits for you.")
         text, sha = docs.read(name, rel)
         data = doc_lead.proposal_text(name, pid)
-        merged = None if doc_lead._unfit(data) else doc_lead.taken(name, one, data.decode(), text)[0]
+        try:
+            merged = None if doc_lead._unfit(data) else doc_lead.taken(name, one, data.decode(), text)[0]
+        except docs.TooMuch:                                     # read or discarded only
+            merged = None
         if merged is not None and doc_lead._unfit(merged.encode()):      # the two together are too long, say
             merged = None
         return _json(200, {"id": pid, "at": stamp(one["at"]), "why": one["why"], "reason": one["reason"], "by": one["by"],
