@@ -370,10 +370,15 @@ private final class DemoState: @unchecked Sendable {
     private var calendarMuted: Set<String> = []
     private var eventStart: Date { now.addingTimeInterval(2 * 3600) }
     private var eventEnd: Date { eventStart.addingTimeInterval(3600) }
-    private var archiveSections = ["sec_notes": "Notes", "sec_reference": "Reference"]
+    private var archiveSections = ["sec_notes": "Notes", "sec_reference": "Reference", "sec_tundra": "Tundra"]
     private var archiveGrants: [String: [String: ArchiveLevel]] = [:]
+    private var archiveEverything: Set<String> = []
+    private var archiveOut: [String: [String: Set<String>]] = [:]
+    private var archiveTaken: Set<String> = ["ada"]
+    private var archiveTrashed: [String: String] = [:]
+    private let archivePaths = ["ada": "field-notes.md", "tundra": DemoData.businessPlanPath]
     private var archiveDocumentSection = "sec_notes"
-    private var archiveFolders: [String] = []
+    private var archiveFolders: [String: Set<String>] = [:]
     private var archiveWaiting = true
     private var askFirstEnabled: Set<String> = []
     private static let sampleAllowanceID = "a-0123456789ab"
@@ -1567,7 +1572,7 @@ private final class DemoState: @unchecked Sendable {
     private func archiveReaders(_ section: String?) -> [[String: String]] {
         let levels = ArchiveLevel.allCases.reversed()
         return names.compactMap { name in
-            let all = archiveGrants[name]?["*"]
+            let all = isPrivateArchiveSection(section) && !archiveEverything.contains(name) ? nil : archiveGrants[name]?["*"]
             let direct = section.flatMap { archiveGrants[name]?[$0] }
             guard let level = levels.first(where: { $0 == all || $0 == direct }) else { return nil }
             var reader = ["instance": name, "level": level.rawValue]
@@ -1576,21 +1581,86 @@ private final class DemoState: @unchecked Sendable {
         }
     }
 
+    private func isPrivateArchiveSection(_ section: String?) -> Bool {
+        section == "sec_notes" || section == "sec_tundra"
+    }
+
+    private func archiveSource(_ section: String) -> String? {
+        switch section {
+        case "sec_notes": "ada"
+        case "sec_tundra": "tundra"
+        default: nil
+        }
+    }
+
+    private func archiveID(_ name: String) -> String {
+        name == "ada" ? "doc_field_notes" : "doc_business_plan"
+    }
+
     private func archiveAccessJSON(_ name: String) -> [String: Any] {
         let grants = archiveGrants[name, default: [:]]
         return ["all": grants["*"].map { $0.rawValue as Any } ?? NSNull(),
+                "everything": archiveEverything.contains(name),
+                "covers": names.sorted().map { ["instance": $0, "documents": archiveTaken.contains($0) ? 1 : 0] as [String: Any] },
                 "sections": archiveSections.keys.sorted().map { id -> [String: Any] in
                     ["id": id, "title": archiveSections[id]!,
                      "level": grants[id].map { $0.rawValue as Any } ?? NSNull(),
-                     "keeps": id == "sec_notes" ? archiveFolders : []]
+                     "private": isPrivateArchiveSection(id),
+                     "keeps": archiveSource(id).map { archiveEnteringFolders($0) } ?? []]
                 }]
     }
 
+    private func archiveRules(_ name: String) -> [[String: String]] {
+        archiveOut[name, default: [:]].sorted { $0.key < $1.key }.flatMap { kind, paths in
+            paths.sorted().map { ["kind": kind, "path": $0] }
+        }
+    }
+
+    private func archiveEnteringFolders(_ name: String) -> [String] {
+        archiveFolders[name, default: []].union([""]).filter { archiveFolderEnters(name, $0) }.sorted()
+    }
+
+    private func archiveFolderEnters(_ name: String, _ path: String) -> Bool {
+        var folder = path
+        while true {
+            if archiveOut[name]?["folder"]?.contains(folder) == true { return false }
+            if archiveFolders[name]?.contains(folder) == true || folder.isEmpty { return true }
+            folder = folder.lastIndex(of: "/").map { String(folder[..<$0]) } ?? ""
+        }
+    }
+
+    private func archiveDocumentEnters(_ name: String, _ path: String) -> Bool {
+        let folder = path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
+        return archiveOut[name]?["document"]?.contains(path) != true && archiveFolderEnters(name, folder)
+    }
+
     private func archiveMembershipJSON(_ name: String) -> [String: Any] {
-        let ownsSection = name == "ada" && archiveSections["sec_notes"] != nil
-        let readers = archiveReaders(ownsSection ? "sec_notes" : "").filter { $0["instance"] != name }
-        return ["docs": name == "ada" ? ["field-notes.md": "doc_field_notes"] : [:],
-                "folders": ownsSection ? archiveFolders : [], "readers": readers]
+        let section = archiveSections.keys.first { archiveSource($0) == name } ?? ""
+        let readers = archiveReaders(section).filter { $0["instance"] != name }
+        let docs = archivePaths[name].flatMap { archiveTaken.contains(name) ? [$0: archiveID(name)] : nil }
+        return ["docs": docs ?? [:], "folders": archiveFolders[name, default: []].sorted(), "readers": readers,
+                "by_itself": true, "left_out": archiveRules(name)]
+    }
+
+    private func archiveIntakeJSON() -> [String: Any] {
+        let rows = names.map { name -> [String: Any] in
+            let path = archivePaths[name]
+            let archived = archiveTaken.contains(name)
+            var waiting = 0
+            var out: [[String: String]] = []
+            if let path, !archived {
+                if archiveTrashed[name] != nil || !archiveDocumentEnters(name, path) {
+                    out.append(["path": path, "title": documentTitle(name, path) ?? path,
+                                "why": archiveTrashed[name] == nil ? "left_out" : "trash"])
+                } else {
+                    waiting = 1
+                }
+            }
+            return ["instance": name, "documents": path == nil ? 0 : 1, "archived": archived ? 1 : 0,
+                    "waiting": waiting, "enters": archiveFolderEnters(name, ""),
+                    "out": out, "left_out": archiveRules(name)]
+        }
+        return ["on": true, "instances": rows]
     }
 
     private func setDemoArchiveAccess(_ name: String, json: [String: Any]) -> DemoResponse {
@@ -1607,44 +1677,100 @@ private final class DemoState: @unchecked Sendable {
             return .error(400, code: "bad_request", message: "Choose an archive access level.")
         }
         archiveGrants[name, default: [:]][section ?? "*"] = level
+        if all {
+            if level != nil, json["everything"] as? Bool == true { archiveEverything.insert(name) }
+            else { archiveEverything.remove(name) }
+        }
         return .json(accessJSON(name))
     }
 
     private func archiveResponse(_ method: String, route: [String], query: [URLQueryItem],
                                  json: [String: Any]) -> DemoResponse {
         func value(_ key: String) -> String? { query.first { $0.name == key }?.value }
-        let id = "doc_field_notes"
+        let id = archiveID("ada")
         let stamp = DemoData.stamp(now)
-        let text = DemoData.document
         let waiting = ["id": "waiting_example", "at": stamp, "by": "wisp", "why": "Another instance proposed a change.",
                        "reason": "asks"]
-        let documentTitle = documentTitles["ada"] ?? "Field notes"
-        let doc: [String: Any] = ["id": id, "section": archiveDocumentSection, "title": documentTitle,
-                                  "instance": "ada", "path": "field-notes.md", "file": "there",
-                                  "added": stamp, "at": stamp, "by": "ada", "sha": DemoData.documentSHA,
-                                  "bytes": text.utf8.count, "versions": 1, "open_comments": 0,
-                                  "waiting": archiveWaiting ? [waiting] : []]
+        let notesTitle = documentTitles["ada"] ?? "Field notes"
+        func document(_ name: String, path: String) -> [String: Any] {
+            let notes = name == "ada"
+            let text = notes ? DemoData.document : DemoData.businessPlanCurrent
+            return ["id": archiveID(name), "section": notes ? archiveDocumentSection : "sec_tundra",
+                    "title": documentTitle(name, path) ?? path, "instance": name, "path": path, "file": "there",
+                    "added": stamp, "at": stamp, "by": name, "sha": notes ? DemoData.documentSHA : DemoData.businessPlanSHA,
+                    "bytes": text.utf8.count, "versions": 1, "open_comments": 0,
+                    "trashed": archiveTrashed[name].map { $0 as Any } ?? NSNull(),
+                    "waiting": notes && archiveWaiting ? [waiting] : []]
+        }
         switch (method, route) {
         case ("GET", []):
             let sections = archiveSections.keys.sorted().map { section -> [String: Any] in
-                let owner: String? = section == "sec_notes" ? "ada" : nil
+                let owner = archiveSource(section)
                 return ["id": section, "title": archiveSections[section]!, "instance": owner.map { $0 as Any } ?? NSNull(),
-                        "own": owner == nil, "readers": archiveReaders(section)]
+                        "own": owner == nil, "private": isPrivateArchiveSection(section), "readers": archiveReaders(section)]
             }
-            let folders = archiveFolders.isEmpty ? [:] : ["ada": archiveFolders]
-            return .json(["can_share": true, "readers": archiveReaders(nil), "sections": sections,
-                          "documents": [doc], "folders": folders, "backup": ["at": NSNull(), "kept": 0, "bytes": text.utf8.count]])
+            let folders = Dictionary(uniqueKeysWithValues: names.map { name in
+                (name, archiveSections.keys.contains { archiveSource($0) == name } ? archiveEnteringFolders(name) : [])
+            })
+            let readers = archiveReaders(nil).map { reader -> [String: Any] in
+                var row = reader.mapValues { $0 as Any }
+                row["everything"] = reader["instance"].map { archiveEverything.contains($0) } ?? false
+                return row
+            }
+            let docs = archivePaths.sorted { $0.key < $1.key }.compactMap { name, path in
+                archiveTaken.contains(name) || archiveTrashed[name] != nil ? document(name, path: path) : nil
+            }
+            return .json(["can_share": true, "can_leave_out": true, "readers": readers, "sections": sections,
+                          "documents": docs, "folders": folders,
+                          "backup": ["at": NSNull(), "kept": 0, "bytes": DemoData.document.utf8.count]])
+        case ("GET", ["intake"]):
+            let state = archiveIntakeJSON()
+            for (name, path) in archivePaths where archiveTrashed[name] == nil && archiveDocumentEnters(name, path) {
+                archiveTaken.insert(name)
+            }
+            return .json(state)
+        case ("POST", ["intake"]):
+            guard let name = json["instance"] as? String, names.contains(name),
+                  let kind = json["kind"] as? String, kind == "folder" || kind == "document",
+                  let path = json["path"] as? String, let out = json["out"] as? Bool else { return .unavailable }
+            let wasOut = archiveOut[name]?[kind] ?? []
+            archiveOut[name, default: [:]][kind] = out ? wasOut.union([path]) : wasOut.subtracting([path])
+            if kind == "folder" {
+                if out {
+                    archiveFolders[name] = archiveFolders[name]?.filter {
+                        $0 != path && !path.isEmpty && !$0.hasPrefix(path + "/")
+                    }
+                } else if !archiveFolderEnters(name, path) {
+                    archiveFolders[name, default: []].insert(path)
+                }
+            }
+            let matches = archivePaths[name].map {
+                kind == "document" ? $0 == path : path.isEmpty || $0.hasPrefix(path + "/")
+            } == true
+            let trashed = out && json["trash"] as? Bool == true && matches && archiveTaken.remove(name) != nil
+            if trashed { archiveTrashed[name] = stamp }
+            var state = archiveIntakeJSON()
+            state["trashed"] = trashed ? 1 : 0
+            return .json(state)
+        case ("POST", ["add"]):
+            guard let name = json["instance"] as? String, let path = json["path"] as? String,
+                  archivePaths[name] == path else { return .unavailable }
+            archiveTaken.insert(name)
+            archiveOut[name]?["document"]?.remove(path)
+            archiveTrashed[name] = nil
+            return .json(["id": archiveID(name)])
         case ("POST", ["folder"]) where json["instance"] as? String == "ada" && archiveSections["sec_notes"] != nil:
             guard let folder = json["folder"] as? String, let keep = json["keep"] as? Bool else { return .unavailable }
-            archiveFolders.removeAll { $0 == folder }
-            if keep {
-                archiveFolders.append(folder)
-                archiveFolders.sort()
-            }
-            return .json(["added": 0, "folders": archiveFolders])
-        case ("GET", ["doc"]) where value("id") == id:
-            return .json(doc.merging(["text": text, "threads": [], "can_lead": true]) { _, new in new })
+            if keep { archiveFolders["ada", default: []].insert(folder) }
+            else { archiveFolders["ada"]?.remove(folder) }
+            return .json(["added": 0, "folders": archiveFolders["ada", default: []].sorted()])
+        case ("GET", ["doc"]):
+            guard let (name, path) = archivePaths.first(where: { archiveID($0.key) == value("id") }),
+                  archiveTaken.contains(name) || archiveTrashed[name] != nil else { return .unavailable }
+            let text = name == "ada" ? DemoData.document : DemoData.businessPlanCurrent
+            return .json(document(name, path: path).merging(["text": text, "threads": [], "can_lead": true]) { _, new in new })
         case ("GET", ["waiting"]) where archiveWaiting && value("id") == id && value("waiting") == waiting["id"]:
+            let text = DemoData.document
             let detail: [String: Any] = ["text": text + "\nCheck the soil first.", "now": text,
                                          "sha": DemoData.documentSHA, "can_accept": false]
             return .json(detail.merging(waiting.mapValues { $0 as Any }) { _, new in new })
@@ -1652,22 +1778,42 @@ private final class DemoState: @unchecked Sendable {
             && json["waiting"] as? String == waiting["id"] && archiveWaiting:
             archiveWaiting = false
             return .json(["said": "Discarded."])
-        case ("GET", ["versions"]) where value("id") == id:
-            return .json(["versions": [["id": 1, "sha": DemoData.documentSHA, "at": stamp, "by": "ada",
-                                        "bytes": text.utf8.count, "added": 3, "removed": 0]]])
-        case ("GET", ["version"]) where value("id") == id && value("n") == "1":
-            return .json(["id": 1, "sha": DemoData.documentSHA, "at": stamp, "by": "ada", "bytes": text.utf8.count,
-                          "path": "field-notes.md", "text": text, "changes": text, "first": true])
+        case ("POST", ["change"]):
+            guard let name = archivePaths.keys.first(where: { archiveID($0) == json["id"] as? String }) else {
+                return .unavailable
+            }
+            switch json["action"] as? String {
+            case "trash" where archiveTaken.remove(name) != nil:
+                archiveTrashed[name] = stamp
+            case "untrash" where archiveTrashed.removeValue(forKey: name) != nil:
+                archiveTaken.insert(name)
+            default: return .unavailable
+            }
+            return .json(["said": "Done."])
+        case ("GET", ["versions"]), ("GET", ["version"]):
+            guard let (name, path) = archivePaths.first(where: { archiveID($0.key) == value("id") }) else {
+                return .unavailable
+            }
+            let notes = name == "ada"
+            let text = notes ? DemoData.document : DemoData.businessPlanCurrent
+            let sha = notes ? DemoData.documentSHA : DemoData.businessPlanSHA
+            if route == ["versions"] {
+                return .json(["versions": [["id": 1, "sha": sha, "at": stamp, "by": name,
+                                            "bytes": text.utf8.count, "added": 3, "removed": 0]]])
+            }
+            guard value("n") == "1" else { return .unavailable }
+            return .json(["id": 1, "sha": sha, "at": stamp, "by": name, "bytes": text.utf8.count,
+                          "path": path, "text": text, "changes": text, "first": true])
         case ("POST", ["section"]):
             let section = json["id"] as? String
             if let section, archiveSections[section] == nil { return .unavailable }
             if json["delete"] as? Bool == true, let section {
-                guard section != archiveDocumentSection else {
+                guard section != archiveDocumentSection, section != "sec_tundra" else {
                     return .error(409, code: "refused", message: "It still has a document. Move it first.")
                 }
                 archiveSections[section] = nil
                 for name in names { archiveGrants[name]?[section] = nil }
-                if section == "sec_notes" { archiveFolders = [] }
+                if section == "sec_notes" { archiveFolders["ada"] = nil }
                 return .json(["said": "The section is gone."])
             }
             let title = (json["title"] as? String ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -1688,7 +1834,7 @@ private final class DemoState: @unchecked Sendable {
             let before = archiveReaders(archiveDocumentSection).map { $0.filter { $0.key != "via" } }
             let after = archiveReaders(section).map { $0.filter { $0.key != "via" } }
             let token = DemoResponse.json([
-                "document": [id, documentTitle, DemoData.documentSHA],
+                "document": [id, notesTitle, DemoData.documentSHA],
                 "source": [archiveDocumentSection, archiveSections[archiveDocumentSection]!],
                 "destination": [section, title],
                 "before": before, "after": after

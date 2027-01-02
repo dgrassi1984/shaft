@@ -58,6 +58,7 @@ struct DocumentArchiveScreen: View {
     @State private var preparingExport = false
     @State private var saver = DocumentSaver()
     @State private var sharing: ArchiveShareTarget?
+    @State private var showingIntake = false
     @State private var editingSection = false
     @State private var sectionToRename: DocumentArchive.Section?
     @State private var sectionTitle = ""
@@ -107,6 +108,9 @@ struct DocumentArchiveScreen: View {
         .documentExport(saver)
         .sheet(item: $sharing) { target in
             ArchiveSharingSheet(client: client, target: target, changed: refresh)
+        }
+        .sheet(isPresented: $showingIntake) {
+            ArchiveIntakeSheet(client: client, changed: refresh)
         }
         .alert(sectionToRename == nil ? Text("New Section", tableName: "DocumentArchive")
                                       : Text("Rename Section", tableName: "DocumentArchive"),
@@ -536,16 +540,26 @@ struct DocumentArchiveScreen: View {
             }
         }
         .disabled(preparingExport || saver.file != nil || archive?.documents.isEmpty != false)
-        Button { Task { await refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-        if archive?.canShare == true {
+        Button { Task { await refresh() } } label: {
+            Label { Text("Refresh", tableName: "DocumentArchive") } icon: { Image(systemName: "arrow.clockwise") }
+        }
+        if archive?.canShare == true || archive?.canLeaveOut == true {
             Menu {
-                Button { sharing = .whole } label: {
-                    Text("Who can see the whole archive", tableName: "DocumentArchive")
+                if archive?.canLeaveOut == true {
+                    Button { showingIntake = true } label: {
+                        Text("What Enters the Archive", tableName: "DocumentArchive")
+                    }
                 }
-                Button { editSection(nil) } label: { Text("New Section…", tableName: "DocumentArchive") }
+                if archive?.canShare == true {
+                    Button { sharing = .whole } label: {
+                        Text("Who can see the whole archive", tableName: "DocumentArchive")
+                    }
+                    Button { editSection(nil) } label: { Text("New Section…", tableName: "DocumentArchive") }
+                }
             } label: {
                 Label { Text("Archive actions", tableName: "DocumentArchive") } icon: { Image(systemName: "ellipsis.circle") }
             }
+            .accessibilityLabel(Text("Archive actions", tableName: "DocumentArchive"))
             .disabled(savingSection)
         }
     }

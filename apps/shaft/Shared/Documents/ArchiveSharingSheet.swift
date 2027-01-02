@@ -22,6 +22,7 @@ struct ArchiveSharingSheet: View {
     @State private var people: [Person]?
     @State private var sectionTitle: String?
     @State private var keepsDocuments = false
+    @State private var covers: [ArchiveAccess.Coverage]?
     @State private var read = ReadState()
     @State private var saving = false
     @State private var problem: String?
@@ -30,6 +31,7 @@ struct ArchiveSharingSheet: View {
         let id: String
         var level: ArchiveLevel?
         var all: ArchiveLevel?
+        var everything = false
         var available = true
     }
 
@@ -46,7 +48,8 @@ struct ArchiveSharingSheet: View {
                         VStack(alignment: .leading) {
                             if person.available {
                                 ArchiveLevelPicker(title: person.id, level: person.level, instance: person.id,
-                                                   wholeArchive: target.section == nil, keepsDocuments: keepsDocuments) {
+                                                   wholeArchive: target.section == nil, keepsDocuments: keepsDocuments,
+                                                   covers: covers, everything: person.everything) {
                                     setLevel($0, for: person.id)
                                 }
                                 .disabled(!read.confirmed)
@@ -55,7 +58,8 @@ struct ArchiveSharingSheet: View {
                                 Text("Archive access cannot be read now.", tableName: "DocumentArchive")
                                     .foregroundStyle(Color.textSecondary)
                             }
-                            if target.section != nil, let all = person.all {
+                            if let section = target.section, let all = person.all,
+                               section.private != true || person.everything {
                                 archiveWholeAccess(all)
                             }
                         }
@@ -102,19 +106,28 @@ struct ArchiveSharingSheet: View {
             }
             guard case .value(let roster, _) = try await instances else { return }
             let names = roster.instances.map(\.name) + (roster.paused ?? []).map(\.name)
+            var coverage: [ArchiveAccess.Coverage]?
+            if target.section == nil, let name = names.first {
+                coverage = try await client.access(name).archive?.covers
+            }
             var rows: [Person] = []
             for name in names {
-                let all = listing.readers?.first { $0.instance == name }?.level
+                let whole = listing.readers?.first { $0.instance == name }
+                let all = whole?.level
+                let everything = whole?.everything == true
                 let reader = section?.readers?.first { $0.instance == name }
                 if let section, reader?.via == "all" {
                     // A stronger whole-archive grant can hide the direct grant in the section's reader list.
                     let access = try await client.access(name).archive
                     let level = access?.sections.first { $0.id == section.id }?.level
-                    rows.append(Person(id: name, level: level, all: access?.all ?? all, available: access != nil))
+                    rows.append(Person(id: name, level: level, all: access?.all ?? all,
+                                       everything: access?.everything ?? everything, available: access != nil))
                 } else {
-                    rows.append(Person(id: name, level: section == nil ? all : reader?.level, all: all))
+                    rows.append(Person(id: name, level: section == nil ? all : reader?.level, all: all,
+                                       everything: everything))
                 }
             }
+            covers = coverage
             people = rows
             read.succeed()
         } catch {
@@ -133,7 +146,8 @@ struct ArchiveSharingSheet: View {
         Task {
             defer { saving = false }
             do {
-                let fresh = try await client.grantAccess(name, .archive(section: target.section?.id, level: level))
+                let fresh = try await client.grantAccess(name, .archive(section: target.section?.id, level: level,
+                                                                       everything: covers != nil))
                 if let index = people?.firstIndex(where: { $0.id == name }) {
                     if let access = fresh.archive {
                         if let section = target.section {
@@ -146,8 +160,10 @@ struct ArchiveSharingSheet: View {
                             people?[index].level = saved.level
                         } else {
                             people?[index].level = access.all
+                            covers = access.covers
                         }
                         people?[index].all = access.all
+                        people?[index].everything = access.everything == true
                     } else {
                         people?[index].available = false
                     }

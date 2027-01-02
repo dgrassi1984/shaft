@@ -120,6 +120,8 @@ struct DocsListView: View {
     @State private var favoriteProblem: String?
     @State private var archiveSelection: ArchiveSelection?
     @State private var archiveProblem: String?
+    @State private var leavingArchive: ArchiveIntakeTarget?
+    @State private var changingIntake = false
     @State private var keepingFolder: (path: String, readers: String)?
     @State private var renameTarget: PageRenameTarget?
     @State private var renameProblem: String?
@@ -188,6 +190,7 @@ struct DocsListView: View {
         }
         .archiveDocumentSheet(selection: $archiveSelection, problem: $archiveProblem, docs: docs,
                               client: instances.client, open: { screen.openDocument($0) })
+        .confirmLeavingArchive($leavingArchive) { changeIntake($0, out: true, trash: $1) }
         .confirmationDialog(Text("Keep Folder in Archive", tableName: "DocumentArchive"),
                             isPresented: Binding(get: { keepingFolder != nil }, set: { if !$0 { keepingFolder = nil } }),
                             titleVisibility: .visible, presenting: keepingFolder) { pending in
@@ -296,7 +299,7 @@ struct DocsListView: View {
                 if canRename { renameAction(entry) }
                 if canFavorite { favoriteAction(entry) }
                 if canPin { DocPinButton(instance: docs.instance, path: entry.path) }
-                DocumentArchiveButton(path: entry.path, docs: docs, selection: $archiveSelection, problem: $archiveProblem)
+                archiveDocumentActions(entry.path)
             }
             #if os(iOS)
             .swipeActions(edge: .leading) {
@@ -364,7 +367,12 @@ struct DocsListView: View {
 
     @ViewBuilder
     private func archiveFolderAction(_ path: String) -> some View {
-        if let archive = docs.list?.archive {
+        if let archive = docs.list?.archive, archive.byItself == true {
+            let enters = archive.folderEnters(path)
+            intakeAction(ArchiveIntakeTarget(instance: docs.instance, kind: .folder, path: path), enters: enters,
+                         leave: Text("Leave Folder Out of the Archive…", tableName: "DocumentArchive"),
+                         letIn: Text("Let Folder into the Archive", tableName: "DocumentArchive"))
+        } else if let archive = docs.list?.archive {
             let kept = archive.folders.contains(path)
             Button {
                 guard keepingFolder == nil else { return }
@@ -380,6 +388,49 @@ struct DocsListView: View {
                     Text("Keep Folder in Archive", tableName: "DocumentArchive")
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func archiveDocumentActions(_ path: String) -> some View {
+        let archive = docs.list?.archive
+        let standing = archive?.standing(of: path)
+        if archive?.byItself != true || standing == .inArchive || standing == .folderLeftOut {
+            DocumentArchiveButton(path: path, docs: docs, selection: $archiveSelection, problem: $archiveProblem)
+        }
+        if archive?.byItself == true, standing != .folderLeftOut {
+            let leftOut = archive?.leftOut?.contains { $0.kind == .document && $0.path == path } == true
+            intakeAction(ArchiveIntakeTarget(instance: docs.instance, kind: .document, path: path), enters: !leftOut,
+                         leave: Text("Leave Out of the Archive…", tableName: "DocumentArchive"),
+                         letIn: Text("Let into the Archive", tableName: "DocumentArchive"))
+        }
+    }
+
+    private func intakeAction(_ target: ArchiveIntakeTarget, enters: Bool, leave: Text, letIn: Text) -> some View {
+        Button {
+            if !enters {
+                changeIntake(target, out: false)
+            } else if docs.list?.archive?.holds(target) == true {
+                leavingArchive = target
+            } else {                                                  // nothing is there: nothing to ask
+                changeIntake(target, out: true)
+            }
+        } label: { enters ? leave : letIn }
+        .disabled(changingIntake)
+    }
+
+    private func changeIntake(_ target: ArchiveIntakeTarget, out: Bool, trash: Bool = false) {
+        guard !changingIntake else { return }
+        changingIntake = true
+        Task {
+            defer { changingIntake = false }
+            do {
+                _ = try await instances.client.leaveOutOfArchive(instance: target.instance, kind: target.kind,
+                                                                 path: target.path, out: out, trash: trash)
+            } catch {
+                archiveProblem = APIError.from(error)?.message
+            }
+            await docs.refresh()
         }
     }
 

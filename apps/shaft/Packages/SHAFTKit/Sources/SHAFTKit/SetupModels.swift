@@ -446,6 +446,7 @@ public struct AccessGrant: Codable, Sendable, Equatable {
     public var all: Bool?
     public var writable: Bool?
     public private(set) var level: ArchiveLevel?
+    public private(set) var everything: Bool?
     public var signed: Bool? = nil
     public private(set) var app: String?
     public private(set) var unfiled: Bool?
@@ -461,9 +462,14 @@ public struct AccessGrant: Codable, Sendable, Equatable {
     }
 
     public static func archive(section: String?, level: ArchiveLevel?) -> AccessGrant {
+        archive(section: section, level: level, everything: false)
+    }
+
+    public static func archive(section: String?, level: ArchiveLevel?, everything: Bool) -> AccessGrant {
         var grant = AccessGrant(grant: "archive", action: level == nil ? "revoke" : "grant",
                                 what: section, all: section == nil ? true : nil)
         grant.level = level
+        grant.everything = everything && section == nil && level != nil ? true : nil
         return grant
     }
 
