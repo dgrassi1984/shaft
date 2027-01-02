@@ -117,6 +117,35 @@ struct EditorTextTests {
         #expect(sheet.model.text == "1\nnew\ntwo\n")
     }
 
+    /// Words dictated at the caret, as they are heard: the caret goes on after them, and nothing there before is lost.
+    @Test func theCaretFollowsWhatIsDictatedAtIt() async throws {
+        let sheet = try await Sheet("Bring the chairs.\n", caretAfter: "the")
+        #expect(sheet.editor.caret(in: sheet.model.text) == 9)
+        #expect(sheet.editor.caret(in: "something else") == nil)
+        #expect(sheet.editor.replace("Bring the chairs.\n", with: "Bring the gre chairs.\n", caret: (9, 13)))
+        #expect(sheet.editor.replace("Bring the gre chairs.\n", with: "Bring the green chairs.\n", caret: (13, 15)))
+        try await sheet.settle()
+        sheet.type(" garden")
+        try await sheet.settle()
+        #expect(sheet.model.text == "Bring the green garden chairs.\n")
+    }
+
+    /// Dictating with words selected puts the new ones after them: what is typed next must not replace the selection.
+    @Test func dictationAfterASelectionKeepsIt() async throws {
+        let sheet = try await Sheet("one two\n", caretAfter: "one")
+        sheet.view.setSelectedRange(NSRange(location: 0, length: 3))
+        #expect(sheet.editor.caret(in: sheet.model.text) == 3)
+        #expect(sheet.editor.replace("one two\n", with: "one new two\n", caret: (3, 7)))
+        #expect(sheet.view.selectedRange() == NSRange(location: 7, length: 0))
+    }
+
+    /// A caret moved elsewhere while the words come stays there.
+    @Test func aCaretMovedAwayDoesNotFollow() async throws {
+        let sheet = try await Sheet("one two\n", caretAfter: "two")
+        #expect(sheet.editor.replace("one two\n", with: "one new two\n", caret: (3, 7)))
+        #expect(sheet.view.selectedRange().location == 11)
+    }
+
     /// Every line end changed in a long document: each is a change of its own, and it still takes no time to notice.
     @Test func everyLineEndOfALongDocument() async throws {
         let lines = (1...8000).map { "Line \($0) of the garden" }

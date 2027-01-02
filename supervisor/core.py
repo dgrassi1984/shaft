@@ -1,6 +1,7 @@
 """Shared supervisor plumbing: paths, knobs, logging, git, instance lookup, commits."""
 from __future__ import annotations
 
+import collections
 import contextlib
 import dataclasses
 import fcntl
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import threading
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 from datetime import datetime
@@ -1098,11 +1100,14 @@ def _set_grant_rows(name, setting, rows, was, named, read, *fields, before_write
     return rows
 
 
-def tool_access(name: str) -> tuple[set[str], dict[str, Path]]:
-    """(tools switched off, shared folders), read once and together for a process that keeps them while it runs. A file
-    that is there and cannot be read raises: `_tool_settings` reads it as empty, which is every tool switched on."""
+def tool_access(name: str) -> tuple[set[str], dict[str, Path], set[str]]:
+    """(tools switched off, shared folders, the labels of those it may also change), read once and together for a process
+    that keeps them while it runs. A file that is there and cannot be read raises: `_tool_settings` reads it as empty,
+    which is every tool switched on."""
     data = _read_tool_settings(name)
-    return _tools_off(name, data), {e["label"]: Path(e["path"]) for e in _shared_entries(data.get("shared"))}
+    entries = _shared_entries(data.get("shared"))
+    return (_tools_off(name, data), {e["label"]: Path(e["path"]) for e in entries},
+            {e["label"] for e in entries if e.get("write")})
 
 
 def _tools_off(name: str, data: dict) -> set[str]:
@@ -1123,9 +1128,9 @@ def disabled_tools(name: str) -> set[str]:
 
 
 # -- the operator's folders an instance may read ---------------------------------------------------------------
-# shaft asked for "a clearly scoped folder" of their work; the operator may give it any number of them. Read-only: the
-# instance still writes only in its own folder. Its sandbox and `run` may read them; its file tools show each one as
-# shared/<label>/ (SHAFT_SHARED, a JSON object label -> path).
+# shaft asked for "a clearly scoped folder" of their work; the operator may give it any number of them. Each is read-only
+# unless the operator also lets it write there (the operator, 2027-01-02). Its sandbox and `run` enforce it; its file tools
+# show each one as shared/<label>/ (SHAFT_SHARED, a JSON object label -> path; SHAFT_SHARED_WRITE, the writable labels).
 def _share_forbidden() -> tuple[Path, ...]:
     """SHAFT's own state: the project (instances, supervisor code), the supervisor's folder wherever it is now, and
     the battery's held-out items backup. Read at call time, not import time: SUP_DIR is moved by tests."""
@@ -1133,7 +1138,7 @@ def _share_forbidden() -> tuple[Path, ...]:
 
 
 def _shared_entries(value) -> list[dict]:
-    """The stored grants as [{path, label}], in the order granted. Each keeps the label it was given when granted, so
+    """The stored grants as [{path, label, write?}], in the order granted; `write` is there only when true. Each keeps the label it was given when granted, so
     granting or removing another never renames it; a plain path (a grant written before v0.108.0, a single string or
     a list of them) takes its folder's name, or the next free -2, -3…"""
     if isinstance(value, str):
@@ -1147,7 +1152,8 @@ def _shared_entries(value) -> list[dict]:
         taken = {e["label"] for e in out}
         if not isinstance(label, str) or not _LABEL.fullmatch(label) or label in taken | {".", ".."}:
             label = _free_label(Path(path).name, taken)
-        out.append({"path": path, "label": label})
+        write = isinstance(item, dict) and item.get("write") is True
+        out.append({"path": path, "label": label, **({"write": True} if write else {})})
     return out
 
 
@@ -1169,26 +1175,149 @@ def shared_folders(name: str) -> dict[str, Path]:
     return {e["label"]: Path(e["path"]) for e in _shared_entries(_tool_settings(name).get("shared"))}
 
 
+def shared_writable(name: str) -> set[str]:
+    """The labels of the shared folders this instance may also change (`shaft share <name> --write <folder>`)."""
+    return {e["label"] for e in _shared_entries(_tool_settings(name).get("shared")) if e.get("write")}
+
+
+def _on_disk(path: Path | str) -> Path:
+    """The path as the disk spells it, links followed: macOS ignores case, and /System/Volumes/Data/Users is /Users too.
+    The sandbox's rules ignore case as well, so a check of the spelling given would let another one through. A path that
+    is not there: as resolved."""
+    path = Path(path).expanduser().resolve()
+    try:
+        fd = os.open(path, getattr(os, "O_EVTONLY", 0x8000))     # for its name alone: needs no right to read it
+    except OSError:
+        return path
+    try:
+        return Path(os.fsdecode(fcntl.fcntl(fd, getattr(fcntl, "F_GETPATH", 50), bytes(1024)).rstrip(b"\0")))
+    except OSError:
+        return path
+    finally:
+        os.close(fd)
+
+
 def check_shared_folder(folder: Path | str) -> Path:
     """The resolved folder, if it may be shared: an existing directory that neither holds nor sits inside SHAFT's
     own state (other instances, the supervisor's folder, the battery's held-out items)."""
-    path = Path(folder).expanduser().resolve()
+    path = _on_disk(folder)
     if not path.is_dir():
         raise ValueError(f"{path} is not a directory")
-    for forbidden in (f.resolve() for f in _share_forbidden()):
+    for forbidden in map(_on_disk, _share_forbidden()):
         if path == forbidden or forbidden in path.parents or path in forbidden.parents:
             raise ValueError(f"{path} overlaps {forbidden}: SHAFT's own state is never shared")
     return path
 
 
-def add_shared_folder(name: str, folder: Path | str) -> Path:
-    """Let this instance read one more folder (already shared: nothing changes). Returns the resolved folder."""
+# Where a file written is a program this Mac runs by itself, or a setting of one: outside the sandbox, as the operator.
+_RUN_BY_THE_MAC = ("Applications", "Library", "bin")      # in the home
+
+
+def _outside_home_writable(path: Path) -> bool:
+    """Outside the home the places are named that may be written in, since the rest is the system's (/etc is
+    /private/etc): a folder in /Users, one disk in /Volumes but not all of them, and one in this user's temporary folder."""
+    if path.parts[1:2] in (("Users",), ("Volumes",)):
+        return len(path.parts) > 2
+    return _on_disk(tempfile.gettempdir()) in path.parents
+
+
+def _cloud_drive(parts: tuple) -> bool:
+    """A path in the home that is ~/Library by place and the operator's documents all the same: a cloud drive, or an
+    app's folder in iCloud. Not iCloud as a whole nor Apple's own folders there but iCloud Drive: one holds the Shortcuts."""
+    if parts[:2] == ("Library", "CloudStorage"):
+        return True
+    if parts[:2] != ("Library", "Mobile Documents") or len(parts) < 3:
+        return False
+    return parts[2] == "com~apple~CloudDocs" or not parts[2].startswith(("com~apple~", "iCloud~is~workflow"))
+
+
+def leads_elsewhere(granted: Path | str) -> bool:
+    """A granted path, resolved when granted, with a link on it now: it names another folder than the one granted."""
+    return Path(granted).resolve() != Path(granted)
+
+
+# In any folder, what the operator's own tools run or obey as soon as they are used there: git's hooks and settings,
+# direnv's file, an editor's tasks, a coding assistant's commands.
+OBEYED_NAMES = (".git", ".hg", ".svn", ".envrc", ".vscode", ".claude", ".mcp.json", ".cursor", ".idea", ".husky")
+_LOOK_ENTRIES, _LOOK_S = 50_000, 3.0     # how far a folder is looked through for them
+
+
+def _obeyed_inside(folder: Path) -> str | None:
+    """Why this folder cannot be written in, or None: one of OBEYED_NAMES is somewhere in it, or not all of it could be
+    looked through. Denying writes on the item alone is not enough: whoever may change the folder around it moves that
+    out, changes the item there and moves it back. Names only, and no link is followed."""
+    todo, seen, end = collections.deque([folder]), 0, time.monotonic() + _LOOK_S
+    try:
+        while todo:
+            with os.scandir(todo.popleft()) as entries:
+                for entry in entries:
+                    seen += 1
+                    if entry.name.casefold() in OBEYED_NAMES:
+                        return (f"{entry.path} is in it, and programs on this Mac run or obey what is there. Move it out, "
+                                "or share a folder without it")
+                    if seen > _LOOK_ENTRIES or time.monotonic() > end:
+                        return "it holds too many files to check them all. Share a smaller folder inside it"
+                    if entry.is_dir(follow_symlinks=False):
+                        todo.append(Path(entry.path))
+    except OSError as e:
+        return f"{e.filename or folder} could not be checked ({e.strerror or type(e).__name__})"
+    return None
+
+
+def write_refused(path: Path | str) -> str | None:
+    """Why a folder shared for writing is read-only for now, in words for the operator, or None."""
+    try:
+        check_shared_write(Path(path))
+    except ValueError as e:
+        return str(e)
+    return None
+
+
+def check_shared_write(path: Path) -> None:
+    """Refuse write access to a resolved folder whose files this Mac runs or obeys: hidden folders (.ssh, .config, .git),
+    ~/Library but its cloud drives, the system's own, and any that holds one of OBEYED_NAMES. They may still be shared
+    read-only. Checked when the operator allows it and again when each run or reply starts."""
+    home = _on_disk(HOME)
+    if path.is_relative_to(home):
+        parts = path.relative_to(home).parts
+        closed = parts[:1] and parts[0] in _RUN_BY_THE_MAC and not _cloud_drive(parts)
+    else:
+        parts, closed = path.parts[1:], not _outside_home_writable(path)
+    if closed or any(p.startswith(".") for p in parts):
+        raise ValueError(f"{path} can only be shared read-only: this Mac or its programs run or obey files kept there")
+    if path.is_dir() and (why := _obeyed_inside(path)):
+        raise ValueError(f"{path} can only be shared read-only: {why}")
+
+
+def _check_nested(name: str, entries: list[dict]) -> None:
+    """A read-only folder inside one it may change would be read-only in name alone: whoever can change a folder can move
+    what is in it."""
+    for outer in [_on_disk(e["path"]) for e in entries if e.get("write")]:
+        for inner in [_on_disk(e["path"]) for e in entries if not e.get("write")]:
+            if outer in inner.parents:
+                raise ValueError(f"{inner} is inside {outer}, which {name} may change, so it cannot be read-only: make "
+                                 f"{outer} read-only, or stop sharing {inner} by itself")
+
+
+def add_shared_folder(name: str, folder: Path | str, write: bool | None = None) -> Path:
+    """Let this instance read one more folder, and change what is in it with `write`. Already shared: `write` sets which
+    of the two, None keeps it. Returns the resolved folder."""
     path = check_shared_folder(folder)
+    if write:
+        check_shared_write(path)
 
     def add(data: dict) -> None:
         entries = _shared_entries(data.get("shared"))
-        if str(path) not in (e["path"] for e in entries):
-            entries.append({"path": str(path), "label": _free_label(path.name, {e["label"] for e in entries})})
+        entry = next((e for e in entries if e["path"] == str(path)
+                      or not leads_elsewhere(e["path"]) and _on_disk(e["path"]) == path), None)
+        if entry is None:
+            entry = {"path": str(path), "label": _free_label(path.name, {e["label"] for e in entries})}
+            entries.append(entry)
+        entry["path"] = str(path)      # one stored in another spelling takes the disk's: the apps look it up by this path
+        if write is not None:
+            entry.pop("write", None)
+            entry.update({"write": True} if write else {})
+        _check_nested(name, entries)
         data["shared"] = entries
     _modify_tool_settings(name, add)
     return path
@@ -1205,7 +1334,7 @@ def remove_shared_folder(name: str, which: str | None = None) -> list[Path]:
         if which is None:
             drop = entries
         elif "/" in (key := str(which).strip().removeprefix("shared/").rstrip("/")) or key.startswith("~"):
-            wanted = {str(Path(which).expanduser()), str(Path(which).expanduser().resolve())}
+            wanted = {str(Path(which).expanduser()), str(Path(which).expanduser().resolve()), str(_on_disk(which))}
             drop = [e for e in entries if e["path"] in wanted]
         else:
             drop = [e for e in entries if e["label"] == key]

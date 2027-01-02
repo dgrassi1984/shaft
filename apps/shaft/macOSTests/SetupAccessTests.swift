@@ -301,6 +301,40 @@ struct SetupAccessTests {
         #expect(!kept.contains("never-kept"))
     }
 
+    @Test(arguments: [false, true])
+    func aChosenFolderStartsReadOnlyAndCanBeGrantedWriteAccess(writable: Bool) async throws {
+        let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
+        let access = String(Self.nothingGranted.dropLast()) + #","folders_writable":true}"#
+        let granted = access.replacingOccurrences(of: #""folder":null"#, with: #""folder":"/srv/Notes""#)
+        f.server.answer { request in
+            if let read = Self.read(request, access: access) { return read }
+            if request.path == "/app/v1/access/ledger", request.json?["grant"] as? String == "folder" {
+                return .init(200, granted)
+            }
+            return Self.notFound
+        }
+        await prepared(f)
+        let steps = f.setup.steps
+        steps.choose(folder: URL(fileURLWithPath: "/srv/Notes"))
+        #expect(!steps.accessFolderWritable)
+        steps.accessFolderWritable = writable
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        var body = try #require(f.server.requests.first { $0.method == "POST" }?.json)
+        let sentMode = body.removeValue(forKey: "writable")
+        if writable {
+            #expect(sentMode as? Bool == true)
+        } else {
+            #expect(sentMode == nil)
+        }
+        #expect(body as? [String: String] == ["grant": "folder", "action": "grant", "what": "/srv/Notes"])
+        #expect(steps.accessDone == [.folder])
+
+        steps.reset()
+        #expect(steps.accessFolder.isEmpty)
+        #expect(!steps.accessFolderWritable)
+    }
+
     nonisolated static func remarkableAccess(on: Bool = false, paired: Bool = false) -> String {
         nothingGranted.replacingOccurrences(of: #""telegram":false"#, with:
             #""telegram":false,"remarkable":{"on":\#(on),"paired":\#(paired),"connect_url":"https://example.test/connect"}"#)

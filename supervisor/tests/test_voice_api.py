@@ -406,7 +406,7 @@ class CoworkIdleTest(unittest.TestCase):
         sessions = api.VoiceSessions()
         s = Warm.__new__(Warm)
         s.name, s.talk_id, s.closed, s.started, s.idle_s = "wisp", "t", False, 0, None
-        s.broker = None
+        s.broker, s.typed = None, False
         s.last = time.monotonic() - api.VOICE_SESSION_IDLE_S - 10
         with mock.patch.object(api, "paused", return_value=False):
             self.assertIn("no turn for", sessions.why_end(s, {"wisp"}))

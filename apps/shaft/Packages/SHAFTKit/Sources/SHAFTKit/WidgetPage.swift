@@ -71,21 +71,45 @@ public struct WidgetPage: Codable, Sendable, Equatable {
     public var title: String
     public var text: String
     public var items: [String]
+    public var doneItems: [String]
     public var open: Int?
     public var done: Int?
     public var updated: Date?
     public var problem: String
+    public var reason: String
 
     public init(kind: SidebarPin.Kind, title: String, text: String, items: [String],
-                open: Int?, done: Int?, updated: Date?, problem: String) {
+                doneItems: [String] = [], open: Int?, done: Int?, updated: Date?,
+                problem: String, reason: String = "") {
         self.kind = kind
         self.title = title
         self.text = text
         self.items = items
+        self.doneItems = doneItems
         self.open = open
         self.done = done
         self.updated = updated
         self.problem = problem
+        self.reason = reason
+    }
+
+    // CamelCase keys match both SHAFTJSON's convertFromSnakeCase (done_items) and WidgetLoader's default JSON coder.
+    private enum CodingKeys: String, CodingKey {
+        case kind, title, text, items, doneItems, open, done, updated, problem, reason
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(SidebarPin.Kind.self, forKey: .kind)
+        title = try c.decode(String.self, forKey: .title)
+        text = try c.decode(String.self, forKey: .text)
+        items = try c.decode([String].self, forKey: .items)
+        doneItems = try c.decodeIfPresent([String].self, forKey: .doneItems) ?? []
+        open = try c.decodeIfPresent(Int.self, forKey: .open)
+        done = try c.decodeIfPresent(Int.self, forKey: .done)
+        updated = try c.decodeIfPresent(Date.self, forKey: .updated)
+        problem = try c.decode(String.self, forKey: .problem)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
     }
 }
 

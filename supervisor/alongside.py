@@ -13,6 +13,8 @@ the whole conversation (2026-12-23: 28 and 13 minutes), so a cycle then goes on 
   instance and the operator are told when a reply's change went with it (runner._tell_undone);
 - a typed reply in the apps and web chat counts as talking while it is answered (api.CYCLES_BESIDE_TYPED), if the
   instance's code knows of it (runner.knows_beside);
+- making a typed reply ready while he writes borrows the instance the same way (preparing, api.PREPARE_BESIDE), but it is
+  no reply: it pauses nothing, and only a live cycle's own loop looks for it;
 - when nobody talks any more it takes the run lock back and goes on as any cycle;
 - one that ends while he still talks settles its mind at once if no code or config changed, else when he is done. The
   marker is let go only once nothing a reply left to it is unchecked (runner._hand_over, under deferring(name)).
@@ -36,6 +38,7 @@ ON, _ = knob("SHAFT_CYCLES_WHILE_TALKING", "on", on_off, "an instance's cycle go
              services=("runs", "scheduler"))
 TALKING = "talking"                      # api.TalkHolds registers a conversation had aloud as a reply of this kind
 _here: dict[str, "Alongside"] = {}       # this process's cycles going on beside a conversation, by instance
+_preparing_here: dict[str, int] = {}     # typed replies this process is making ready beside a cycle, by instance
 _reserved_here: set[str] = set()         # this process's cycles paused for a reply, by instance
 
 
@@ -100,6 +103,32 @@ def between_turns(name: str) -> bool:
     from . import runner
     waiting = runner.replying(name)
     return bool(waiting) and all(r.startswith(f"{TALKING}-") for r in waiting) and allowed(name)
+
+
+@contextlib.contextmanager
+def prepare(name: str):
+    """A typed reply is being made ready and would borrow the instance from its cycle for some seconds. Apart from the
+    registered replies (runner.replying): those pause a sleep, a measurement or a battery, and end a cycle's wait."""
+    with runner_presence(name):
+        _preparing_here[name] = _preparing_here.get(name, 0) + 1
+        try:
+            yield
+        finally:
+            _preparing_here[name] -= 1
+
+
+def runner_presence(name: str):
+    from . import runner
+    return runner.Presence(name, f"{os.getpid()}-{time.monotonic_ns()}", "prepare", folder="preparing")
+
+
+def preparing(name: str) -> bool:
+    from . import runner
+    return bool(runner._held(runner.SUP_DIR / "preparing" / name))
+
+
+def preparing_here(name: str) -> bool:
+    return _preparing_here.get(name, 0) > 0
 
 
 @contextlib.contextmanager
@@ -205,14 +234,17 @@ class Alongside:
     def on(self) -> bool:
         return self.marker is not None
 
-    def enter(self, root: Path | None = None) -> bool:
+    def enter(self, root: Path | None = None, preparation: bool = False) -> bool:
         """Go beside the conversation, if there is one: the marker first, then the run lock is let go. `root`: where
         its agent already runs. The reply must find that said when it gets the lock: told a moment later, the cycle
-        could write a file whole from what it had read before a quick reply changed it. Not said: it pauses."""
+        could write a file whole from what it had read before a quick reply changed it. Not said: it pauses.
+        `preparation`: for a typed reply being made ready (preparing), which a failure here costs nothing but its start. Any reply
+        that comes meanwhile is answered beside the cycle, as a typed or spoken one is, from a terminal or a phone's chat too:
+        the instance's code was checked to know of it, and .tmp/beside says so to both."""
         with self.mu:
             if self.on:
                 return True
-            if not self.live or not talking(self.name):
+            if not self.live or not (preparing(self.name) and allowed(self.name) if preparation else talking(self.name)):
                 return False
             path = _locks() / f"{self.name}.alongside"
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -240,7 +272,8 @@ class Alongside:
                 return False
             _here[self.name] = self
             self.held.release()
-        log(f"{self.name}: its cycle goes on while the operator talks with it")
+        log(f"{self.name}: its cycle goes on while " + ("a typed reply is made ready" if preparation else
+                                                        "the operator talks with it"))
         return True
 
     def reserve(self) -> None:
@@ -313,7 +346,7 @@ class Alongside:
         with self.mu:
             if not self.on:
                 return True
-            if runner.replying(self.name):
+            if runner.replying(self.name) or preparing(self.name):
                 return False
             try:
                 self.held.acquire(wait=False)

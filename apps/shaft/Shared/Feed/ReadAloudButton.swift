@@ -12,7 +12,23 @@ final class ReadAloudRequests {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var owner: ObjectIdentifier?
     private(set) var requested: String?
-    @ObservationIgnored private var voiceOwners: Set<ObjectIdentifier> = []
+    private var voiceOwners: Set<ObjectIdentifier> = []
+    #if os(iOS)
+    var carHandoff: CarHandoff?
+
+    func carHandoffOffer(for screen: ChatScreenModel, now: Date) -> CarHandoff.Offer? {
+        let chat = screen.chat
+        guard let handoff = carHandoff, chat.confirmed, let content = chat.feed?.content, !content.archived,
+              content.queued.isEmpty,
+              !chat.unsent.contains(where: { $0.created > handoff.time }) else { return nil }
+        let playingKey = handoff.playedKey.flatMap { key in
+            ReadAloudPlayer.shared.playing == screen.readAloudID(key) ? key : nil
+        }
+        return handoff.offer(instance: chat.instance, ref: chat.ref, chatID: chat.chatID,
+                             items: content.items, now: now, talkOpen: screen.showVoice || !voiceOwners.isEmpty,
+                             playingKey: playingKey)
+    }
+    #endif
 
     func isActive(_ id: String) -> Bool {
         ReadAloudPlayer.shared.playing == id || requested == id
@@ -20,12 +36,18 @@ final class ReadAloudRequests {
 
     func beginVoice(_ owner: VoiceScreenModel) {
         voiceOwners.insert(ObjectIdentifier(owner))
+        #if os(iOS)
+        carHandoff?.dismiss()
+        #endif
         stop()
     }
 
     func endVoice(_ owner: VoiceScreenModel) {
         voiceOwners.remove(ObjectIdentifier(owner))
     }
+
+    /// Talk is open in some chat.
+    var voiceOpen: Bool { !voiceOwners.isEmpty }
 
     /// The last voice assignment for this instance and language.
     private func identifier(_ client: APIClient, _ instance: String, _ language: VoiceLanguage) -> String? {
@@ -71,6 +93,12 @@ final class ReadAloudRequests {
         guard !screen.showVoice, voiceOwners.isEmpty else { owner = nil; return }
         ReadAloudPlayer.shared.toggle(id: id, markdown: source, voiceIdentifier: identifier, language: language,
                                       speed: client.cachedSpeed(screen.instance), client: client)
+        #if os(iOS)
+        if ReadAloudPlayer.shared.playing == id, let offer = carHandoffOffer(for: screen, now: .now),
+           screen.readAloudID(offer.key) == id {
+            carHandoff?.markPlayed(offer)
+        }
+        #endif
     }
 
     func stop(owner screen: ChatScreenModel? = nil) {

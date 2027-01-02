@@ -155,6 +155,9 @@ struct ChatScreen: View {
                             approvalsWaiting
                             remindersDue
                             questionsWaiting
+                            #if os(iOS)
+                            carHandoffStrip
+                            #endif
                             if !screen.archived, !chat.isEarlier, let group = screen.contextGroup {
                                 GroupContextLine(group: group) {
                                     groupActions.context = .init(instance: chat.instance, group: group.id)
@@ -226,7 +229,8 @@ struct ChatScreen: View {
         #endif
         .sheet(item: $screen.deciding) { deciding in
             DecisionSheet(title: deciding.kind == .question ? "Save as Open Question" : "Confirm a Decision",
-                          group: deciding.group.name, text: deciding.text, kind: deciding.kind) { text, _ in
+                          instance: screen.instance, group: deciding.group.name,
+                          text: deciding.text, kind: deciding.kind) { text, _ in
                 let context = GroupContextStore(client: store.client, instance: chat.instance, group: deciding.group.id)
                 let saved = if deciding.kind == .question { await context.addQuestion(text, cid: deciding.cid) }
                             else { await context.addDecision(text, cid: deciding.cid) }
@@ -545,6 +549,44 @@ struct ChatScreen: View {
             .accessibilityHint("Scrolls to the oldest unanswered question")
         }
     }
+
+    #if os(iOS)
+    @ViewBuilder
+    private var carHandoffStrip: some View {
+        let requests = ReadAloudRequests.shared
+        if UIDevice.current.userInterfaceIdiom == .phone, let handoff = requests.carHandoff {
+            TimelineView(.explicit([handoff.time, handoff.settledAt, handoff.expiresAt])) { _ in
+                if let offer = requests.carHandoffOffer(for: screen, now: .now) {
+                    let id = screen.readAloudID(offer.key)
+                    let playing = requests.isActive(id)
+                    let label: LocalizedStringKey = playing ? "Stop" :
+                        (offer.isRest ? "Read the rest aloud" : "Read the answer aloud")
+                    HStack(spacing: Design.Space.s8) {
+                        Button {
+                            requests.toggle(id: id, source: offer.source, screen: screen, client: store.client)
+                        } label: {
+                            Label(label, systemImage: playing ? "stop.fill" : "play")
+                                .font(Design.Text.pill)
+                                .foregroundStyle(Color.brand)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, Design.Space.s8)
+                                .quietHitArea()
+                        }
+                        Button {
+                            requests.carHandoff?.dismiss()
+                        } label: {
+                            QuietIcon(symbol: "xmark")
+                        }
+                        .accessibilityLabel("Dismiss read-aloud offer")
+                    }
+                    .buttonStyle(.plain)
+                    .stripColumn()
+                    .background(Color.canvas)
+                }
+            }
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var connectionNotice: some View {

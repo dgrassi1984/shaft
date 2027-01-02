@@ -137,7 +137,8 @@ struct ArtifactWebView {
     static let stateHandler = "shaftState"
     private static let proposeHandler = "shaftPropose"
     private static let touchHandler = "shaftTouch"
-    private static let touchWorld = WKContentWorld.world(name: "SHAFTArtifactTouch")
+    // WebKit preserves script order within a world so code copy can consume its own gestures first.
+    private static let touchWorld = CodeCopy.world
 
     private static let touchScript = """
         (() => {
@@ -179,6 +180,7 @@ struct ArtifactWebView {
             configuration.userContentController.addScriptMessageHandler(WeakReplyHandler(coordinator),
                                                                         contentWorld: .page, name: Self.stateHandler)
         }
+        if !thumbnail, captureKeys, page.kind != "deck" { CodeCopy.install(in: configuration) }
         if !thumbnail, captureKeys, page.kind == "page", onProposal != nil {
             let controller = configuration.userContentController
             controller.addScriptMessageHandler(WeakReplyHandler(coordinator), contentWorld: .page,

@@ -17,18 +17,20 @@ struct ArtifactWidget: Widget {
                 .containerBackground(Color.canvas, for: .widget)
                 .widgetURL(entry.content.link(for: entry.ref))
         }
-        .configurationDisplayName("Artifact")
-        .description("A summary of one artifact or document.")
+        .configurationDisplayName(LocalizedStringResource("Artifact", table: "ArtifactWidget"))
+        .description(LocalizedStringResource("A summary of one artifact or document.", table: "ArtifactWidget"))
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
         .pushHandler(SHAFTWidgetPush.self)
     }
 }
 
 struct ChooseArtifactIntent: WidgetConfigurationIntent {
-    static let title: LocalizedStringResource = "Artifact"
-    static let description = IntentDescription("The artifact or document this widget shows.")
+    static let title: LocalizedStringResource = LocalizedStringResource("Artifact", table: "ArtifactWidget")
+    static let description = IntentDescription(
+        LocalizedStringResource("The artifact or document this widget shows.", table: "ArtifactWidget")
+    )
 
-    @Parameter(title: "Artifact or document")
+    @Parameter(title: LocalizedStringResource("Artifact or document", table: "ArtifactWidget"))
     var artifact: ArtifactEntity?
 }
 

@@ -288,7 +288,8 @@ invalid values treated as `{"on":"unknown"}`. The instance reads it with the cur
 Warm-up and the kept system prompt omit it.
 
 **Typed session.** A streamed typed reply on `X-Shaft-Channel: web` can reuse its conversation's process for
-`SHAFT_TYPED_SESSION_IDLE_S` (90 seconds by default, 0 to disable). The API keeps at most one per instance and
+`SHAFT_TYPED_SESSION_IDLE_S` (300 seconds by default, 0 to disable). Past 90 seconds only the last
+one used stays, and none when macOS reports memory pressure: each can hold about a gigabyte. The API keeps at most one per instance and
 three across all instances. It ends the least recently used quiet one that makes room. If none can, the reply runs
 in its own process. Speech has a separate process. Both end with the conversation, model change, pause, update,
 deletion or API shutdown. Each typed reply has the usual time and call limits. It checks its prompt sources every
@@ -356,7 +357,8 @@ once no reply is left, and as it settles checks what the reply changed in the co
 the journal. The code of both is tested together, and a failure undoes both: they write the same files, and nothing tells their work
 apart. The instance is then told in its inbox, and the operator by a notification, which changes made in replies went
 with it (`runner._tell_undone`), also when a reply's change was held first and fails its next gate. An instance whose code is from before it knew of this (`runner.knows_beside`) still pauses. The rest of what the reply wrote is committed as the reply ends, or with the next commit when the cycle is
-committing at that moment. A Telegram reply never starts this, but one that overlaps such a reply runs beside the cycle too. A Stop is delivered once the agent has said it read the
+committing at that moment. A typed reply made ready while the operator writes does the same for the seconds it takes, when `SHAFT_PREPARE_BESIDE_CYCLE` is `on` (`off` by default; `api.beside_cycle`), unless
+macOS reports memory pressure. It makes no model call, never pauses the cycle, gives way to any real reply, gives up after 3 seconds on a cycle that is at its own checks, and holds no restart. A Telegram reply never starts this, but one that overlaps such a reply runs beside the cycle too. A Stop is delivered once the agent has said it read the
 request (`request_taken`), so one sent right after the request is not lost; a request not written yet is not sent. Source: `supervisor/api.py` `VoiceSessions`,
 `supervisor/runner.py` `Warm`, `template/shaft/talk.py` `answer_loop`.
 
@@ -821,6 +823,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   already dictating, where the browser can dictate), or use 💬 in the title bar to comment on the
   whole document. In the drawer's **Artifacts** view (and the apps' artifact page), **💬 Comment** above the preview
   comments on the whole artifact; select text in the page and **💬 Comment on the selection** comments on that text.
+  In the native apps, artifact pages and rich documents in **Viewing** mode show a **Copy code** button on code blocks.
+  The button copies the code to the clipboard and shows a checkmark for 1.5 seconds.
   The page cannot be read from outside its sandbox, so the supervisor's own script in it (`artifacts.SELECTION_JS`)
   reports the selection and nothing else; the instance is told it is text the page showed (its data may have put it
   there), with what was around it. The instance reads the copies in `notes/artifact-comments/<slug>.md`. A comment chip on a chat turn opens its thread in the drawer.
@@ -909,8 +913,10 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   The operator can put an artifact or document in an iPhone widget. A page can publish a summary with
   `await SHAFT.widget({items: [{text: "Milk", done: false}]})`. The promise uses the reserved state key
   `shaft.widget` to write `widget.json` beside the page. The instance can write the same file while the page is
-  closed. `views` is reserved. Documents and Markdown artifacts without a widget file use their tasks or first
-  paragraph. The widget runs no page scripts. See app API §10.8.1b for the file format and limits.
+  closed. `views` is reserved. If the file is absent or older than the page or its saved state, the server reads the
+  assembled page in headless Chromium. It uses a valid publication from the page, or else
+  derives a list or text. Documents and Markdown artifacts without a widget file use their tasks or first paragraph.
+  See app API §10.8.1b for the file format and limits.
   Each named file is put in once; inlined, a script runs where its tag stands (`defer` and `async` mean
   nothing there, and are listed as problems). Limits: `index.html` 4 MB, `data.json` 1 MB, each `.js` or `.css`
   8 MB, the page 32 MB, 16 files; the 100 most recently changed folders are read, and any pinned one past them.
@@ -1013,8 +1019,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   The Google Docs section lists documents the instance may read and propose changes to. The picker starts
   from **Choose documents** (`/google/documents`). See [Changes to Google Docs](integrations.md#changes-to-google-docs).
   **Personal** contains Reminders, Event threads, the operator's location, meetings without an account, and notes
-  from Claude sessions. **Shared folders** lists read-only folders by their `shared/<label>/` references and lets the
-  operator stop sharing one or all. Shortcuts have their own panel.
+  from Claude sessions. **Shared folders** lists folders by their `shared/<label>/` references, each read-only or read
+  and write. The operator can allow changes, make a folder read-only again, and stop sharing one or all. Shortcuts have their own panel.
 - **Sign-in** in each Google account panel shows the OAuth client, granted scopes, login date, and missing operator scopes.
   Missing scopes show the exact CLI login command and the client's Google Cloud Data Access setup steps.
   Calendar rows show whether they are writable. **Allow writing** and **Read only** change the stored grant by calendar ID.
@@ -1314,7 +1320,9 @@ set by `SHAFT_APP_API_FIXTURES`.
   The answer is the conversation's own draft, so **Open Chat** shows it in the composer and **Close** keeps it there;
   **Send** sends it to that conversation and marks it read. On a hardware keyboard, Return or Cmd-Return sends and
   Shift- or Option-Return adds a line. Return on the on-screen keyboard adds a line. A thread that has ended has no Reply.
-  The same Return, Shift-Return and Option-Return keys work when typing an **Other…** answer to a choice question.
+  The same Return, Shift-Return and Option-Return keys work when typing an **Other…** answer to a choice question,
+  a comment on a document or a page, and the message a page wrote for you to send. That one takes no Return in its first
+  moment on screen, nor one held down since before: the page opened it, not you.
 - **🎙 beside every Reply and Comment (apps).** Wherever a Reply or a Comment button shows over a message, a card, a
   selection, a comment thread or an artifact, a microphone stands beside it: it does the same and starts dictating
   into the new answer or comment at once (the selection and long-press menus offer **Dictate Reply** and
@@ -1359,7 +1367,7 @@ set by `SHAFT_APP_API_FIXTURES`.
   paragraphs, tables and code, with **↩ Reply** (**+ Quote** once a card waits) beside the selection and in its
   right-click menu, which also has Copy and Reply for the whole message, Copy code and the thumbs. Enter sends,
   Shift-Enter and Option-Enter insert a new line, Cmd-Enter queues (sends now when idle); `/` focuses the composer;
-  files pasted or dropped are attached, also when dropped anywhere on the chat; a folder is refused with a message. Use **+** → **Folder…** to share a folder read-only or insert its existing `shared/<label>/` reference.
+  files pasted or dropped are attached, also when dropped anywhere on the chat; a folder is refused with a message. Use **+** → **Folder…** to share a new folder read-only or insert its existing `shared/<label>/` reference.
   On the server Mac, this opens the folder picker. On iPhone, iPad and remote Mac pairings, choose a shared folder
   or enter a new path on the server Mac. SHAFT uses the grant's returned label and holds Send while sharing.
   On iPhone and iPad, **+** → **Take Photo** opens the camera and attaches the photo to the draft as a JPEG. The

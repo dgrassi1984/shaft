@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Folder… from the composer's + menu where the server Mac's folders cannot be browsed from here (iOS, or a Mac paired
 /// with another Mac): a folder already shared is one tap from the message, and any other folder on the server Mac is
-/// shared by its path, read-only, as in Settings → Access. Either way the draft names it as `shared/<label>/`.
+/// shared read-only by its path. Either way the draft names it as `shared/<label>/`.
 struct ShareFolderSheet: View {
     let chat: ChatStore
     let instance: String
@@ -33,6 +33,9 @@ struct ShareFolderSheet: View {
                                 VStack(alignment: .leading, spacing: Design.Space.s4) {
                                     Text("shared/\(folder.label)/")
                                     Text(folder.path).font(.caption).foregroundStyle(Color.textSecondary)
+                                    if folder.write == true {
+                                        Text("Read and write").font(.caption).foregroundStyle(Color.textSecondary)
+                                    }
                                 }
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -61,7 +64,7 @@ struct ShareFolderSheet: View {
                 } header: {
                     Text("Another folder")
                 } footer: {
-                    Text("\(instance) can read it, never change it, from its reply to this message on. Stop sharing in Settings → Access.")
+                    Text("New folders are shared read-only from \(instance)'s reply to this message on. You can allow changes or stop sharing in Settings → Access.")
                         .foregroundStyle(Color.textSecondary)
                 }
             }

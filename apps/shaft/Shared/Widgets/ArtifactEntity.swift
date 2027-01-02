@@ -3,7 +3,8 @@ import Foundation
 import SHAFTKit
 
 struct ArtifactEntity: AppEntity {
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Artifact or document"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = TypeDisplayRepresentation(
+        name: LocalizedStringResource("Artifact or document", table: "ArtifactWidget"))
     static let defaultQuery = ArtifactQuery()
 
     let id: String
@@ -17,7 +18,8 @@ struct ArtifactEntity: AppEntity {
     init(ref: WidgetPageRef, title: String, duplicate: Bool = false) {
         id = ref.id
         self.title = title
-        let kind = ref.pin.kind == .artifact ? "Artifact" : "Document"
+        let kind = ref.pin.kind == .artifact ? String(localized: "Artifact", table: "ArtifactWidget")
+            : String(localized: "Document", table: "ArtifactWidget")
         let location = duplicate ? ref.pin.path ?? ref.pin.slug : ref.instance
         subtitle = "\(kind) · \(location)"
     }
@@ -71,11 +73,11 @@ struct ArtifactQuery: EntityStringQuery {
                 }
                 let missing = choices.compactMap(\.missing).joined(separator: ", ")
                 let shown = choices.filter { !$0.items.isEmpty }
-                if shown.isEmpty, !missing.isEmpty { throw ShortcutError("Did not load: \(missing).") }
+                if shown.isEmpty, !missing.isEmpty { throw ShortcutError(LocalizedStringResource("Did not load: \(missing).", table: "ArtifactWidget")) }
                 // iOS hides a section without rows, so what is missing goes on the first one it shows.
                 return IntentItemCollection(sections: shown.enumerated().map { index, choice in
                     let title = index == 0 && !missing.isEmpty
-                        ? "\(choice.instance) · did not load: \(missing)" : choice.instance
+                        ? String(localized: "\(choice.instance) · did not load: \(missing)", table: "ArtifactWidget") : choice.instance
                     return IntentItemSection("\(title)", items: choice.items)
                 })
             }
@@ -115,8 +117,8 @@ struct ArtifactQuery: EntityStringQuery {
             return ArtifactEntity(ref: ref, title: row.title, duplicate: titles[row.title.lowercased(), default: []].count > 1)
         }
         let missing: String? = switch (artifactList, docList) {
-        case (nil, _): "\(instance) artifacts"
-        case (_, nil): "\(instance) documents"
+        case (nil, _): String(localized: "\(instance) artifacts", table: "ArtifactWidget")
+        case (_, nil): String(localized: "\(instance) documents", table: "ArtifactWidget")
         default: nil
         }
         return (instance, items, missing, nil)

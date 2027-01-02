@@ -54,3 +54,80 @@ final class UpdateFeedTests: XCTestCase {
         }
     }
 }
+
+final class UpdateReminderTests: XCTestCase {
+    /// Bug guarded (pre-gate review): while he only spoke, the Mac passed for idle and the dialog took the screen.
+    func testTheDialogNeverOpensByItselfWhileTheOperatorIsSpeaking() {
+        XCTAssertTrue(UpdateReminder.opensDialog(immediateFocus: true, speaking: false))
+        XCTAssertFalse(UpdateReminder.opensDialog(immediateFocus: true, speaking: true))
+        XCTAssertFalse(UpdateReminder.opensDialog(immediateFocus: false, speaking: false))
+        XCTAssertFalse(UpdateReminder.opensDialog(immediateFocus: false, speaking: true))
+    }
+
+    func testScheduledCheckPublishesDisplayVersion() {
+        var reminder = UpdateReminder()
+        reminder.found("2.0", userInitiated: false)
+        XCTAssertEqual(reminder.ready, "2.0")
+    }
+
+    func testManualCheckDoesNotPublishAReminder() {
+        var reminder = UpdateReminder()
+        reminder.found("2.0", userInitiated: true)
+        XCTAssertNil(reminder.ready)
+    }
+
+    func testSkipClearsReminderWhenSessionFinishes() {
+        var reminder = UpdateReminder()
+        reminder.found("2.0", userInitiated: false)
+        reminder.record(.skip)
+        XCTAssertEqual(reminder.ready, "2.0")
+        reminder.finish(successfully: true)
+        XCTAssertNil(reminder.ready)
+    }
+
+    func testInstallClearsReminderWhenSessionFinishes() {
+        var reminder = UpdateReminder()
+        reminder.found("2.0", userInitiated: false)
+        reminder.record(.install)
+        XCTAssertEqual(reminder.ready, "2.0")
+        reminder.finish(successfully: true)
+        XCTAssertNil(reminder.ready)
+    }
+
+    func testRemindMeLaterKeepsReminder() {
+        var reminder = UpdateReminder()
+        reminder.found("2.0", userInitiated: false)
+        reminder.record(.dismiss)
+        reminder.finish(successfully: true)
+        XCTAssertEqual(reminder.ready, "2.0")
+    }
+
+    func testFailedInstallKeepsReminderAndDiscardsSessionOutcome() {
+        var reminder = UpdateReminder()
+        reminder.found("2.0", userInitiated: false)
+        reminder.record(.install)
+        reminder.finish(successfully: false)
+        XCTAssertEqual(reminder.ready, "2.0")
+        reminder.finish(successfully: true)
+        XCTAssertEqual(reminder.ready, "2.0")
+    }
+
+    func testAVersionTheFeedNoLongerOffersLeavesTheSidebar() {
+        var reminder = UpdateReminder()
+        reminder.found("2.0", userInitiated: false)
+        reminder.record(.dismiss)
+        reminder.finish(successfully: true)
+        reminder.foundNothing()
+        reminder.finish(successfully: false)
+        XCTAssertNil(reminder.ready)
+    }
+
+    func testNewerScheduledVersionReplacesDismissedVersion() {
+        var reminder = UpdateReminder()
+        reminder.found("2.0", userInitiated: false)
+        reminder.record(.dismiss)
+        reminder.finish(successfully: true)
+        reminder.found("2.1", userInitiated: false)
+        XCTAssertEqual(reminder.ready, "2.1")
+    }
+}
