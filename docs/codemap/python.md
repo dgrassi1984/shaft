@@ -172,7 +172,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/orders.py` | `Missing` | `path`, `checks_path`, `copy_path`, `listing`, `clean`, `in_force`, `add`, `added`, `drop`, `recent_dropped`, `snapshot`, `line`, `copy_corrections`, `corrections`, `case`, `check`, `requested`, `request_case`, `log_check`, `refusal`, `shown`, `violations` |
 | `supervisor/outbox.py` | `Refused` | `store`, `new`, `get`, `of_card`, `files`, `pending_mail`, `mail_of`, `typed_of`, `draft_of`, `ticket_of`, `browser_of`, `mail_registry`, `update`, `signed_text`, `edited_note`, `card_text`, `sendable`, `discard`, `send_gchat`, `whatsapp_link`, `whatsapp_note` |
 | `supervisor/outcomes.py` | — | `records`, `draft_records`, `delivery_lines`, `record_text`, `lines`, `offer_lines` |
-| `supervisor/page_draw.py` | `NotDrawn`, `NoBrowser` | `read` |
+| `supervisor/page_draw.py` | `NotDrawn`, `Busy`, `NoBrowser` | `read`, `clear_left` |
 | `supervisor/page_message.py` | — | `clean`, `block` |
 | `supervisor/page_places.py` | — | `follow`, `on_text` |
 | `supervisor/page_seen.py` | `Missing` | `record_import`, `forget_import`, `imported`, `openings`, `baseline`, `changed`, `listing`, `mark`, `operator_saved`, `forget` |
@@ -492,7 +492,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_orders_outside_locks.py` | `OrdersOutsideLocksTest` | — |
 | `supervisor/tests/test_own_drive.py` | `FakeDriveTokens`, `FakeDrive`, `DriveCase`, `DriveLoginTest`, `DriveKeyTest`, `BinaryBodyTest`, `DriveReplayTest` | `drive_key` |
 | `supervisor/tests/test_own_mail.py` | `FakeTokens`, `FakeGmail`, `OwnMailCase`, `TokenTest`, `ExamAndReplayTest`, `LoginTest` | `key` |
-| `supervisor/tests/test_page_draw.py` | `PageDrawTest` | — |
+| `supervisor/tests/test_page_draw.py` | `LeftFoldersTest`, `PageDrawTest` | — |
 | `supervisor/tests/test_page_messages.py` | `CleanTest`, `BridgeTest`, `WebSheetTest`, `SendTest`, `OwnWordsTest`, `RouteTest` | `user` |
 | `supervisor/tests/test_page_places.py` | `PagePlacesTest`, `PageScriptTest` | `drawn`, `picked`, `before` |
 | `supervisor/tests/test_page_seen.py` | `PageSeenTest` | — |

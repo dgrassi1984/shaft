@@ -1,4 +1,5 @@
 """Read assembled artifacts in the shared headless Chromium and its page sandbox."""
+import fcntl
 import json
 import os
 import subprocess
@@ -13,6 +14,25 @@ from unittest import mock
 
 from supervisor import artifacts, browser, core, page_draw
 from supervisor.core import PROJECT
+
+
+class LeftFoldersTest(unittest.TestCase):
+    def test_only_folders_no_server_holds_are_deleted(self):
+        with TemporaryDirectory() as tmp, mock.patch.object(page_draw.tempfile, "gettempdir", return_value=tmp):
+            held, left, bare, fresh, other, link = (
+                Path(tmp) / name for name in [page_draw.PREFIX + n for n in ("held", "left", "bare", "fresh")]
+                + ["shaft-page-marks-x", page_draw.PREFIX + "link"])
+            for folder in (held, left, bare, fresh, other):
+                folder.mkdir()
+            for folder in (held, left, fresh, other):
+                (folder / page_draw.OWNER).touch()
+            link.symlink_to(other)
+            for folder in (held, left, bare, other):
+                os.utime(folder, (1, 1))
+            with open(held / page_draw.OWNER) as owner:
+                fcntl.flock(owner, fcntl.LOCK_EX)
+                page_draw.clear_left()
+            self.assertEqual({p.name for p in Path(tmp).iterdir()}, {p.name for p in (held, fresh, other, link)})
 
 
 class PageDrawTest(unittest.TestCase):

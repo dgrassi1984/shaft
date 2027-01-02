@@ -80,8 +80,10 @@ class WidgetTest(test_app_api.AppTest):
         self.assertEqual(self.publish({"text": "Shopping"}).status, 200)
         older = self.index.stat().st_mtime - 60
         os.utime(self.file, (older, older))
+        artifacts._drawn.clear()
         self.error(self.api(self.widget_url), 503, "not_drawn")      # never the old list as if it were current
         self.assertEqual(read.call_count, 2)
+        artifacts._drawn.clear()
         read.side_effect = page_draw.NoBrowser("no shared Chromium")
         self.assertEqual(self.get(self.widget_url)["text"], "Shopping")
 
@@ -154,6 +156,25 @@ class WidgetTest(test_app_api.AppTest):
         self.assertEqual(self.get(self.widget_url)["text"], "Milk")
         self.assertEqual(json.loads(read.call_args.args[1]), {"checked": True})
         self.assertEqual((state.read_bytes(), state.stat().st_mtime_ns), before)
+
+    def test_a_page_that_failed_is_left_alone_for_a_while(self):
+        url = self.endpoint + "?slug=wish"
+        with mock.patch("supervisor.page_draw.read", side_effect=page_draw.NotDrawn("the page took too long")) as read, \
+                mock.patch("supervisor.artifacts.time.monotonic", return_value=1000.0) as clock:
+            for _ in range(3):
+                self.error(self.api(url), 503, "not_drawn")
+            self.assertEqual(read.call_count, 1)
+            self.get(self.state_url, method="POST", data={"slug": "wish", "op": "set", "key": "checked", "json": "1"})
+            self.error(self.api(url), 503, "not_drawn")
+            self.assertEqual(read.call_count, 2)
+            clock.return_value += artifacts.FAILED_S
+            self.error(self.api(url), 503, "not_drawn")
+            self.assertEqual(read.call_count, 3)
+            read.side_effect = page_draw.Busy("other pages were being read")
+            clock.return_value += artifacts.FAILED_S
+            self.error(self.api(url), 503, "not_drawn")
+            self.error(self.api(url), 503, "not_drawn")
+            self.assertEqual(read.call_count, 5)          # not this page's fault: tried each time
 
     def test_an_empty_publication_does_not_hide_the_list(self):
         found = {"published": "{}", "items": [{"text": "Milk", "done": False}], "text": ""}

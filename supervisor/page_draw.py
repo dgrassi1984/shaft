@@ -10,9 +10,12 @@ page saves while it is read is dropped. What comes back is checked as a publishe
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
+import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -25,10 +28,16 @@ from .core import HOME
 DEADLINE_S = 6.0        # with the wait for another page's turn: the app gives its request 10 seconds
 MAX_ANSWER = 1 << 20     # of the browser: what READ_JS gives is far less, but the page could make it anything
 _turn = threading.Lock()                  # one browser at a time
+PREFIX = "shaft-page-draw-"               # a read's folder, in the per-user temp folder
+OWNER = "owner"                           # the file in it that its server keeps locked
 
 
 class NotDrawn(Exception):
     """The page could not be read this time (too slow, the browser failed)."""
+
+
+class Busy(NotDrawn):
+    """Other pages took the time: nothing about this one."""
 
 
 class NoBrowser(NotDrawn):
@@ -138,15 +147,30 @@ def read(document: str, state: str) -> dict:
     if chromium is None:
         raise NoBrowser("no shared Chromium")
     if not _turn.acquire(timeout=DEADLINE_S):
-        raise NotDrawn("other pages were being read")
+        raise Busy("other pages were being read")
     try:
         # The browser's last processes may still write as the folder goes
-        with tempfile.TemporaryDirectory(prefix="shaft-page-", ignore_cleanup_errors=True) as tmp:
+        with tempfile.TemporaryDirectory(prefix=PREFIX, ignore_cleanup_errors=True) as tmp, \
+                open(Path(tmp) / OWNER, "w") as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX)
             return _read(Path(tmp).resolve(), chromium, document, state, ends)
     except OSError as e:
         raise NotDrawn(f"the browser did not run ({e})") from None
     finally:
         _turn.release()
+
+
+def clear_left() -> None:
+    """Delete the folders of reads that a stopped server never finished. Called as the web server starts: another
+    process's read, or one just starting, is left alone."""
+    for folder in Path(tempfile.gettempdir()).glob(f"{PREFIX}*"):
+        with contextlib.suppress(OSError):
+            st = folder.lstat()
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or time.time() - st.st_mtime < 60:
+                continue
+            with contextlib.suppress(FileNotFoundError), open(folder / OWNER) as owner:
+                fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)        # BlockingIOError, an OSError: in use
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def _read(folder: Path, chromium: Path, document: str, state: str, ends: float) -> dict:

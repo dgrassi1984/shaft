@@ -1433,36 +1433,52 @@ def _read_widget(fd: int) -> tuple[dict | None, float | None, str]:
         return None, mtime, str(e)
 
 
-_drawn: OrderedDict[tuple[str, str], tuple[str, str, float, dict]] = OrderedDict()   # by (instance, slug)
+# (instance, slug) -> (version, state digest, when, its summary or why it could not be read)
+_drawn: OrderedDict[tuple[str, str], tuple[str, str, float, dict | str]] = OrderedDict()
 _drawn_lock = threading.Lock()
 DRAWN_COUNT = 32
 DRAWN_S = 25 * 60                         # less than a widget's 30 minutes: a page may say "today"
+FAILED_S = 5 * 60                         # a page that cannot be read costs seconds of the one browser
 
 
 def _draw_widget(name: str, s: str, version: str) -> dict:
     """What the page shows, as a summary: its own (SHAFT.widget) when it gives one. Read again only when the page or its
-    saved state changed, or after DRAWN_S. Raise page_draw.NotDrawn."""
+    saved state changed, or after DRAWN_S (FAILED_S when it could not be read). Raise page_draw.NotDrawn."""
     from . import page_draw
     kept = state(name, s)
     rev = state_digest(kept)
     with _drawn_lock:
         if hit := _drawn.get((name, s)):
             _drawn.move_to_end((name, s))
-    if hit and hit[:2] == (version, rev) and time.monotonic() - hit[2] < DRAWN_S:
-        return hit[3]
+    if hit and hit[:2] == (version, rev):
+        failed, age = isinstance(hit[3], str), time.monotonic() - hit[2]
+        if failed and age < FAILED_S:
+            raise page_draw.NotDrawn(hit[3])
+        if not failed and age < DRAWN_S:
+            return hit[3]
     shown = page(name, s)
-    found = page_draw.read(shown["html"], kept)
+
+    def remember(result: dict | str) -> None:
+        with _drawn_lock:
+            _drawn[(name, s)] = (shown["version"], rev, time.monotonic(), result)
+            _drawn.move_to_end((name, s))
+            while len(_drawn) > DRAWN_COUNT:
+                _drawn.popitem(last=False)
+
+    try:
+        found = page_draw.read(shown["html"], kept)
+    except (page_draw.NoBrowser, page_draw.Busy):
+        raise
+    except page_draw.NotDrawn as e:
+        remember(str(e))
+        raise
     summary = None
     if found.get("published") is not None:
         with contextlib.suppress(Invalid):
             summary = _widget_summary(found["published"])
     if not summary:                       # nothing, or {} from a page that had not its list yet
         summary = _checked_summary({"items": found["items"]} if found.get("items") else {"text": found.get("text", "")})
-    with _drawn_lock:
-        _drawn[(name, s)] = (shown["version"], rev, time.monotonic(), summary)
-        _drawn.move_to_end((name, s))
-        while len(_drawn) > DRAWN_COUNT:
-            _drawn.popitem(last=False)
+    remember(summary)
     return summary
 
 
