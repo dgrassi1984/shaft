@@ -19,6 +19,7 @@ import sys
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime
 from pathlib import Path
 
 from . import core, display_names, order
@@ -185,9 +186,17 @@ def read(name: str, path: str) -> tuple[str | None, str]:
     return None if data is None else data.decode(errors="replace"), digest
 
 
+def _led(name: str, rel: str) -> tuple[str, bytes] | None:
+    """(sha, bytes) of the version that counts, when it is the archive's: the file is then the instance's copy."""
+    from . import doc_lead
+    return doc_lead.head(name, rel) if rel in doc_lead.leading(name) else None
+
+
 def read_bytes(name: str, path: str) -> tuple[bytes | None, str]:
     rel = _rel(path)
     p = _path(name, rel)
+    if led := _led(name, rel):
+        return led[1], led[0]
     if p.is_symlink() or not p.is_file():
         return None, "none"
     try:                                          # opened with no link followed: nothing swapped in after the check
@@ -205,6 +214,10 @@ def sharing_source(name: str, path: str, since=None, *, metadata_only=False):
     rel = _rel(path)
     try:
         root = instance_root(name)
+        if led := _led(name, rel):                # no file's stamp: it is the version that is the same or another
+            digest, data = led
+            stamp = (0, 0, int(digest[:15], 16), 0, len(data))
+            return (stamp, None, None) if metadata_only or stamp == since else (stamp, data.decode(errors="replace"), digest)
         fd = open_beneath(root, Path(DIR, rel).parts, os.O_RDONLY | os.O_NONBLOCK)
     except (SystemExit, UnsafePath, FileNotFoundError):
         return None, None, None
@@ -232,6 +245,13 @@ def sharing_source(name: str, path: str, since=None, *, metadata_only=False):
 def raw(name: str, path: str) -> bytes | None:
     """A document's bytes, whatever its size up to SHAFT_FILE_READ_MAX_MB (the apps' download, the way to one too big
     to show: /app/v1/docs/<n>/raw); None when there is no such document. TooBig past that."""
+    rel = _rel(path)
+    led = _led(name, rel)
+    return led[1] if led else raw_copy(name, rel)
+
+
+def raw_copy(name: str, path: str) -> bytes | None:
+    """What the instance's file holds, also when the archive's version is the one that counts."""
     rel = _rel(path)
     p = _path(name, rel)
     if p.is_symlink() or not p.is_file():
@@ -302,6 +322,8 @@ def digest(name: str, rel: str) -> str | None:
     if _rel(f"{DIR}/{rel}") != rel:
         raise Refused("invalid document path")
     p = _path(name, rel)
+    if led := _led(name, rel):
+        return led[0]
     try:
         if not p.is_file():
             return None
@@ -350,10 +372,26 @@ def _listing(name: str, unreadable=None) -> list[dict]:
             continue
         out.append({"path": rel, "title": _shown_title(names, name, rel), "bytes": st.st_size,
                     "mtime": st.st_mtime, "sha": digest})
+    out = _with_led(name, names, out)
     below = str(base) + os.sep
     for key in [k for k in list(_digests) if k.startswith(below) and k not in found]:
         _digests.pop(key, None)
     return sorted(out, key=lambda d: d["mtime"], reverse=True)
+
+
+def _with_led(name: str, names: dict[str, str], out: list[dict]) -> list[dict]:
+    """The documents the archive leads as it has them, also one whose copy is missing now."""
+    from . import doc_history, doc_lead
+    if not (leading := doc_lead.leading(name)):
+        return out
+    found = {d["path"]: d for d in out}
+    for rel in leading:
+        row = next((r for r in reversed(doc_history.rows(name, rel)) if r["sha"] != "none"), None)
+        if row is None or rel in found and found[rel]["sha"] == row["sha"]:
+            continue
+        found[rel] = {"path": rel, "title": _shown_title(names, name, rel), "bytes": row["bytes"],
+                      "mtime": datetime.fromisoformat(row["at"]).timestamp(), "sha": row["sha"]}
+    return list(found.values())
 
 
 def snapshot(name: str) -> dict[str, str]:
@@ -421,7 +459,12 @@ def _write_held(name: str, path: str, text: str, expect_sha: str) -> dict:
     data = text.replace("\r\n", "\n").encode()
     if len(data) > MAX_BYTES:
         raise Refused(f"{DIR}/{rel} would be {_kb(len(data))}: at most {_kb(MAX_BYTES)}")
-    from . import doc_history
+    from . import doc_history, doc_lead
+    if rel in doc_lead.leading(name):
+        before = doc_lead.write(name, rel, data, expect_sha)
+        doc_history.follow_comments(name, rel)
+        log(f"{name}: {DIR}/{rel} edited by the operator")
+        return {"path": rel, "old": before.decode(errors="replace"), "sha": sha(data)}
     p = _path(name, rel, create=True)
     with config_lock(p), doc_history.lock(name, rel):
         before, now = read_bytes(name, rel)
@@ -442,9 +485,10 @@ def _write_held(name: str, path: str, text: str, expect_sha: str) -> dict:
 
 def remove(name: str, path: str, expect_sha: str) -> dict:
     """The operator's deletion: only the existing document whose sha they saw may be removed."""
-    from . import doc_history
+    from . import doc_history, doc_lead
     rel = _rel(path)
     p = _path(name, rel)
+    doc_lead.drop(name, rel, expect_sha)
     with config_lock(p), doc_history.lock(name, rel):
         before, now = read_bytes(name, rel)
         old = None if before is None else before.decode(errors="replace")

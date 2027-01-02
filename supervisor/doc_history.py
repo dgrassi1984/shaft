@@ -141,6 +141,10 @@ def text(name: str, rel: str, sha: str) -> str:
     return (_folder(name, rel) / "blobs" / sha).read_bytes().decode(errors="replace")
 
 
+def blob(name: str, rel: str, sha: str) -> bytes:
+    return (_folder(name, rel) / "blobs" / sha).read_bytes()
+
+
 def record_best_effort(name: str, rel: str, text: str | bytes | None, sha: str, by: str) -> None:
     try:
         record(name, rel, text, sha, by)
@@ -165,10 +169,13 @@ def _log(message: str) -> None:
 
 
 def observe(name: str, shas: dict[str, str]) -> None:
-    """Record the documents that moved since their last version, as the instance's; `shas`: docs.snapshot's."""
+    """Record the documents that moved since their last version, as the instance's; `shas`: docs.snapshot's. Not one that
+    the archive leads: what its copy holds is a version only once it is settled (doc_lead)."""
+    from . import doc_lead
+    leading = doc_lead.leading(name)
     for rel, sha in shas.items():
         try:
-            if sha == "too-big" or _last_sha(_folder(name, rel)) == sha:
+            if rel in leading or sha == "too-big" or _last_sha(_folder(name, rel)) == sha:
                 continue
             with lock(name, rel):
                 text, now = docs.read_bytes(name, rel)       # under the lock: never an operator's save taken for the instance's

@@ -465,6 +465,16 @@ def _take_held(name: str, gen: str, doc: str, rel: str, title: str | None = None
     return True
 
 
+def take(name: str, rel: str) -> bool:
+    """Bring this document up to its history now. Whether the archive has all of it."""
+    try:
+        gen = generation(name)
+        return bool(gen and (doc := ids(name).get(rel)) and _take(name, gen, doc, rel))
+    except (Exception, SystemExit) as e:                         # noqa: BLE001: its history keeps it until it can
+        _log(f"archive: {name}/{docs.DIR}/{rel} was not copied to the archive: {type(e).__name__}: {e}")
+        return False
+
+
 def may_drop(name: str, rel: str) -> bool:
     """Before doc_history drops versions of a document: whether the archive has all it wants of them. Its caller holds
     doc_history.lock. When the archive cannot be written the versions stay where they are."""
