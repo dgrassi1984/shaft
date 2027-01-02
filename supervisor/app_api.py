@@ -4302,8 +4302,8 @@ def _all_saved(n: str, agreed: str) -> None:
     try:
         archive.settle(n, agreed)
     except archive.Unsaved as e:
-        raise Refusal(409, "unsaved_documents", f"{e}. This app cannot show which: update it, or run `shaft delete {n}` "
-                      "in a terminal.", token=e.token, documents=[{k: d[k] for k in ("path", "why")} for d in e.documents]) from None
+        raise Refusal(409, "unsaved_documents", f"{e}. This app cannot show which: update it, then try again.",
+                      token=e.token, documents=[{k: d[k] for k in ("path", "why")} for d in e.documents]) from None
     except archive.Refused as e:
         raise Refusal(409, "refused", f"{n} was not deleted: {e}") from None
 

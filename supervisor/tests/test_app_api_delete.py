@@ -65,7 +65,7 @@ class DeleteInstanceTest(LocalTest):
         with mock.patch.object(archive, "unsaved", return_value=left):
             err = self.error(self.local_api(PATH, "POST", data=CONFIRM), 409, "unsaved_documents")
             self.assertEqual(err["documents"], [{"path": "a.md", "why": "is not in the archive"}])
-            self.assertIn("shaft delete wisp", err["message"])
+            self.assertIn("update it, then try again", err["message"])
             self.error(self.local_api(PATH, "POST", data={**CONFIRM, "unsaved": "another"}), 409, "unsaved_documents")
             self.run_now.assert_not_called()
             done = self.local_api(PATH, "POST", data={**CONFIRM, "unsaved": err["token"]})

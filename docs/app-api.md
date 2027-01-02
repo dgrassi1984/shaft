@@ -523,7 +523,7 @@ nothing is stopped or deleted and the server returns `409 unsaved_documents`. It
 `documents` (`[{path, why}]`, every one of them) and `token`. Show the list; on a second, explicit confirmation send
 the same body with `unsaved` set to that token. It agrees to that list only: if the list changed meanwhile, the answer is
 `409 unsaved_documents` again, with the new one. The message tells the operator of an app that cannot show the list to
-update it or to run `shaft delete` in a terminal.
+update it and try again.
 
 The server runs `shaft kill <n> --wait 120` to pause the instance and stop its work, then runs
 `shaft delete <n> --yes`. If either command fails, the server returns `409 refused` with the command's last
