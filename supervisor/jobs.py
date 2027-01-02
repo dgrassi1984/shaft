@@ -830,8 +830,10 @@ def _publish(name: str, root: Path, job: dict, begun: dict[str, str] = {}) -> li
             continue
         digest = hashlib.sha256(data).hexdigest()
         # Of a document that the archive leads nothing is replaced: what goes in there is compared with what it holds
-        if last.get(target) == digest and not (target in unsure and (
-                _document(target) in doc_lead.leading(name) or _stands(root, target) in unsure[target])):
+        if last.get(target) == digest and not (target in unsure and (_document(target) in doc_lead.leading(name)
+                                                                     or (stands := _stands(root, target)) in unsure[target])):
+            if target in unsure and stands:                      # someone changed it since: what it has from now on is theirs
+                del unsure[target]
             _leads(doc_lead.job_over, name, target, plugin)
             continue
         held = unsure.get(target, [])
