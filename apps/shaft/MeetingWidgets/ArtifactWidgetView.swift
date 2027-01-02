@@ -3,7 +3,7 @@ import SwiftUI
 import WidgetKit
 
 /// One chosen artifact or document on the Home Screen (small, medium, large).
-/// The caller attaches `.containerBackground` and `.widgetURL`: the whole widget is a single tap target.
+/// The caller attaches `.containerBackground` and `.widgetURL` for taps outside the checklist toggles.
 struct ArtifactWidgetView: View {
     let entry: ArtifactEntry
     @Environment(\.widgetFamily) private var family
@@ -18,9 +18,14 @@ struct ArtifactWidgetView: View {
     }
 
     var body: some View {
-        contentBody
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .accessibilityElement(children: .combine)
+        Group {
+            if case .page = entry.content {
+                contentBody
+            } else {
+                contentBody.accessibilityElement(children: .combine)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder
@@ -29,6 +34,7 @@ struct ArtifactWidgetView: View {
         case .page(let page, let fetchedAt, let failure):
             ArtifactPageBody(
                 page: page,
+                ref: entry.ref,
                 fallbackName: entryName ?? entry.ref?.pin.title,
                 fetchedAt: fetchedAt,
                 now: entry.date,
@@ -131,6 +137,7 @@ private enum PageKindState {
 
 private struct ArtifactPageBody: View {
     let page: WidgetPage
+    let ref: WidgetPageRef?
     let fallbackName: String?
     let fetchedAt: Date
     let now: Date
@@ -195,6 +202,15 @@ private struct ArtifactPageBody: View {
     private var contentOpacity: Double { failure == nil ? 1 : 0.6 }
 
     var body: some View {
+        if case .openList = state {
+            familyBody
+        } else {
+            familyBody.accessibilityElement(children: .combine)
+        }
+    }
+
+    @ViewBuilder
+    private var familyBody: some View {
         switch family {
         case .systemSmall:
             smallBody
@@ -203,6 +219,18 @@ private struct ArtifactPageBody: View {
         default:
             mediumBody
         }
+    }
+
+    private func canTick(_ text: String) -> Bool {
+        WidgetPageContent.page(page, fetchedAt: fetchedAt, failure: failure).canTick(text, for: ref)
+    }
+
+    private func openItem(_ text: String, font: Font) -> some View {
+        var intent: TickArtifactItemIntent?
+        if canTick(text), let ref, case .artifact(let slug) = ref.target {
+            intent = TickArtifactItemIntent(instance: ref.instance, slug: slug, text: text, rev: page.rev)
+        }
+        return OpenItemRow(text: text, font: font, palette: palette, intent: intent)
     }
 
     // MARK: - Small
@@ -296,7 +324,7 @@ private struct ArtifactPageBody: View {
                 Spacer(minLength: 5)
                 VStack(alignment: .leading, spacing: rowSpacing) {
                     ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
-                        OpenItemRow(text: item, font: rowFont, palette: palette)
+                        openItem(item, font: rowFont)
                     }
                 }
                 .opacity(contentOpacity)
@@ -343,6 +371,7 @@ private struct ArtifactPageBody: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: shown.contains(where: canTick) ? .contain : .combine)
     }
 
     private func smallAllDone(done: Int?, showText: Bool, showSymbol: Bool, showTimestamp: Bool) -> some View {
@@ -714,7 +743,7 @@ private struct ArtifactPageBody: View {
             if hasRows {
                 VStack(alignment: .leading, spacing: rowSpacing) {
                     ForEach(Array(shownOpen.enumerated()), id: \.offset) { _, item in
-                        OpenItemRow(text: item, font: rowFont, palette: palette)
+                        openItem(item, font: rowFont)
                     }
                     ForEach(Array(shownDone.enumerated()), id: \.offset) { _, item in
                         DoneItemRow(text: item, font: rowFont, palette: palette)
@@ -738,6 +767,7 @@ private struct ArtifactPageBody: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: shownOpen.contains(where: canTick) ? .contain : .combine)
     }
 
     private func wideAllDone(
@@ -923,21 +953,23 @@ private struct ArtifactPageBody: View {
     }
 }
 
-/// One open checklist item: a small quiet ring that reads as a mark, never as a tappable checkbox.
 private struct OpenItemRow: View {
     let text: String
     let font: Font
     let palette: WidgetPalette
+    let intent: TickArtifactItemIntent?
     @ScaledMetric(relativeTo: .footnote) private var markSize: CGFloat = 7
 
     var body: some View {
         let diameter = min(max(markSize, 6), 10)
         let column = min(max(markSize + 3, 9), 13)
-        HStack(alignment: .center, spacing: 7) {
-            Circle()
-                .strokeBorder(palette.secondary.opacity(0.75), lineWidth: 1.2)
-                .frame(width: diameter, height: diameter)
+        let spacing: CGFloat = 7
+        let hitWidth: CGFloat = 32
+        let hitSpacing = spacing - 1
+        HStack(alignment: .center, spacing: spacing) {
+            OpenItemMark(diameter: diameter, palette: palette, isOn: false)
                 .frame(width: column, height: column)
+                .opacity(intent == nil ? 1 : 0)
                 .accessibilityHidden(true)
             Text(text)
                 .font(font)
@@ -946,6 +978,63 @@ private struct OpenItemRow: View {
                 .privacySensitive()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .leading) {
+            if let intent {
+                // Use the row's height. End before the text and extend into the leading margin.
+                Toggle(isOn: false, intent: intent) {
+                    Text(verbatim: text)
+                }
+                .toggleStyle(ArtifactTickStyle(diameter: diameter, column: column, palette: palette,
+                                               width: hitWidth, trailing: hitSpacing))
+                .padding(.leading, column + hitSpacing - hitWidth)
+                .accessibilityLabel(Text(verbatim: text))
+                .privacySensitive()
+            }
+        }
+    }
+}
+
+private struct OpenItemMark: View {
+    let diameter: CGFloat
+    let palette: WidgetPalette
+    let isOn: Bool
+
+    var body: some View {
+        Group {
+            if isOn {
+                Image(systemName: "checkmark.circle.fill")
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(palette.secondary)
+            } else {
+                Circle()
+                    .strokeBorder(palette.secondary.opacity(0.75), lineWidth: 1.2)
+            }
+        }
+        .frame(width: diameter, height: diameter)
+    }
+}
+
+private struct ArtifactTickStyle: ToggleStyle {
+    let diameter: CGFloat
+    let column: CGFloat
+    let palette: WidgetPalette
+    let width: CGFloat
+    let trailing: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        // The Toggle runs the intent: a widget runs no closure of its own.
+        Label {
+            configuration.label
+        } icon: {
+            OpenItemMark(diameter: diameter, palette: palette, isOn: configuration.isOn)
+        }
+        .labelStyle(.iconOnly)
+        .frame(width: column)
+        .padding(.trailing, trailing)
+        .frame(width: width, alignment: .trailing)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
     }
 }
 

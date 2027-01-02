@@ -231,6 +231,20 @@ public struct WidgetLoader: Sendable {
         }
     }
 
+    public func tickItem(_ ref: WidgetPageRef, text: String, rev: String) async throws {
+        guard let credential = try store.load() else { throw APIError.notPaired }
+        let client = APIClient(credential: credential, session: session)
+        // A missing reply can still mean the server applied the tick. Send it once.
+        let page = try await client.tickWidgetItem(ref, text: text, rev: rev)
+        let now = Date.now
+        update(credential, now: now) { kept in
+            var pages = kept.pages ?? [:]
+            if let previous = pages[ref.id], previous.fetchedAt > now { return }
+            pages[ref.id] = KeptPage(page: page, fetchedAt: now)
+            kept.pages = pages
+        }
+    }
+
     /// The last page, without asking the server.
     public func keptPage(_ ref: WidgetPageRef) -> WidgetPage? {
         try? Self.lock.withLock { () -> WidgetPage? in

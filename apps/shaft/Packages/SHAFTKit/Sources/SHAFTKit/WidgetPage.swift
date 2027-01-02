@@ -74,6 +74,8 @@ public struct WidgetPage: Codable, Sendable, Equatable {
     public var updated: Date?
     public var problem: String
     public var reason: String
+    public var tickable = false
+    public var rev = ""
 
     public init(kind: SidebarPin.Kind, title: String, text: String, items: [String],
                 doneItems: [String] = [], open: Int?, done: Int?, updated: Date?,
@@ -92,7 +94,7 @@ public struct WidgetPage: Codable, Sendable, Equatable {
 
     // CamelCase keys match both SHAFTJSON's convertFromSnakeCase (done_items) and WidgetLoader's default JSON coder.
     private enum CodingKeys: String, CodingKey {
-        case kind, title, text, items, doneItems, open, done, updated, problem, reason
+        case kind, title, text, items, doneItems, open, done, updated, problem, reason, tickable, rev
     }
 
     public init(from decoder: any Decoder) throws {
@@ -107,6 +109,8 @@ public struct WidgetPage: Codable, Sendable, Equatable {
         updated = try c.decodeIfPresent(Date.self, forKey: .updated)
         problem = try c.decode(String.self, forKey: .problem)
         reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        tickable = try c.decodeIfPresent(Bool.self, forKey: .tickable) ?? false
+        rev = try c.decodeIfPresent(String.self, forKey: .rev) ?? ""
     }
 }
 
@@ -123,6 +127,13 @@ public enum WidgetPageContent: Sendable, Equatable {
     case notPaired
     case unavailable(WidgetPageFailure)
 
+    public func canTick(_ text: String, for ref: WidgetPageRef?) -> Bool {
+        guard let ref, case .artifact = ref.target,
+              case .page(let page, _, failure: nil) = self,
+              page.tickable, !page.rev.isEmpty else { return false }
+        return page.items.filter { $0 == text }.count == 1 && !page.doneItems.contains(text)
+    }
+
     public func link(for ref: WidgetPageRef?) -> URL? {
         switch self {
         case .gone, .notPaired: nil
@@ -135,6 +146,13 @@ extension APIClient {
     public func widgetPage(_ ref: WidgetPageRef) async throws -> WidgetPage {
         guard WidgetPageRef(id: ref.id) == ref else { throw URLError(.badURL) }
         return try await get("/app/v1/widget/\(ref.instance)", query: [ref.query])
+    }
+
+    func tickWidgetItem(_ ref: WidgetPageRef, text: String, rev: String) async throws -> WidgetPage {
+        guard WidgetPageRef(id: ref.id) == ref, case .artifact(let slug) = ref.target else {
+            throw URLError(.badURL)
+        }
+        return try await post("/app/v1/widget/\(ref.instance)/tick", json: ["slug": slug, "text": text, "rev": rev])
     }
 }
 
