@@ -35,7 +35,8 @@ struct ReturnSendsPinTests {
     @Test func onIOSQuestionAnswerBlocksTypingWhileSendWaitsForDictation() throws {
         let field = try source("Platform/TextViews.swift")
         let reply = field[try #require(field.range(of: "struct ReplyField: View {")).upperBound...]
-        #expect(reply.prefix(400).contains("@Environment(\\.isEnabled) private var isEnabled"))
+        let fields = reply[..<(try #require(reply.range(of: "var body: some View {")).lowerBound]
+        #expect(fields.contains("@Environment(\\.isEnabled) private var isEnabled"))
         let ios = reply[try #require(reply.range(of: "private var field: some View {\n        #if os(iOS)")).upperBound...]
         #expect(ios.prefix(400).contains("isEditable: isEnabled"))
 
