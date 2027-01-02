@@ -157,7 +157,10 @@ struct PairingView: View {
         guard !pairing else { return }
         pairing = true
         Task {
-            await session.pair(pasted: link)
+            let paired = await session.pair(pasted: link)
+            #if os(macOS)
+            if paired { MacCommandsOfferState.notePastedPairing() }
+            #endif
             pairing = false
         }
     }

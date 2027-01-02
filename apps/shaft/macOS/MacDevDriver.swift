@@ -147,6 +147,11 @@ import WebKit
 ///     sharestate                    log what is shared, whether it is paused, and where the outline is drawn
 ///     sharestop                     what Stop on the sharing panel does
 ///     sharesheet <instance> | <name>  the Share a Window sheet drawn off screen, as settingsshot does
+///     maccommands choose <instance> ask|free|off  what the choice in Settings → Commands does (no Touch ID in a dev run)
+///     maccommands until <text>      wait up to 60 s for a running command that contains <text>; `until off` for the
+///                                   permission to go (turned off from another device)
+///     maccommands stop|stopall|state|offer  stop the running commands one by one; Stop Everything; log what is allowed
+///                                   and the runs; what pairing with a pasted link does, so the one-time offer shows
 ///     wait <seconds>
 ///     quit
 @MainActor
@@ -185,6 +190,29 @@ enum MacDevDriver {
         default: log("group: unknown \(verb)")
         }
         if let refused { log("group: refused: \(refused.message)") }
+    }
+
+    private static func macCommands(_ rest: String, host: MacCommandHost) async {
+        let (verb, args) = split(rest)
+        switch verb {
+        case "choose":
+            let (instance, mode) = split(args)
+            do { try await host.choose(MacCommandMode(rawValue: mode), for: instance) } catch { log("maccommands: refused: \(error)") }
+        case "until":
+            for _ in 0..<600 {
+                if args == "off" ? !host.isOn : host.running.contains(where: { $0.command.contains(args) }) { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        case "stop": for run in host.running { host.stop(run.id) }
+        case "stopall": await host.stopEverything()
+        case "offer": MacCommandsOfferState.notePastedPairing()
+        case "state": break
+        default: return log("maccommands: unknown \(verb)")
+        }
+        log("maccommands: on \(host.isOn) connected \(host.isConnected) \(host.availability) "
+            + host.grants.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.rawValue)" }.joined(separator: " ")
+            + " problem \(host.problem ?? "-")")
+        for run in host.runs.prefix(8) { log("  \(run.state.rawValue) \(run.exit.map(String.init) ?? "-") \(run.command.prefix(60))") }
     }
 
     /// The app's own key monitor ("/"), run before a combo is routed, as AppKit runs it for a queued event.
@@ -798,6 +826,7 @@ enum MacDevDriver {
             } catch { log("no windows: \(error)") }
         case "sharestate": log(delegate.screenHost.shared.devState)
         case "sharestop": delegate.screenHost.shared.stop()
+        case "maccommands": await macCommands(rest, host: delegate.macCommands)
         case "settingsshot", "instancesettingsshot", "sharesheet":
             // Settings (or an instance's: `instancesettingsshot <instance> <pane> | <name>`) drawn in a window of its
             // own, off every screen: nothing comes in front of the operator's work.
@@ -820,6 +849,7 @@ enum MacDevDriver {
                 root = AnyView(MacSettings(model: model, setup: delegate.setup, updates: delegate.updates, state: delegate.state)
                     .environment(delegate.locationSharing)
                     .environment(delegate.screenHost)
+                    .environment(delegate.macCommands)
                     .environment(\.coworkSession, delegate.cowork))   // as the Settings scene gives them
             }
             UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)

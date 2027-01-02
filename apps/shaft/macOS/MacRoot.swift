@@ -549,6 +549,7 @@ struct MacChats: View {
             guard let meeting else { return }
             state.openTab(.meeting(id: meeting))
         }
+        .modifier(MacCommandsOfferPresenter(store: store, isDemo: session.isDemo))
     }
 
     @ViewBuilder

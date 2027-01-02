@@ -2158,6 +2158,34 @@ def cmd_ssh(target: str | None, action: str | None, what: str | None, to: str | 
     return 0
 
 
+def cmd_macs(action: str | None, what: str | None) -> int:
+    """Show the other Macs where instances may run commands (supervisor/mac_commands.py), or turn one off. Only the app
+    on that Mac turns it on."""
+    from . import mac_commands
+    rows = mac_commands.shown()
+    found = [m for m in rows if what and what.casefold() in (m["id"], m["name"].casefold())]
+    if what and not found:
+        raise SystemExit(f"no Mac {what!r} here; there are: " + (", ".join(m["name"] for m in rows) or "none"))
+    if action == "log":
+        for r in mac_commands.runs(found[0]["id"] if found else None):
+            print(f"{r['ts']}  {r['label']}  {r['instance']}  {r['how']}  {r['state']}"
+                  + (f" exit {r['exit']}" if r["exit"] is not None else "") + f"  {json.dumps(r['what'], ensure_ascii=False)}")
+        return 0
+    if action == "off":
+        if not found:
+            raise SystemExit("shaft macs off <Mac's name>")
+        mac_commands.turn_off(found[0]["id"])
+        log(f"commands on the Mac {found[0]['name']} ({found[0]['id']}) turned off by the operator")
+        rows = mac_commands.shown()
+    for m in rows:
+        print(f"{m['name']} ({m['id']}): " + ("connected" if m["live"] else "not connected"))
+        for name, mode in m["grants"].items():
+            print(f"  {name}: " + ("asks you each time" if mode == "ask" else "runs freely"))
+    if not rows:
+        print("no Mac: turn it on in SHAFT on the other Mac, Settings, Commands")
+    return 0
+
+
 def cmd_gchat(target: str | None, action: str | None, alias: str | None) -> int:
     """Show or change the operator's Google Chat grants."""
     from . import google
@@ -3645,6 +3673,10 @@ def _main(argv: list[str]) -> int:
     p.add_argument("what", nargs="?", help="the host's name")
     p.add_argument("to", nargs="?", help="add: user@host[:port]")
     p.add_argument("--key", help="add, trust: the fingerprint you expect, instead of being asked")
+    p = sub.add_parser("macs", help="the other Macs where instances may run commands through the SHAFT app there: "
+                                    "'log [Mac]', 'off <Mac>'; alone lists them. Turned on only in the app on that Mac")
+    p.add_argument("action", nargs="?", choices=("log", "off"))
+    p.add_argument("what", nargs="?", help="the Mac's name")
     p = sub.add_parser("tailnet", help="which tailnet host:port an instance may call (http_request, with one of its "
                                        "keys only): '<name> grant|revoke HOST:PORT', '<name> off'; '<name>' shows "
                                        "its hosts and the keys that go there; alone lists every grant")
@@ -3906,6 +3938,8 @@ def _dispatch(args, parser) -> int:
         return cmd_messenger(args.target, args.action, args.app, args.chat, args.every, args.chats, args.allow)
     if args.cmd == "shortcuts":
         return cmd_shortcuts(args.target, args.action, args.shortcut, args.available)
+    if args.cmd == "macs":
+        return cmd_macs(args.action, args.what)
     if args.cmd == "ssh":
         return cmd_ssh(args.target, args.action, args.what, args.to, args.key)
     if args.cmd == "claude-notes":

@@ -3320,6 +3320,13 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | POST | `/ssh/<n>` | `{label, host, port, user, host_key}` | 200, the fresh SSH hosts object, with `added` (§18.6.4) |
 | POST | `/ssh/<n>/<id>/test\|mode\|trust\|remove` | see §18.6.4 | 200, the fresh SSH hosts object (§18.6.4) |
 | GET | `/ssh/<n>/<id>/log` | | 200, `{"runs": [run]}` (§18.6.4) |
+| GET | `/mac-commands` | | 200, `{"macs": [mac]}` (§18.6.5) |
+| POST | `/mac-commands/on` | `{name, machine, secret, grants, id, held}` | 200, `{id, name, grants}` (§18.6.5) |
+| POST | `/mac-commands/grants` | `{grants}` | 200, `{id, name, grants}` (§18.6.5) |
+| GET | `/mac-commands/work` | `?wait=<seconds>&nonce=<hex>` | 200, `{id, grants, request}` (§18.6.5) |
+| POST | `/mac-commands/answer` | see §18.6.5 | 200, `{"ok": true}` |
+| POST | `/mac-commands/<id>/off` | `{}` | 200, `{"ok": true}` (§18.6.5) |
+| GET | `/mac-commands/<id>/log` | | 200, `{"runs": [run]}` (§18.6.5) |
 | GET | `/urgent-alerts/<n>` | | 200, the urgent alerts object (§18.6.3) |
 | POST | `/urgent-alerts/<n>/cancel` | `{id}` | 200, the fresh urgent alerts object (§18.6.3) |
 | GET | `/google/clients` | | 200, `{"clients": [str]}` (§18.7.2) |
@@ -3733,6 +3740,85 @@ cannot use, the host does not answer, it is this Mac, the label is taken).
 
 A command's card is an ordinary question with the choices Run, Don't run and Allow for 7 days. The third runs nothing itself:
 it lets the instance repeat exactly that request without a card, within the days and runs the card names.
+
+#### 18.6.5 Commands on another Mac
+
+The paired SHAFT app on another Mac runs commands as the operator. The app keeps the grant and signing secret in
+Keychain. The supervisor uses its copy to offer the tools and check requests. A Mac id is `m-` plus eight lowercase
+hex digits. A `grants` object maps instance names to `"ask"` or `"free"`. In `ask` mode the operator's **Run** on
+the card authorizes that request once. In `free` mode the instance can run it without a card.
+The broker takes up to five confirmation cards per run across Mac commands, Shortcuts and Apple Reminders.
+It refuses a card whose text would exceed 8,000 characters or whose command or input cannot be shown in full.
+
+All routes require a paired bearer. Any paired device can list Macs, read the log, or turn a Mac off. The other
+routes use the calling device's pairing and require a device paired as `macos` off loopback.
+
+- `GET /mac-commands` returns `{"macs": [{id, name, live, this, grants, since}]}`. `live` means the Mac has been
+  heard from in the last 40 seconds. `this` is true for the calling device's own entry. `since` is a timestamp.
+- `POST /mac-commands/on {name, machine, secret, grants, id, held}` turns on commands and returns `{id, name, grants}`.
+  The name is 1 to 60 printable characters after whitespace normalization. Use the returned name because the
+  supervisor may add a suffix for uniqueness. `machine` is the lowercase hex SHA-256 of the UTF-8 string
+  `"shaft-mac:" + IOPlatformUUID`. `secret` is 32 fresh random bytes encoded as 64 lowercase hex digits. Name at
+  least one existing instance in `grants`. Calling `/on` again from the same pairing keeps the id, and approvals given
+  before no longer count. The secret may stay the same until the
+  Mac is turned off. Adding an instance or changing `ask` to `free` goes through `/on`.
+  `id` is the Mac id this changes, or `""` for a first choice, and `held` is the grants
+  the app had until now (`{}` for a first choice). With an `id`, an instance in `held` that the supervisor no longer
+  has stays gone, one left as it was keeps at most what the supervisor has for it, and `409 off` means that commands
+  were turned off meanwhile.
+- `POST /mac-commands/grants {grants}` returns `{id, name, grants}`. It removes omitted instances and can change
+  `free` to `ask`. It ignores additions and keeps `ask` when asked for `free`. It keeps the secret while any grant
+  remains. An empty result turns commands off for that Mac.
+- `GET /mac-commands/work?wait=<seconds>&nonce=<hex>` returns `{id, grants, request}`. `wait` is a whole number
+  from 0 to 25 and defaults to 0. The Mac generates a fresh 32-byte random nonce for every poll and sends it as 64
+  lowercase hex digits. `request` is null or `{payload, mac}`, as described below.
+- `POST /mac-commands/answer {id, ok, result}` with `ok: true` reports a run. Use the request id and a result object
+  with `{exit, out, err, seconds, stopped}`. `out` and `err` are base64 for stdout and stderr. `seconds` is a number.
+  Use the integer exit code and `stopped: ""` on normal exit, or `exit: null` and `stopped: "timeout"`, `"output"`
+  or `"operator"` when stopped.
+  For a refusal use `{id, ok: false, error}` with `off`, `not-allowed`, `invalid`, `busy` or `failed`, which all mean that nothing
+  ran, or with `unknown` once the command has started and how it ended cannot be told. The server
+  treats those codes as commands that did not start. It reports an unknown outcome if it loses the answer, gets
+  an unrecognized refusal code, or cannot use the run result. A recorded answer returns `{"ok": true}`. A command
+  that was running when the grant ended can still be answered.
+- `POST /mac-commands/<id>/off {}` removes all grants for the Mac at once. A poll that is waiting then ends with
+  `409 off`, and so does every later one. Returns `{"ok": true}` even if that id is already gone.
+- `GET /mac-commands/<id>/log` returns up to 100 attempts, newest first, as `{"runs": [{run, ts, instance, what,
+  how, state, exit, seconds}]}`. `run` is the log entry id, `ts` is a timestamp, and `what` is the command.
+  `how` is `approved` or `free`. `state` is `running`, `done`, `failed` or `unknown`. `exit` and `seconds` can
+  be null. The log can still be read by id after turning commands off.
+
+`payload` is a JSON string containing this object:
+
+```text
+{v: 1, nonce, mac, id, op: "run", instance, how: "approved"|"free", command, input, timeout}
+```
+
+In the payload, `mac` is the target Mac id and `id` is the 32-hex-digit request id. Outside the payload, `mac` is
+the lowercase hex HMAC-SHA256. The key is the decoded 32-byte secret. The message is the exact UTF-8 bytes of the
+`payload` string as received, before parsing or re-encoding its JSON.
+
+The Mac must exclude the Mac running the supervisor and require Touch ID or the login password before turning on
+or widening a grant. For each request, verify the signature, version, target Mac id, and nonce of the current
+poll. Use a poll's response only once. Apply the server's grant copy only to narrow the local grants. Check the
+instance and mode against the Mac's own grant before running. A local `ask` grant requires `how: "approved"`.
+Check the request fields and enforce the command, time, output and concurrency limits locally. On a
+`409 off` reply, turn commands off locally and stop running commands.
+
+A command must contain non-whitespace text, be at most 4,000 characters, and contain no NUL. `input` is text up
+to 100,000 characters. `timeout` is an integer from 1 to 90 seconds. The Mac allows up to four commands at once
+and limits stdout and stderr to 2,000,000 bytes combined. The answer body limit is 6,000,000 bytes including
+base64 and JSON. A request the Mac does not take within 10 seconds is withdrawn, so it did not run, and an
+approval for it still stands. Once taken, the supervisor waits for the command timeout plus at least 15 seconds,
+however quiet the Mac is. Keep polling while commands run so the server still sees the Mac as connected.
+
+Errors use the usual app envelope. `400 bad_request` covers invalid fields or values. `401 unpaired` means the bearer is missing or invalid. `403 forbidden` means a Mac-only route
+is called by a device paired as another platform. `409 this_mac` means a Mac-only route was called over loopback
+or `/on` named the server's own hardware. `409 off` means the calling Mac no longer has a grant.
+`409 conflict` on an answer means the request is no longer waiting for that device's answer.
+`404 not_found` covers paths that do not match a route, including malformed Mac ids in paths.
+`405 method` means the method is wrong for the route.
+`413 too_large` means the request body exceeds its limit.
 
 ### 18.7 `GET /google/<alias>/labels` and `/calendars`
 

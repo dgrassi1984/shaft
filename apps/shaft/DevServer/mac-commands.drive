@@ -1,0 +1,28 @@
+# Commands on another Mac: the offer after pairing, each permission, Stop, Stop Everything, off from another device, and
+# quitting while one runs. Needs a second process that asks for the commands on the fixture's folder (the broker's
+# mac_run for `wisp`): each `until` waits for the one it names.
+wait 4
+open wisp
+maccommands state
+maccommands offer
+wait 2
+shot offer
+settingsshot commands | commands-off
+maccommands choose wisp ask
+settingsshot commands | commands-ask
+instancesettingsshot wisp access | instance-macs
+maccommands until live-ask
+wait 3
+maccommands choose wisp free
+maccommands until live-stop
+settingsshot commands | commands-running
+maccommands stop
+maccommands until live-everything
+maccommands stopall
+wait 3
+maccommands choose wisp free
+maccommands until off
+wait 2
+maccommands choose wisp free
+maccommands until live-quit
+quit

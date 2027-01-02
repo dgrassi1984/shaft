@@ -25,14 +25,17 @@ class LiteralCardTest(unittest.TestCase):
         return [html.unescape(s) for s in re.findall(r"<pre[^>]*><code[^>]*>(.*?)</code></pre>", rendered, re.S)]
 
     def test_only_contextual_joiners_and_the_three_flags_are_allowed(self):
-        for text in ("👩‍👩‍👧‍👦", "👩🏿‍💻", "🙂\u200d↔\ufe0f", "❤️‍🔥", "می‌روم", "അവന്\u200d", "✔\ufe0e done", "क्\u200d ख", ENGLAND,
+        for text in ("👩‍👩‍👧‍👦", "👩🏿‍💻", "🙂\u200d↔\ufe0f", "❤️‍🔥", "می‌روم", "അവന്\u200d", "✔\ufe0e done", "☀\ufe0f ‼\ufe0f ℹ\ufe0f 1\ufe0f\u20e3 #\ufe0f\u20e3", "क्\u200d ख", ENGLAND,
                      "🏴" + "".join(chr(0xE0000 + ord(c)) for c in "gbsct") + "\U000e007f",
                      "🏴" + "".join(chr(0xE0000 + ord(c)) for c in "gbwls") + "\U000e007f"):
             with self.subTest(text=text):
                 self.assertEqual(action_ticket.visible(text, "value"), text)
                 self.assertEqual(action_ticket.reveal(text), text)
         for text, char in (("x‍y", "\u200d"), ("👩‌👩", "\u200c"), ("ا‍1", "\u200d"), ("x\U000e0067", "\U000e0067"),
-                           (ENGLAND[:-1], "\U000e0067"), ("x\xad", "\xad"), ("x\u3164", "\u3164")):
+                           (ENGLAND[:-1], "\U000e0067"), ("x\xad", "\xad"), ("x\u3164", "\u3164"),
+                           # Bug: U+FE0F passed anywhere, so a card showed a command that was not the one that ran.
+                           ("rm a\ufe0f", "\ufe0f"), ("\ufe0f", "\ufe0f"), ("1\ufe0f", "\ufe0f"), (" \ufe0f", "\ufe0f"),
+                           ("☀\ufe0f\ufe0f", "\ufe0f")):
             with self.subTest(text=text):
                 self.assertEqual(action_ticket.hidden(text), char)
         self.assertEqual(action_ticket.reveal(HIDDEN), MARKERS)

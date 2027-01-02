@@ -132,9 +132,16 @@ class Spool:
             self.sweep(path, now)
             return self.live_in(path, now)
 
-    def work(self, host: str, wait: int, note: dict | None = None, *, on_linked=None) -> dict | None:
+    def supersede(self, host: str) -> None:
+        """No call of this host that waits now takes anything more (calls with `turn`)."""
+        with self.locked() as path:
+            if row := self.read(file := self.host_path(path, host)):
+                self.write(file, {**row, "turn": ""})
+
+    def work(self, host: str, wait: int, note: dict | None = None, *, on_linked=None, turn: str = "") -> dict | None:
         """The next request for this host, waiting up to `wait` seconds. `note` is stored on its row (what it says of
-        itself on each call)."""
+        itself on each call). `turn`: this call's own name. Only the host's latest call then takes a request: one it gave
+        up still waits here, and would take it for nobody."""
         host = self.check_host(host)
         deadline = time.monotonic() + wait
         with self.locked() as path:
@@ -144,16 +151,18 @@ class Spool:
             row = self.read(file)
             if not row:   # swept while the Mac slept or the server was down: an empty answer would leave it unlinked for good
                 raise Conflict(f"This {self.noun} is not linked. Send its link again.")
-            self.write(file, {**row, **(note or {}), "seen": now})
+            self.write(file, {**row, **(note or {}), "seen": now} | ({"turn": turn} if turn else {}))
             if on_linked is not None:
                 on_linked(host)
         while True:
             with self.watch() as changed:
                 with self.locked() as path:
                     now = time.time()
+                    if turn and self.read(self.host_path(path, host)).get("turn") != turn:
+                        return None
                     for file in sorted(path.glob("request-*.json")):
                         row = self.read(file)
-                        if row["host"] == host and now < row["expires"]:
+                        if row["host"] == host and now < row.get("take_by", row["expires"]):
                             request = row["request"]
                             file.rename(path / f"work-{request['id']}.json")
                             # It now works on this, and calls again only after.
@@ -179,10 +188,13 @@ class Spool:
             self.write(replied, payload)
             file.unlink()
 
-    def exchange(self, hosts: dict, op: str, args: dict, deadline: float) -> dict:
-        """Ask each host at once and wait for every answer, a host gone quiet or the deadline."""
+    def exchange(self, hosts: dict, op: str, args: dict, deadline: float, *, pickup: float | None = None) -> dict:
+        """Ask each host at once and wait for every answer, a host gone quiet or the deadline. With `pickup`, a host has
+        that many seconds to take its request: one it did not take is withdrawn ({"ok": False, "error": "not-taken"}), so
+        it certainly did nothing, and one it took is waited for until the deadline however quiet the host is."""
         late = f"The {self.noun} did not answer in time."
         pending, results = {}, {}
+        take_by = None if pickup is None else time.time() + pickup
         try:
             with self.locked() as path:
                 left = deadline - time.monotonic()
@@ -192,7 +204,8 @@ class Spool:
                     id = secrets.token_hex(16)
                     pending[host] = id
                     self.write(path / f"request-{id}.json",
-                               {"host": host, "expires": time.time() + left, "request": {"id": id, "op": op, "args": args}})
+                               {"host": host, "expires": time.time() + left, "request": {"id": id, "op": op, "args": args}}
+                               | ({} if take_by is None else {"take_by": take_by}))
             waiting = dict(pending)
             while waiting:
                 with self.watch() as changed:
@@ -204,6 +217,14 @@ class Spool:
                             if row := self.read(file):
                                 file.unlink()
                                 results[host] = row
+                            elif take_by is not None:
+                                if not (request := path / f"request-{id}.json").exists():
+                                    continue            # taken
+                                if now < take_by:
+                                    gone_at = min(gone_at, take_by)
+                                    continue
+                                request.unlink()
+                                results[host] = {"ok": False, "error": "not-taken"}
                             else:
                                 host_gone_at = self.read(self.host_path(path, host)).get("seen", 0) + LIVE_S
                                 if now < host_gone_at:
@@ -216,9 +237,12 @@ class Spool:
                         break
                     # A quiet host can expire without changing the directory.
                     changed(max(0, min(left, gone_at - time.time())))
-            return {host: results.get(host, {"ok": False, "message": late}) for host in hosts}
         finally:
             with self.locked() as path:
-                for id in pending.values():
+                for host, id in pending.items():
+                    # One accepted since the last look is an answer like the others.
+                    if host not in results and (row := self.read(path / f"answer-{id}.json")):
+                        results[host] = row
                     for state in ("request", "work", "answer"):
                         (path / f"{state}-{id}.json").unlink(missing_ok=True)
+        return {host: results.get(host, {"ok": False, "message": late}) for host in hosts}

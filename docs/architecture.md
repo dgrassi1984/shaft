@@ -98,6 +98,9 @@ reference in the attachment note.
 `supervisor/ssh_card.py` shows approval cards and issues one-use approvals. `Broker._ssh_approved` claims an approval
 before it runs the request.
 
+`supervisor/mac_commands.py` keeps a copy of the grants for the operator's other Macs, signs responses to their apps'
+polls, and records command attempts. Each app checks the signed request and its local grant before running a command.
+
 Local inference uses the configured local model service. Cloud calls use the operator's
 allowed model menu and provider policy in `supervisor/cloudllm.py`. Self-hosted models
 use `supervisor/selfhosted.py` and the servers named in `SHAFT_SELF_HOSTED`.

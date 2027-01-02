@@ -39,6 +39,7 @@ struct SHAFTApp: App {
                 .environment(delegate.meetingPrompts)
                 .environment(delegate.meetingEnd)
                 .environment(delegate.locationSharing)
+                .environment(delegate.macCommands)
                 .environment(\.coworkSession, delegate.cowork)
                 // Pairing, unpairing or another server: sharing follows the session (iOS does the same).
                 .onChange(of: (delegate.model.session?.store?.client).map(ObjectIdentifier.init), initial: true) {
@@ -137,6 +138,7 @@ struct SHAFTApp: App {
             Divider()
             CoworkMenuItems(session: delegate.cowork, open: delegate.openCoworkThread)
             SharedWindowMenuItems(shared: delegate.screenHost.shared)
+            MacCommandsMenuItems(host: delegate.macCommands)
         } label: {
             MeetingMenuLabel(recorder: delegate.meetings, coworkListening: delegate.cowork.showsBadge,
                              coworkFlash: delegate.cowork.flash)
@@ -147,6 +149,7 @@ struct SHAFTApp: App {
                 .environment(delegate.locationSharing)
                 .environment(\.macMailbox, delegate.mailbox)
                 .environment(delegate.screenHost)
+                .environment(delegate.macCommands)
                 .environment(\.coworkSession, delegate.cowork)
                 .uxWindow("settings")
                 .modifier(MacAppearance())
@@ -173,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     let updates = AppUpdates()
     let mailbox = MacMailbox()
     let screenHost = ScreenHost()
+    let macCommands = MacCommandHost(configuration: .app())
     /// Meeting recording: the capture, and sending each recording to the paired server.
     /// A dev run (`SHAFT_DEV_DIR`) keeps its recordings in that folder: at launch the recorder sends every pending one to
     /// the paired server, and a dev run's server is a fixture, never the place for the operator's real recordings.
@@ -263,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        macCommands.shutDown()
         // The Mac's quit put off, and asked again: it comes straight here, asking nothing (measured, macOS 27). What is
         // being saved still gets a few seconds.
         let end = ContinuousClock.now + .seconds(5)
@@ -277,6 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         state.presence.observeInstances(model)
         mailbox.observe(model)
         screenHost.observe(model)
+        macCommands.observe(model)
         // A recording whose upload did not finish (the app quit, no server) goes out once the session has opened.
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(15))

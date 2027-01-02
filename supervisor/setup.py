@@ -174,6 +174,9 @@ def _granted(a: dict) -> list[str]:
     if a.get("ssh"):
         lines.append("SSH on their hosts " + ", ".join(g["label"] for g in a["ssh"]) + ", where you may run commands with "
                      "ssh_run" + (" (they approve each one on a card unless the host is set to run freely)"))
+    if a.get("macs"):
+        lines.append("commands on their other Macs " + ", ".join(m["name"] for m in a["macs"]) + " with mac_run (they approve "
+                     "each one on a card unless that Mac is set to run freely)")
     if a["telegram"]:
         lines.append("a Telegram bot of your own, through which they can talk with you")
     return lines
@@ -182,7 +185,7 @@ def _granted(a: dict) -> list[str]:
 def opening_text(name: str) -> str:
     """The setup's hidden opening, in English: the instance reads it as the first message of its conversation, and the
     operator sees only its reply."""
-    from . import opconfig
+    from . import mac_commands, opconfig
     operator = core.instance_config(name).get("OPERATOR_NAME", "").strip()
     drive, _ = opconfig.drive(name)
     if drive is None:
@@ -190,7 +193,7 @@ def opening_text(name: str) -> str:
             drive = (core.TEMPLATE / "drive.md").read_text()
         except OSError:
             drive = "(no drive.md: the default drive applies)"
-    granted = _granted(access(name))
+    granted = _granted(access(name) | {"macs": mac_commands.granted(name)})
     who = (f"Your operator is {operator}. They have" if operator else "Your operator (they have not told you their name "
            "yet) has")
     reach = ("They have granted you:\n" + "\n".join(f"- {g}" for g in granted) if granted else

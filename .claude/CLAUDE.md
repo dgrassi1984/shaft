@@ -32,6 +32,10 @@
 - An instance reaches only the SSH hosts the operator grants, through the broker's SSH tools. It never holds the key.
   A new host asks on a card before every command or copy, and each approval can run that request once, or, when
   the operator chooses it on the card, exactly that request for a limited time and number of runs (`supervisor/allowances.py`). The sandbox has no SSH of its own.
+- An instance runs commands on another Mac of the operator's only through the SHAFT app there. Only that Mac turns
+  it on, per instance, with a card each time or freely. The supervisor signs each request. The Mac checks the
+  signature, freshness, target Mac and grant before running it. SHAFT's own Mac is excluded. No device or instance
+  can widen the grant from elsewhere.
 - An instance reads the operator's open browser tabs only through the broker's browser tools: the supervisor checks the switch and the never list on every call, marks every page as written by its site. The only page it opens is a public http(s) address, never local, private or tailnet, in a new background tab that is never selected or focused; the address it lands on is checked again and the tab closed if refused, and it closes only tabs it opened that the operator never selected. With the switch on, a tab that shows mail, Drive, Chat or messages is read outside those grants: the operator's explicit choice, off by default.
 - An instance clicks and types in the operator's browser only with its own switch, off by default, and only while it answers
   the operator: in tabs it opened, or in the operator's own when their words in that conversation ask for it. The supervisor decides

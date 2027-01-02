@@ -2811,9 +2811,13 @@ class Handler(BaseHTTPRequestHandler):
             limit = BODY_LIMIT
         # a tab's text or image, a screen capture: base64 JPEGs pass 1 MB
         browser_answer = method == "POST" and self.path.partition("?")[0] in ("/app/v1/browser/answer",
-                                                                            "/app/v1/screen/answer")
+                                                                            "/app/v1/screen/answer",
+                                                                            "/app/v1/mac-commands/answer")
         if browser_answer:
             from .tabs import BODY_LIMIT
+            limit = BODY_LIMIT
+        if method == "POST" and self.path.partition("?")[0] == "/app/v1/mac-commands/answer":   # what a command printed
+            from .mac_commands import BODY_LIMIT
             limit = BODY_LIMIT
         if method == "POST" and self.path.partition("?")[0] == "/app/v1/transcribe":   # a dictated clip
             from .app_api import TRANSCRIBE_LIMIT

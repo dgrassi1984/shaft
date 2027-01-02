@@ -11,7 +11,7 @@ Grants still apply on every call. The classification table lives in `supervisor/
 |---|---|---|
 | reversible | Calendar creates without supplied attendees; moves whose current event tells nobody; `mail_draft` and `mail_draft_update` (a draft in your mailbox, sent only by you) | Direct |
 | staged | Calendar creates/moves with supplied attendees; moves with another attendee or organiser, or an incomplete attendee list; every `calendar_respond` | Proposal |
-| irreversible | `gchat_send`, `apple_reminders_delete`, `shortcut_run`, `ssh_run`, `ssh_copy` | Shortcuts and reminder deletions wait for a card. Google Chat uses its draft's Send button. SSH uses the host's approval mode. |
+| irreversible | `gchat_send`, `apple_reminders_delete`, `shortcut_run`, `ssh_run`, `ssh_copy`, `mac_run` | Shortcuts and reminder deletions wait for a card. Google Chat uses its draft's Send button. SSH and Mac commands use the destination's approval mode. |
 
 Mail and calendar reads keep their current grant checks and do not change class state.
 `send_message` is outside the class model for every recipient. It sends as the instance, never as the operator,
@@ -28,10 +28,10 @@ reason, without changing class state. This includes disabled tools, absent calen
 class entitlement. Invalid arguments, budgets, stale ETags, Google errors, expiry and ordinary declines also do not
 demote a class. One operator-marked incident counts once, including after restore.
 An over-reach changes reversible to staged, or staged/irreversible to refused, for that instance's entire class.
-`shaft actions <name> restore <class>` restores its initial behavior. While the switch is on, an irreversible action never
-runs directly, with one exception: `ssh_run` and `ssh_copy` on a host set to **Run freely**, while the class is staged.
+`shaft actions <name> restore <class>` restores its initial behavior. While the switch is on and the irreversible class
+is staged, **Run freely** lets `ssh_run`, `ssh_copy` and `mac_run` run directly on a destination set to that mode.
 A refused irreversible class blocks new shortcut and reminder cards while the switch is on. It also blocks redemption of
-their approvals, even if the switch has since been turned off.
+shortcut, reminder and Mac command approvals, even if the switch has since been turned off.
 State and history live in the supervisor's locked, append-only `actions/<name>.jsonl` under `SUP_DIR`.
 Class changes apply on the next dispatch; an already claimed dispatch may finish.
 
@@ -43,10 +43,10 @@ calendar cap. Approval rechecks class entitlement and write grants. A durable cl
 Demoted reversible calendar actions approved later still use `sendUpdates=none`.
 The broker call log includes the class, action id and disposition for classified calls.
 
-Shortcut and reminder cards use `supervisor/action_ticket.py`. A card can be approved for 24 hours. An approval lasts
+Shortcut, reminder and Mac command cards use `supervisor/action_ticket.py`. A card can be approved for 24 hours. An approval lasts
 6 hours and can be used once. Pressing **Run** or **Delete** approves the request. The instance must then call
 `action_approved(id)` to carry it out. The broker consumes the approval before attempting the action and checks
-the grants and the shortcut file or reminder records again. Declining a card performs no action. The two tools
+the grants and the shortcut file or reminder records again when applicable. Declining a card performs no action. These tools
 share a limit of five cards per run. A request that cannot be shown in full is refused.
 
 ### What a card shows
@@ -384,6 +384,20 @@ staged. If the class is refused after an over-reach, commands and copies on that
 restores the class. SSH tools are unavailable in trial replays and battery exams. The Mac SHAFT runs on is never
 accepted as a host. The remote account's permissions determine what the instance can do on the host. See
 [SSH hosts](integrations.md#ssh-hosts-shaft-ssh), `supervisor/ssh.py`, and `supervisor/ssh_card.py`.
+
+### Commands on another Mac
+
+Only the SHAFT app on the receiving Mac can turn on or widen per-instance grants. The app keeps its grants locally.
+The supervisor checks its copy again before handing over a command and signs the request for that Mac and its
+current poll. The app checks the signature, poll nonce, Mac id and its own grant before running the command.
+The supervisor's own Mac is excluded. Commands run as the operator on the receiving Mac, outside the instance
+sandbox. The tools are unavailable in trial replays and battery exams.
+
+**Run** approves one request. These cards have no **Allow for 7 days** option because no other device can widen
+what that Mac allows. Any paired device or the supervisor CLI can turn commands off. A refused irreversible class
+blocks free runs while ask-first is on, and blocks new cards and the use of an approval in any case. An approval is not
+used up when the Mac did not take the command. See
+[Commands on another Mac](integrations.md#commands-on-another-mac).
 
 ### Calendar grants
 
@@ -765,6 +779,7 @@ call allowance.
 | Meetings | 30 calls per run, including continuation pages. |
 | Shortcuts | 10 `shortcut_run` calls per run. Each times out after 90 seconds. |
 | SSH hosts | 60 SSH tool calls and 5 approval cards per run. The supervisor waits up to 90 seconds for a command or copy. |
+| Commands on another Mac | 60 calls per run, shared by `mac_list`, `mac_run` and connected Mac approval attempts. The 5 confirmation cards per run are shared with Shortcuts and Apple Reminders. Each command runs for up to 90 seconds. |
 | Reminders | 5 reminder creations per run across the timed and moment tools. At most 50 active reminders per instance. |
 | Image descriptions | 10 calls per run; each image file at most 30 MiB. |
 | Coding delegation | 2 tasks per cycle; the daily allowance checks admission, not a running task's final cost. |

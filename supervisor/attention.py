@@ -52,7 +52,8 @@ TOOL_SOURCES = {
                                          "apple_reminders_update", "apple_reminders_delete")},
     "cloud_read": ("devices",), "cloud_command": ("devices",),
     **{t: ("ssh",) for t in ("ssh_hosts", "ssh_run", "ssh_copy", "ssh_approved")},
-    "action_approved": ("shortcuts", "apple_reminders"),
+    "action_approved": ("shortcuts", "apple_reminders", "macs"),
+    "mac_list": ("macs",), "mac_run": ("macs",),
     "shortcut_list": ("shortcuts",), "shortcut_run": ("shortcuts",),
     **{t: ("reminders",) for t in ("reminder_create", "reminder_on_arrival", "reminder_on_leaving", "reminder_in_car",
                                    "reminder_list", "reminder_update", "reminder_complete", "reminder_cancel")}, **{t: ("memory",) for t in MEMORY_TOOLS}}
@@ -72,7 +73,7 @@ SYNONYMS = {"apple reminders": ("apple_reminders",), "internet": ("web",), "emai
             "google chat": ("gchat",), "signal": ("messenger",), "whatsapp": ("messenger",),
             "history": ("record",), "code": ("shaft", "plugins", "tests", "run"), "another instance": ("instance",),
             "other instance": ("instance",), "instances": ("instance",), "the operator": ("operator",)}
-VOCAB = frozenset({"web", "memory", "mail", "calendar", "drive", "gchat", "maps", "messenger", "notion", "shortcuts", "ssh", "reminders", "apple_reminders",
+VOCAB = frozenset({"web", "memory", "mail", "calendar", "drive", "gchat", "maps", "messenger", "notion", "shortcuts", "ssh", "macs", "reminders", "apple_reminders",
                    "record", "coder", "operator", "instance",
                    "plugin", "jobs", "works", "waits", "run", "notes", "self", "skills", "shaft", "plugins", "tests", "inbox", "attachments",
                    *SYNONYMS, *TOOL_SOURCES})
