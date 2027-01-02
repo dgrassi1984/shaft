@@ -443,7 +443,7 @@ instance. `check` does not rebuild a deleted `.venv`. It falls back to the
 system Python, so tests that import the instance's packages fail.
 
 Set each shared folder again if your own folders moved too: `bin/shaft share <name> off <old folder>`, then
-`bin/shaft share <name> <folder>`.
+`bin/shaft share <name> <folder>` (with `--write` if the instance could change it).
 
 Each instance's record of its approved code (`.supervisor/baselines/<name>.json`)
 names the instance folder by absolute path. After a move, the supervisor

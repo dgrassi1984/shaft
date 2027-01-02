@@ -1,6 +1,7 @@
 """macOS sandbox profile for one agent instance.
 
-An instance may write only inside its own directory (instances/<name>/), may
+An instance may write only inside its own directory (instances/<name>/) and the
+folders the operator shares with it for writing, may
 not read anything else in the operator's home — including other instances
 and the supervisor's state — nor other processes' arguments and environment,
 and may only connect to allowed localhost ports.
@@ -125,15 +126,34 @@ def _shared_paths(shared) -> list[Path]:
     return [Path(p) for p in (shared.values() if isinstance(shared, dict) else shared)]
 
 
-def _shared(shared, home: Path) -> list[str]:
-    """Read-only access to the operator's folders (`shaft share`): reads, and the metadata of their parents so the
-    paths resolve. No write rule: the instance still writes only in its own directory."""
-    rules = []
-    for folder in _shared_paths(shared):
-        folder = folder.resolve()
+def _obeyed_in(folder: Path) -> str:
+    """core.OBEYED_NAMES, for what appears in a writable folder during the run: one that holds any when the run starts is
+    read-only (core.check_shared_write). Rules ignore case for a path but not for a pattern, hence both letters.
+    Only below the folder, whatever is above it; a character a pattern could misread stands for any."""
+    from .core import OBEYED_NAMES
+    names = "|".join("".join(f"[{c}{c.upper()}]" if c.isalpha() else re.escape(c) for c in n[1:]) for n in OBEYED_NAMES)
+    above = re.sub(r"[^A-Za-z0-9/_]+", ".+", str(folder))
+    return rf'(require-all (subpath {_q(folder)}) (regex #"^{above}/(.*/)?\.({names})(/|$)"))'
+
+
+def _shared(shared, home: Path, writable=()) -> list[str]:
+    """Access to the operator's folders (`shaft share`): reads, and the metadata of their parents so the paths resolve;
+    writes only in those also in `writable`. The paths are taken as they are, resolved when the run began: one swapped
+    for a link since then matches nothing, where resolving it here would open what the link names. The kernel checks the
+    real path of what is written, so a link inside a folder leads nowhere new, and it refuses a hard link to a file
+    that may not be written."""
+    rules, folders = [], _shared_paths(shared)
+    for folder in folders:
         rules.append(f"(allow file-read* (subpath {_q(folder)}))")
         if (meta := _ancestors_metadata(folder, home)):
             rules.append(meta)
+    writable = [f for f in _shared_paths(writable) if f in folders]
+    rules += [f"(allow file-write* (subpath {_q(f)}))" for f in writable]
+    # Never the folder itself: moved away and replaced with a link, it would name another folder to the next run.
+    rules += [f"(deny file-write* (literal {_q(f)}))" for f in writable]
+    rules += [f"(deny file-write* {_obeyed_in(f)})" for f in writable]
+    rules += [f"(deny file-write* (subpath {_q(f)}))" for f in folders
+              if f not in writable and any(w in f.parents for w in writable)]
     return rules
 
 
@@ -151,7 +171,7 @@ def _env_reads(root: Path, env_root: Path | None, home: Path) -> list[str]:
 
 
 def profile(instance_root: Path, home: Path, llm_ports: list[int], shared=None,
-            env_root: Path | None = None) -> str:
+            env_root: Path | None = None, writable=()) -> str:
     """The agent's own sandbox. `llm_ports` are the local ports it may connect to: its models, the embedding
     service, its broker and its egress proxy. The gate passes none: an instance's tests and plugin check get no
     network at all, like `run` without its proxy. Until 2026-10-18 the gate's profile allowed any localhost port
@@ -163,7 +183,7 @@ def profile(instance_root: Path, home: Path, llm_ports: list[int], shared=None,
         "(allow default)",
         *_operator_places_closed(),
         *_other_processes_closed(),
-        # Writes: only its own directory and terminal/null devices.
+        # Writes: only its own directory, terminal/null devices and the `writable` shared folders (_shared).
         "(deny file-write*)",
         f"(allow file-write* (subpath {_q(root)}) (literal \"/dev/null\") (literal \"/dev/tty\")"
         " (regex #\"^/dev/ttys[0-9]+$\") (subpath \"/dev/fd\"))",
@@ -171,7 +191,7 @@ def profile(instance_root: Path, home: Path, llm_ports: list[int], shared=None,
         f"(deny file-read* (subpath {_q(home)}))",
         f"(allow file-read* (subpath {_q(root)}))",
         _ancestors_metadata(root, home),
-        *_shared(shared, home),
+        *_shared(shared, home, writable),
         *_env_reads(root, env_root, home),
         *_runtime_reads(home),
         *_image_temp_names(),
@@ -237,10 +257,10 @@ def _ancestors_metadata(root: Path, home: Path) -> str:
 
 
 def run_profile(instance_root: Path, home: Path, shared=None, egress_port: int = 0,
-                env_root: Path | None = None, job_state: Path | None = None) -> str:
+                env_root: Path | None = None, job_state: Path | None = None, shared_write=()) -> str:
     """Stricter than the agent's own sandbox, for commands the agent runs via the broker's `run`:
     writes only to its working areas, its Python environment and its browser profile (.browser/;
-    never self/, memory/, inbox/, config.env, .git), reads only its own folder in the home directory (and the
+    never self/, memory/, inbox/, config.env, .git) and the shared folders in `shared_write`, reads only its own folder in the home directory (and the
     operator's shared folders, if any, and the shared Chromium), and no network but the run's egress proxy (the
     public internet, nothing local). `job_state`: the `run` of a scheduled job confined to the job's own write set
     (SHAFT_JOB_RUN_CONFINED) — until then a job's plugin called `run` and wrote
@@ -249,7 +269,7 @@ def run_profile(instance_root: Path, home: Path, shared=None, egress_port: int =
     root = Path(instance_root).resolve()
     writable = _job_writes(root, job_state) if job_state else \
         " ".join([*(f"(subpath {_q(root / d)})" for d in RUN_WRITABLE), *(f"(literal {_q(root / f)})" for f in DECLARED)])
-    return _command_profile(root, home, writable, shared, [egress_port] if egress_port else [], env_root)
+    return _command_profile(root, home, writable, shared, [egress_port] if egress_port else [], env_root, shared_write)
 
 
 def page_profile(folder: Path, home: Path) -> str:
@@ -272,19 +292,20 @@ def _job_writes(root: Path, state_dir: Path) -> str:
 
 
 def job_profile(instance_root: Path, home: Path, state_dir: Path, shared=None, egress_port: int = 0,
-                broker_port: int = 0, env_root: Path | None = None) -> str:
+                broker_port: int = 0, env_root: Path | None = None, shared_write=()) -> str:
     """For a scheduled job: the `run` sandbox, but writes only to the job's own state folder
     (.jobs/<plugin>/), .tmp/ and its browser profile — a cycle running at the same time works on the code, notes and
     mind, and nothing of the job's may be mistaken for its change (the profile is never code and never committed) —
     and the network adds the job's own broker (its supervisor tools). What it means for notes/ goes through its
-    schedule's `publishes`, copied by the supervisor after a successful run (jobs.py)."""
+    schedule's `publishes`, copied by the supervisor after a successful run (jobs.py). The operator's folders in
+    `shared_write` are open to it too: they are not the instance's mind, and the operator let it write there."""
     root = Path(instance_root).resolve()
     return _command_profile(root, home, _job_writes(root, state_dir), shared,
-                            [p for p in (egress_port, broker_port) if p], env_root)
+                            [p for p in (egress_port, broker_port) if p], env_root, shared_write)
 
 
 def _command_profile(root: Path, home: Path, writable: str, shared, ports: list[int],
-                     env_root: Path | None) -> str:
+                     env_root: Path | None, shared_write=()) -> str:
     home = Path(home).resolve()
     return "\n".join([
         "(version 1)",
@@ -296,7 +317,7 @@ def _command_profile(root: Path, home: Path, writable: str, shared, ports: list[
         f"(deny file-read* (subpath {_q(home)}))",
         f"(allow file-read* (subpath {_q(root)}))",
         _ancestors_metadata(root, home),
-        *_shared(shared, home),
+        *_shared(shared, home, shared_write),
         *_env_reads(root, env_root, home),
         *_runtime_reads(home),
         *_browser_reads(home),

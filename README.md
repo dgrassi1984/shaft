@@ -252,7 +252,7 @@ The developer path, from a terminal. It needs no local model, only cloud API key
 ## Optional features
 
 - **Local and self-hosted models**, and routing through a Codex, Grok, Claude or Antigravity plan: [local models](docs/local-model.md).
-- **Access grants** cover any number of read-only folders (`shared/<label>/`), Gmail labels or the whole mailbox
+- **Access grants** cover any number of folders (`shared/<label>/`, read-only unless you allow changes), Gmail labels or the whole mailbox
   with optional drafts, calendars, Drive, chosen Google Docs, Google Chat, meeting transcripts, Shortcuts, Reminders, and notes from
   Claude. Calendar changes that involve other people wait for the operator's approval. Changes to chosen Google Docs
   wait for the operator's **Apply** on the proposal card. Manage grants in the instance's **Settings → Access**, the web **Access** page, or the CLI.

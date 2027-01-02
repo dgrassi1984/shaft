@@ -2,6 +2,7 @@
   "instance": "wisp",
   "folders": [],
   "folder": null,
+  "folders_writable": true,
   "browser": {
     "installed": "1.64.0",
     "run": true
