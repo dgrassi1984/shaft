@@ -715,6 +715,8 @@ private struct InstanceAccessSection: View {
     /// the system's location permission. Absent where the app gives none (the demo).
     @Environment(LocationSharing.self) private var locationSharing: LocationSharing?
     @State private var folderPath = ""
+    @State private var pendingWritableFolder: AccessResponse.SharedFolder?
+    @State private var folderChangeError: String?
     @State private var tailnetHost = ""
     @State private var openMessengers: Set<String> = []
     @State private var appleRemindersGrantVersion = 0
@@ -1249,6 +1251,14 @@ private struct InstanceAccessSection: View {
     private func foldersSection(_ folders: [AccessResponse.SharedFolder]) -> some View {
         let canChooseMode = access?.foldersWritable == true
         return Section {
+            if let folderChangeError {
+                Text(folderChangeError)
+                    .font(.footnote)
+                    .foregroundStyle(Color.warning)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
             sharedFolders(folders, canChooseMode: canChooseMode)
         } header: {
             Text("Shared folders")
@@ -1387,13 +1397,21 @@ private struct InstanceAccessSection: View {
             Text("No shared folders.").foregroundStyle(Color.textSecondary)
         }
         ForEach(folders, id: \.label) { folder in
-            let name = URL(fileURLWithPath: folder.path).lastPathComponent
+            let basename = URL(fileURLWithPath: folder.path).lastPathComponent
+            let name = basename.isEmpty ? folder.label : basename
             let folderLabel = Label {
                 VStack(alignment: .leading, spacing: Design.Space.s4) {
-                    Text(name.isEmpty ? folder.label : name)
+                    Text(name)
                     Text(folder.path)
                         .font(.caption)
                         .foregroundStyle(Color.textSecondary)
+                    if let reason = folder.readOnlyBecause {
+                        Text(reason)
+                            .font(.caption)
+                            .foregroundStyle(Color.warning)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Text("as shared/\(folder.label)/")
                         .font(.caption)
                         .foregroundStyle(Color.textSecondary)
@@ -1401,6 +1419,7 @@ private struct InstanceAccessSection: View {
             } icon: {
                 Image(systemName: "folder")
             }
+            .accessibilityElement(children: .combine)
             let stopSharing = Button("Stop sharing", role: .destructive) { setGrant(.folderRevoke(folder.path)) }
                 .buttonStyle(.borderless)
                 .disabled(saving)
@@ -1417,6 +1436,15 @@ private struct InstanceAccessSection: View {
                             stopSharing
                         }
                     }
+                }
+                .confirmationDialog("Let \(instance) change files in \"\(name)\"?", isPresented: Binding(
+                    get: { pendingWritableFolder?.path == folder.path },
+                    set: { if !$0, pendingWritableFolder?.path == folder.path { pendingWritableFolder = nil } }
+                ), titleVisibility: .visible, presenting: pendingWritableFolder) { pending in
+                    Button("Allow changes") { setGrant(.folder(pending.path, writable: true)) }
+                    Button("Cancel", role: .cancel) {}
+                } message: { pending in
+                    Text("It can change, add and delete files in \(pending.path), from its next run. SHAFT keeps no old version of them.")
                 }
             } else {
                 LabeledContent { stopSharing } label: { folderLabel }
@@ -1439,7 +1467,15 @@ private struct InstanceAccessSection: View {
     private func folderModePicker(_ folder: AccessResponse.SharedFolder) -> some View {
         Picker("Access for \(folder.label)", selection: Binding(
             get: { self.access?.folders?.first { $0.path == folder.path }?.write == true },
-            set: { setGrant(.folder(folder.path, writable: $0)) }
+            set: { writable in
+                if writable {
+                    if self.access?.folders?.first(where: { $0.path == folder.path })?.write != true {
+                        pendingWritableFolder = folder
+                    }
+                } else {
+                    setGrant(.folder(folder.path, writable: false))
+                }
+            }
         )) {
             Text("Read only").tag(false)
             Text("Read and write").tag(true)
@@ -1496,7 +1532,9 @@ private struct InstanceAccessSection: View {
     private func setGrants(_ grants: [AccessGrant], reloadOnFailure: Bool = false, onSuccess: (() -> Void)? = nil) {
         guard !saving, !grants.isEmpty else { return }
         let changesAppleReminders = grants.contains { $0.grant == "apple_reminders" }
+        let changesFolders = grants.allSatisfy { $0.grant == "folder" }
         if changesAppleReminders { appleRemindersGrantVersion += 1 }
+        if changesFolders { folderChangeError = nil }
         saving = true
         revision += 1
         changeError = nil
@@ -1512,7 +1550,12 @@ private struct InstanceAccessSection: View {
                 }
                 onSuccess?()
             } catch {
-                changeError = APIError.from(error)?.message ?? error.localizedDescription
+                let message = APIError.from(error)?.message ?? error.localizedDescription
+                if changesFolders {
+                    folderChangeError = message
+                } else {
+                    changeError = message
+                }
                 if reloadOnFailure {
                     revision += 1
                     await load()

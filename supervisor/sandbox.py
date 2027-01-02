@@ -126,14 +126,14 @@ def _shared_paths(shared) -> list[Path]:
     return [Path(p) for p in (shared.values() if isinstance(shared, dict) else shared)]
 
 
-# In a shared folder, what the operator's own tools run or obey as soon as they open it: git's hooks and settings,
-# direnv's file, an editor's tasks. The rules ignore case for a path but not for a pattern, hence the spelled-out letters.
-_OBEYED_IN_A_FOLDER = (".git", ".hg", ".svn", ".envrc", ".vscode")
-
-
-def _obeyed_names() -> str:
-    names = "|".join("".join(f"[{c}{c.upper()}]" if c.isalpha() else c for c in n[1:]) for n in _OBEYED_IN_A_FOLDER)
-    return rf'(regex #"/\.({names})(/|$)")'
+def _obeyed_in(folder: Path) -> str:
+    """core.OBEYED_NAMES, for what appears in a writable folder during the run: one that holds any when the run starts is
+    read-only (core.check_shared_write). Rules ignore case for a path but not for a pattern, hence both letters.
+    Only below the folder, whatever is above it; a character a pattern could misread stands for any."""
+    from .core import OBEYED_NAMES
+    names = "|".join("".join(f"[{c}{c.upper()}]" if c.isalpha() else re.escape(c) for c in n[1:]) for n in OBEYED_NAMES)
+    above = re.sub(r"[^A-Za-z0-9/_]+", ".+", str(folder))
+    return rf'(require-all (subpath {_q(folder)}) (regex #"^{above}/(.*/)?\.({names})(/|$)"))'
 
 
 def _shared(shared, home: Path, writable=()) -> list[str]:
@@ -151,7 +151,7 @@ def _shared(shared, home: Path, writable=()) -> list[str]:
     rules += [f"(allow file-write* (subpath {_q(f)}))" for f in writable]
     # Never the folder itself: moved away and replaced with a link, it would name another folder to the next run.
     rules += [f"(deny file-write* (literal {_q(f)}))" for f in writable]
-    rules += [f"(deny file-write* (require-all (subpath {_q(f)}) {_obeyed_names()}))" for f in writable]
+    rules += [f"(deny file-write* {_obeyed_in(f)})" for f in writable]
     rules += [f"(deny file-write* (subpath {_q(f)}))" for f in folders
               if f not in writable and any(w in f.parents for w in writable)]
     return rules

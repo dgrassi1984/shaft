@@ -17,6 +17,7 @@ struct AccessStepView: View {
     @State private var messengerError: String?
     @State private var appleRemindersCheck = 0
     @State private var appleRemindersError: String?
+    @State private var pendingWritableFolder: String?
     @State private var settingUpGoogle = false
     @State private var addingKey = false
     @State private var keysStore: InstanceKeysStore?
@@ -437,7 +438,9 @@ struct AccessStepView: View {
     }
 
     private var folder: some View {
-        HStack(spacing: Design.Space.s12) {
+        let path = steps.accessFolder
+        let folderName = URL(fileURLWithPath: pendingWritableFolder ?? path).lastPathComponent
+        return HStack(spacing: Design.Space.s12) {
             Button(steps.accessFolder.isEmpty ? "Choose a folder…" : "Choose another…", action: chooseFolder)
             if !steps.accessFolder.isEmpty {
                 Text(steps.accessFolder)
@@ -447,7 +450,16 @@ struct AccessStepView: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
                 if steps.access?.foldersWritable == true {
-                    Picker("Folder access", selection: $steps.accessFolderWritable) {
+                    Picker("Folder access", selection: Binding(
+                        get: { steps.accessFolderWritable },
+                        set: { writable in
+                            if writable {
+                                if !steps.accessFolderWritable { pendingWritableFolder = path }
+                            } else {
+                                steps.accessFolderWritable = false
+                            }
+                        }
+                    )) {
                         Text("Read only").tag(false)
                         Text("Read and write").tag(true)
                     }
@@ -458,6 +470,17 @@ struct AccessStepView: View {
                     .fixedSize()
                 }
             }
+        }
+        .confirmationDialog("Let \(name) change files in \"\(folderName)\"?", isPresented: Binding(
+            get: { pendingWritableFolder != nil },
+            set: { if !$0 { pendingWritableFolder = nil } }
+        ), titleVisibility: .visible, presenting: pendingWritableFolder) { pending in
+            Button("Allow changes") {
+                if steps.accessFolder == pending { steps.accessFolderWritable = true }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { pending in
+            Text("It can change, add and delete files in \(pending), from its next run. SHAFT keeps no old version of them.")
         }
     }
 
@@ -470,6 +493,7 @@ struct AccessStepView: View {
         panel.prompt = "Share"
         panel.message = "The folder \(setup.state.createdInstance ?? "your instance") may read"
         if panel.runModal() == .OK, let url = panel.url {
+            pendingWritableFolder = nil
             steps.choose(folder: url)
         }
     }

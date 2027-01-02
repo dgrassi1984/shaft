@@ -150,11 +150,13 @@ struct SetupAPITests {
     }
 
     @Test func accessDecodesSharedFoldersInGrantOrderAndAcceptsOlderServers() throws {
+        let reason = "This folder is read-only because it contains the symbolic link old-notes."
+        let reasonField = #", "read_only_because": "\#(reason)""#
         let current = """
             {"instance": "example", "folder": "/srv/Notes", "folders_writable": true,
-             "folders": [{"label": "notes", "path": "/srv/Notes", "write": true},
+             "folders": [{"label": "notes", "path": "/srv/Notes", "write": true\(reasonField)},
                          {"label": "archive", "path": "/srv/Archive", "write": false}],
-             "granted": {"label": "notes", "path": "/srv/Notes", "write": true},
+             "granted": {"label": "notes", "path": "/srv/Notes", "write": true\(reasonField)},
              "browser": {"run": false}, "web_search": false, "telegram": false,
              "mail": [], "calendar": [], "drive": [], "chat": [], "google_accounts": []}
             """
@@ -167,13 +169,14 @@ struct SetupAPITests {
         let access = try decoder.decode(AccessResponse.self, from: Data(current.utf8))
         #expect(access.foldersWritable == true)
         #expect(access.folders == [
-            .init(label: "notes", path: "/srv/Notes", write: true),
+            .init(label: "notes", path: "/srv/Notes", write: true, readOnlyBecause: reason),
             .init(label: "archive", path: "/srv/Archive", write: false)
         ])
         #expect(access.granted == access.folders?.first)
         #expect(access.folder == "/srv/Notes")
 
         let beforeModes = current.replacingOccurrences(of: #", "folders_writable": true"#, with: "")
+            .replacingOccurrences(of: reasonField, with: "")
             .replacingOccurrences(of: #", "write": true"#, with: "")
             .replacingOccurrences(of: #", "write": false"#, with: "")
         let readOnly = try decoder.decode(AccessResponse.self, from: Data(beforeModes.utf8))

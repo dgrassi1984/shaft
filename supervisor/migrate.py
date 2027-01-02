@@ -1099,12 +1099,22 @@ def _repair(mig: _Mig) -> None:
             print(f"shared folder {mapped} does not exist here; restore it before sharing with {name}")
             continue
         # Here first, then the old Mac's path: stopped between the two, a rerun still finds the old one to repair.
-        mode = ["--write"] if {l for l, f in core.shared_folders(name).items() if f == old} & core.shared_writable(name) else []
+        mode = _share_mode(name, old, mapped)
         for args in (("share", name, *mode, str(mapped)), ("share", name, "off", str(old))):
             r = mig.runner.shaft(*args)
             print(_out(r), end="")
             if r.returncode:
                 raise Stop(f"bin/shaft {' '.join(args)} failed: {_out(r)}")
+
+
+def _share_mode(name: str, old: Path, mapped: Path) -> list[str]:
+    """--write for a folder it might change on the old Mac, unless that is refused here: then it stays read-only."""
+    if not {l for l, f in core.shared_folders(name).items() if f == old} & core.shared_writable(name):
+        return []
+    if why := core.write_refused(mapped):
+        print(f"{name}: shared again read-only — {why}")
+        return []
+    return ["--write"]
 
 
 def _shared_repairs(mig: _Mig) -> list[tuple[str, Path, Path]]:
@@ -1382,7 +1392,7 @@ def _repair_commands(mig: _Mig) -> list[str]:
         commands.append("rm -rf " + " ".join(shlex.quote(f"instances/{name}/{rel}") for rel in (".venv", ".uv", ".tmp")))
     for name, old, mapped in _shared_repairs(mig):
         if mapped.is_dir():
-            commands += [f"bin/shaft share {shlex.quote(name)} {shlex.quote(str(mapped))}",
+            commands += [shlex.join(["bin/shaft", "share", name, *_share_mode(name, old, mapped), str(mapped)]),
                          f"bin/shaft share {shlex.quote(name)} off {shlex.quote(str(old))}"]
     return commands
 

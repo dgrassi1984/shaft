@@ -1010,8 +1010,9 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
                  button("jobs", f"Switch jobs {jobs_op}", f"switch {n}'s scheduled jobs {jobs_op}?",
                         {"name": n, "op": jobs_op}, cls="small"),
                  h('<pre>{t}</pre>', t=a["jobs_text"])])
-    folders = [h('<li>{p} <span class="dim">as shared/{l}/ ({m})</span> {mode} {stop}</li>', p=f["path"], l=f["label"],
-                 m="read and write" if f.get("write") else "read-only",
+    folders = [h('<li>{p} <span class="dim">as shared/{l}/ ({m})</span> {mode} {stop}{why}</li>', p=f["path"], l=f["label"],
+                 m="read-only for now" if f.get("read_only_because") else "read and write" if f.get("write") else "read-only",
+                 why=h('<p class="dim">{w}.</p>', w=f["read_only_because"]) if f.get("read_only_because") else Html(""),
                  mode=button("share", "Make read-only" if f.get("write") else "Allow changes",
                              f"let {n} only read {f['path']}, from its next run?" if f.get("write") else
                              f"let {n} change, add and delete files in {f['path']}, from its next run?",
@@ -1427,15 +1428,24 @@ def _archive(name: str) -> dict | None:
         return None
 
 
+def shared_rows(name: str) -> list[dict]:
+    """The shared folders, with what the operator chose for each, and why one they let it change is read-only all the same."""
+    from .core import shared_folders, shared_writable, write_refused
+    writable = shared_writable(name)
+    return [{"label": label, "path": str(p), "write": label in writable,
+             **({"read_only_because": why} if label in writable and (why := write_refused(p)) else {})}
+            for label, p in shared_folders(name).items()]
+
+
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
     from . import actions, allowances, apple_reminders, battery, cloudllm, google, jobs
     from .accounts import is_account
     from .core import event_threads_enabled, event_threads_quiet, location_enabled, reminders_enabled, wake_on_messages
     from .core import (calendar_grants, claude_notes, gdocs_grants, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
-                       mail_grants, mail_watch, read_secrets, meetings_grants, shared_folders, shared_writable)
+                       mail_grants, mail_watch, read_secrets, meetings_grants)
     from . import channel, tailnet
-    cap, writable = cloudllm.daily_cap(name), shared_writable(name)
+    cap = cloudllm.daily_cap(name)
     now, why = channel.route(name)
     accounts = google.accounts()
     keys = sorted(read_secrets(instance_root(name)).items())
@@ -1443,7 +1453,7 @@ def access(name: str) -> dict:
             "tools_off": sorted(disabled_tools(name)), "cloud_cap": cap, "cloud_cap_default": cloudllm.DAILY_USD,
             "cloud_cap_own": cap != cloudllm.DAILY_USD, "spent_today": cloudllm.spent_today(name),
             "jobs_off": jobs.jobs_off(name), "jobs_text": jobs.describe(name),
-            "shared": [{"label": label, "path": str(p), "write": label in writable} for label, p in shared_folders(name).items()],
+            "shared": shared_rows(name),
             "mail": mail_grants(name), "mail_watch": mail_watch(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "docs": gdocs_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
             "archive": _archive(name),
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),

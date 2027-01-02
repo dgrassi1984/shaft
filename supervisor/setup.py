@@ -107,7 +107,7 @@ def _granted(a: dict) -> list[str]:
     """Each grant of access() as a line for the instance."""
     lines = []
     for f in a["folders"]:
-        lines.append(f"a folder of theirs, {'which you may also change' if f['write'] else 'read-only'}, which you see as "
+        lines.append(f"a folder of theirs, {'which you may also change' if f['write'] and not f.get('read_only_because') else 'read-only'}, which you see as "
                      f"shared/{f['label']}/ ({f['path']})")
     if a["browser"]["installed"] and a["browser"]["run"]:
         lines.append("a real browser (Chromium, with your own profile), from inside your `run` tool")

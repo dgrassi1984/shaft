@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -222,6 +223,58 @@ class SettingsTest(unittest.TestCase):
             self.assertNotIn(".ssh", core.shared_writable("shaft"))
         with self.assertRaises(ValueError):
             core.check_shared_write(Path("/Library/LaunchDaemons"))
+
+    def test_a_folder_that_holds_what_programs_obey_is_not_written(self):
+        """Denying writes on `.git` alone let an instance move the project out to its own folder, change .git/config and
+        move it back: the operator's next git command ran what it had written (2027-01-02)."""
+        for n, item in enumerate((*core.OBEYED_NAMES, ".GIT")):
+            deep = self.folder / str(n) / "a" / "project"
+            deep.mkdir(parents=True)
+            (deep / item).write_text("x") if item in (".envrc", ".mcp.json", ".svn") else (deep / item).mkdir()
+            with self.assertRaises(ValueError) as refused:
+                core.add_shared_folder("shaft", self.folder / str(n), write=True)
+            self.assertIn(str(deep / item), str(refused.exception))      # says which item
+            core.add_shared_folder("shaft", self.folder / str(n))        # reading it is fine
+        plain = self.folder / "plain"
+        plain.mkdir()
+        (plain / ".gitignore").write_text("x")
+        (plain / "link").symlink_to(self.folder / "0")                   # not in it: what is written there is refused
+        core.add_shared_folder("shaft", plain, write=True)
+        self.assertEqual(core.shared_writable("shaft"), {"plain"})
+
+    def test_a_folder_not_looked_through_to_the_end_is_not_written(self):
+        for n in range(5):
+            (self.folder / f"{n}.md").write_text("x")
+        with mock.patch.object(core, "_LOOK_ENTRIES", 3), self.assertRaises(ValueError):
+            core.add_shared_folder("shaft", self.folder, write=True)
+        with mock.patch.object(core, "_LOOK_S", -1), self.assertRaises(ValueError):
+            core.add_shared_folder("shaft", self.folder, write=True)
+        closed = self.folder / "closed"
+        closed.mkdir(mode=0)
+        try:
+            self.assertIn(str(closed), core.write_refused(self.folder))
+        finally:
+            closed.chmod(0o700)
+        self.assertIsNone(core.write_refused(self.folder))
+
+    def test_a_project_that_appears_later_makes_the_folder_read_only(self):
+        """At the start of the next run, also of a kept process; the operator reads why, and the choice stays theirs."""
+        from supervisor import runner, web_config
+        from supervisor.broker import Broker
+        core.add_shared_folder("shaft", self.folder, write=True)
+        with mock.patch.object(runner, "secrets_env", return_value={}), mock.patch.object(core, "log") as logged:
+            before = Broker("shaft", self.sup, {}, self.sup / "b.log")
+            self.assertEqual(len(before.shared_write), 1)
+            (self.folder / "project/.git").mkdir(parents=True)
+            self.assertNotEqual(before.access, runner._access("shaft"))
+            after = Broker("shaft", self.sup, {}, self.sup / "b.log")
+            self.assertEqual(after.access, runner._access("shaft"))
+        self.assertEqual((after.shared_write, len(after.shared)), ({}, 1))
+        self.assertNotIn("SHAFT_SHARED_WRITE", after.shared_vars())
+        self.assertIn(".git", logged.call_args[0][0])
+        row, = web_config.shared_rows("shaft")
+        self.assertTrue(row["write"])
+        self.assertIn(str(self.folder / "project/.git"), row["read_only_because"])
 
     def test_another_spelling_of_a_path_is_the_same_folder(self):
         """macOS ignores case and so do the sandbox's rules: a folder typed in another case passed every check made on
@@ -458,7 +511,7 @@ class SandboxTest(unittest.TestCase):
     def test_what_the_operators_tools_obey_in_a_folder_is_not_written(self):
         """A git hook written in a shared checkout would run as the operator, outside the sandbox, at their next git command."""
         s = self.shared
-        for d in (".git/hooks", "deep/.git", ".vscode"):
+        for d in (".git/hooks", "deep/.git", ".vscode", ".claude"):
             (s / d).mkdir(parents=True)
         (s / ".git/config").write_text("untouched")
         for kind, prof in self.profiles({"w": s}, {"w": s}).items():
@@ -467,9 +520,38 @@ class SandboxTest(unittest.TestCase):
                 for refused in (f"echo BAD > '{s}/.git/hooks/post-merge'", f"echo BAD > '{s}/.GIT/hooks/post-merge'",
                                 f"echo BAD >> '{s}/.git/config'", f"echo BAD > '{s}/deep/.git/config'", f"mv '{s}/.git' '{s}/x'",
                                 f"ln '{s}/.git/config' '{s}/c-{kind}'", f"mkdir '{s}/deep/.hg'", f"echo BAD > '{s}/.envrc'",
-                                f"echo BAD > '{s}/.vscode/tasks.json'"):
+                                f"echo BAD > '{s}/.vscode/tasks.json'", f"echo BAD > '{s}/.claude/settings.json'",
+                                f"echo BAD > '{s}/.mcp.json'", f"mkdir '{s}/.husky'", f"mkdir '{s}/.idea'", f"mkdir '{s}/.Cursor'"):
                     self.assertFalse(self.attempt(prof, refused), refused)
         self.assertEqual((s / ".git/config").read_text(), "untouched")
+
+    def test_a_project_moved_out_and_back_or_in_whole(self):
+        """Both ways round a rule on `.git` alone. Out and back is closed: such a folder is never writable. A new project
+        moved in cannot be told from any folder moved in; it makes the folder read-only from the next run."""
+        from supervisor import core
+        s = self.shared
+        (s / "repo/.git").mkdir(parents=True)
+        (s / "repo/.git/config").write_text("untouched")
+        self.assertIn(".git", core._obeyed_inside(s))
+        for kind, prof in self.profiles({"w": s}, {}).items():
+            self.assertFalse(self.attempt(prof, f"mv '{s}/repo' notes/repo-{kind}"), kind)
+        self.assertEqual((s / "repo/.git/config").read_text(), "untouched")
+        shutil.rmtree(s / "repo")
+        self.assertIsNone(core._obeyed_inside(s))
+        (self.root / "notes/new/.git").mkdir(parents=True)
+        self.attempt(self.profiles({"w": s}, {"w": s})["agent"], f"mv notes/new '{s}/new'")
+        self.assertIn(".git", core._obeyed_inside(s))
+
+    def test_what_is_obeyed_is_found_in_a_folder_of_any_name(self):
+        for n, name in enumerate(('Città "x" (a) [b] $c', "a+b.c|d", "日本 語", ".claude/plain")):
+            s = self.shared / str(n) / name
+            s.mkdir(parents=True)
+            for kind, prof in self.profiles({"w": s}, {"w": s}).items():
+                with self.subTest(name, kind=kind):
+                    q = shlex.quote(str(s))
+                    self.assertTrue(self.attempt(prof, f"mkdir -p {q}/d && echo x > {q}/d/a.md"))
+                    for refused in (f"mkdir {q}/.git", f"mkdir {q}/d/.git", f"echo x > {q}/d/.mcp.json"):
+                        self.assertFalse(self.attempt(prof, refused), refused)
 
     def test_writable_counts_only_for_a_shared_folder(self):
         for kind, prof in self.profiles({"w": self.shared}, {"x": self.tmp / "elsewhere"}).items():

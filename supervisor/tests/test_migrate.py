@@ -1717,7 +1717,13 @@ class FourthPassRegressionTest(MigCase):
                           self.runner.calls)   # the old path goes, or it would stay granted beside the new one
             with mock.patch.object(core, "shared_writable", return_value={"f"}):    # and it may still change it
                 migrate._repair(m)
-            self.assertIn([str(core.PROJECT / "bin/shaft"), "share", "wisp", "--write", str(mapped)], self.runner.calls)
+                self.assertIn(f"bin/shaft share wisp --write '{mapped}'", migrate._repair_commands(m))   # the preview says so
+                self.assertIn([str(core.PROJECT / "bin/shaft"), "share", "wisp", "--write", str(mapped)], self.runner.calls)
+                (mapped / ".git").mkdir()          # refused here: shared again read-only, and the migration goes on
+                self.runner.calls.clear()
+                migrate._repair(m)
+                self.assertIn(f"bin/shaft share wisp '{mapped}'", migrate._repair_commands(m))
+            self.assertIn([str(core.PROJECT / "bin/shaft"), "share", "wisp", str(mapped)], self.runner.calls)
             self.runner.script = {"shaft share": cp(1, "", "share refused")}
             with self.assertRaisesRegex(migrate.Stop, "share.*failed"):
                 migrate._repair(m)

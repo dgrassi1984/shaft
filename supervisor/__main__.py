@@ -565,8 +565,8 @@ def cmd_status(names: list[str]) -> int:
         print(f"  versions    {version.describe(name)}")
         if tools_off:
             print(f"  tools off   {', '.join(sorted(tools_off))} (shaft tools {name} on <tool>)")
-        from .core import shared_folders, shared_writable
-        writable = shared_writable(name)
+        from .core import shared_folders, shared_writable, write_refused
+        writable = {label for label in shared_writable(name) if not write_refused(shared_folders(name).get(label, ""))}
         for label, folder in shared_folders(name).items():
             print(f"  {'may change ' if label in writable else 'may read   '} {folder} as shared/{label}/{'' if folder.is_dir() else ' (MISSING: left out of its runs)'} "
                   f"(shaft share {name} off {label})")
@@ -1158,7 +1158,7 @@ def _secret_google(args, root) -> int:
 def cmd_share(name: str, folders: list[str], write: bool | None = None) -> int:
     """The operator's folders an instance may read, and change with --write, each seen by it as shared/<label>/:
     `shaft share <name> [--write|--read-only] <folder>…` adds (or sets it for one already shared), `shaft share <name> off [<folder or label>]` removes one, or every one."""
-    from .core import add_shared_folder, remove_shared_folder, shared_folders, shared_writable
+    from .core import add_shared_folder, remove_shared_folder, shared_folders, shared_writable, write_refused
     instance_root(name)
     try:
         if write is not None and (not folders or folders[0] == "off"):
@@ -1177,8 +1177,9 @@ def cmd_share(name: str, folders: list[str], write: bool | None = None) -> int:
         return 2
     current, writable = shared_folders(name), shared_writable(name)
     for label, path in current.items():
-        print(f"{name} may read {path} as shared/{label}/ (read-only)" if label not in writable else
-              f"{name} may read and change {path} as shared/{label}/")
+        why = write_refused(path) if label in writable else None
+        print(f"{name} may read {path} as shared/{label}/ (read-only{' for now: ' + why if why else ''})"
+              if why or label not in writable else f"{name} may read and change {path} as shared/{label}/")
     if not current:
         print(f"{name} has no shared folder")
     if folders:

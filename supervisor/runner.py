@@ -2944,7 +2944,9 @@ def _access(name: str) -> tuple | None:
     the tools switched off, the shared folders and which it may change (Broker.access). None when that cannot be read: never equal, so a kept
     process ends, and the launch of the next one says why."""
     try:
-        return secrets_env(), *core.tool_access(name)
+        off, folders, writable = core.tool_access(name)
+        return secrets_env(), off, folders, {l for l in writable if folders[l].is_dir()
+                                                 and not core.leads_elsewhere(folders[l]) and not core.write_refused(folders[l])}
     except (OSError, ValueError):
         return None
 

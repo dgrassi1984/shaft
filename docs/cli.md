@@ -345,7 +345,8 @@ grant. `trust` also accepts `--key`. `shaft ssh <name> log [<host name>]` shows 
 that instance's hosts, and `shaft ssh` lists every instance's hosts. See [SSH hosts](integrations.md#ssh-hosts-shaft-ssh).
 
 `shaft share` shows, grants, or revokes shared folders: any number, each seen as `shared/<label>/`. A new one is
-read-only unless `--write` is given; on a folder already shared, `--write` and `--read-only` change its access. `off`
+read-only unless `--write` is given; on a folder already shared, `--write` and `--read-only` change its access.
+`--write` is refused for a folder that holds a git repository or other files programs obey ([safety](safety.md#shared-folders)). `off`
 with a folder (its path or label) removes that one, `off` alone all of them. `shaft secret set` prompts for a host-bound
 key, or reads its value from stdin. The value is a non-empty line of printable ASCII. `--hosts` takes comma-separated
 hostnames or URLs, reduced to their hostnames. Its default header is `Authorization: Bearer <value>`; an empty

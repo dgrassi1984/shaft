@@ -186,17 +186,26 @@ With write access an instance can change, add, move and delete whatever is in th
 - a read-only folder cannot be inside a writable one. A writable folder inside a read-only one is fine.
 
 Some folders can only be shared read-only, because this Mac or its programs run or obey the files in them: hidden
-folders (`.ssh`, `.git`), `~/Library` except its cloud drives (Apple's own iCloud folders other than iCloud Drive, such as Shortcuts, stay read-only), `~/Applications`, `~/bin` and the system's folders.
-Inside a folder shared for writing, `.git`, `.hg`, `.svn`, `.vscode` and `.envrc` stay read-only for the same reason: a
-git hook written there would run as the operator at their next git command. This is not a complete barrier. An instance
-that may write in a folder can still change a script, a build file or a whole project nested in it, so look at what
-changed before running anything from there.
+folders (`.ssh`, `.config`), `~/Library` except its cloud drives (Apple's own iCloud folders other than iCloud Drive,
+such as Shortcuts, stay read-only), `~/Applications`, `~/bin` and the system's folders.
+
+So can a folder that holds, at any depth, `.git`, `.hg`, `.svn`, `.envrc`, `.vscode`, `.claude`, `.mcp.json`, `.cursor`,
+`.idea` or `.husky`: a git hook written there, for example, would run as you at your next git command. SHAFT looks
+through the folder, names only, when you allow writing and again when each run or reply starts. If it finds one, or
+cannot look through the whole folder (more than 50,000 items, more than 3 seconds, or a folder it may not open), the
+folder is read-only for that run. The apps, the web page and `shaft share` say why and which item causes it. Your choice
+is kept, so writing comes back once the item is gone.
+
+This does not cover everything. During a run the sandbox refuses to create these items in the folder, but an instance can
+build a whole project in its own folder and move it in, because nothing tells it from any other folder moved in. The
+shared folder then turns read-only from the next run, and the project stays there. An item that appears during a run is
+found only when the next one starts. And an instance can always change a script or a build file in a folder it may write
+in. Look at what changed before you run anything from there, or use git in it.
 
 Before you allow writing, consider two things. SHAFT keeps no old version of these files, so the way back is your own
 backup, such as Time Machine or the cloud drive's history. `write_file` refuses to replace a file the instance has not
 read in full in that run, or one that changed since, but a command in `run` has no such check. And files written there
-are used outside the sandbox: treat a script or an app you find there as a download, and think twice before you allow writing in a code
-repository whose build scripts you run.
+are used outside the sandbox: treat a script or an app you find there as a download.
 
 ### Mail grants
 

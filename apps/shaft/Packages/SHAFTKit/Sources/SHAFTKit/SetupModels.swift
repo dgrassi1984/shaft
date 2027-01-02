@@ -268,6 +268,7 @@ public struct AccessResponse: Codable, Sendable, Equatable {
         public var label: String
         public var path: String
         public var write: Bool?
+        public var readOnlyBecause: String? = nil
     }
 
     public struct Browser: Codable, Sendable, Equatable {

@@ -3457,7 +3457,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | Field | Type | |
 |---|---|---|
 | `instance` | str | |
-| `folders` | [{`label`, `path`, `write`: bool}] | the folders it may read (`shaft share`), in the order granted; it sees each as `shared/<label>/`; `write`: it may also change, add and delete files there |
+| `folders` | [{`label`, `path`, `write`: bool, `read_only_because`?: str}] | the folders it may read (`shaft share`), in the order granted; it sees each as `shared/<label>/`; `write`: the operator lets it also change, add and delete files there; `read_only_because`: present when `write` is true and the folder is read-only all the same, in words for the operator, naming the item that causes it |
 | `folders_writable` | bool | true: a folder grant takes `writable`. Absent on older servers, where every folder is read-only |
 | `folder` | str or null | the first of `folders` (for apps before v0.108.0) |
 | `browser` | `{installed: str or null, run: bool}` | the shared Chromium's Playwright version (null: not installed), and whether its `run` tool is on — it browses from inside `run` |

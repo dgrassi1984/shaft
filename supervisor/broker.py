@@ -400,7 +400,7 @@ SPECS = {
         "run",
         "Run a shell command (zsh) inside your folder, in a stricter sandbox: it can read your folder and the "
         "system, write only to notes/, plugins/, skills/, tests/, shaft/, .tmp/, your Python environment "
-        "(.venv/, .uv/) and your browser profile (.browser/). It reaches the public internet through a proxy the "
+        "(.venv/, .uv/), your browser profile (.browser/) and the shared folders you may change. It reaches the public internet through a proxy the "
         "supervisor runs (HTTPS_PROXY is set: uv, pip, curl, git and Python's HTTP libraries use it; localhost, "
         "the LAN and the tailnet are not reachable). Your Python is yours: `uv` is installed — e.g. `uv python install 3.13`, `uv venv --python "
         "3.13 .venv`, `uv pip install PyJWT[crypto]`. Once .venv/ exists, `python3` here, your plugins and your "
@@ -1850,7 +1850,7 @@ class Broker:
             self.disabled, granted, writable, self.unreadable = set(), {}, set(), str(e)
         # What this broker, and the sandbox profile made from it, keep for as long as they live (runner._access). The
         # grants are not here: each is read again on every call.
-        self.access = dict(secrets_env), set(self.disabled), dict(granted), set(writable)
+        kept = dict(secrets_env), set(self.disabled), dict(granted)
         self.unavailable: dict[str, str] = {}   # tool -> why it is refused in this kind of run (a scheduled job's)
         self.run_kind = None
         self.run_started = None
@@ -1869,6 +1869,7 @@ class Broker:
         self.shared: dict[str, Path] = self._shared_folders(name, granted) if (root is None if share is None else share) else {}
         # Those of them it may also change. Never in a copy: a trial replay changes nothing of the operator's.
         self.shared_write: dict[str, Path] = self._writable_folders(name, writable) if root is None else {}
+        self.access = *kept, set(self.shared_write) if root is None else set(writable)
         # The operator's mail, calendars, Drive and Google Chat, by the same rule: its own runs and trial
         # replays, never a battery exam. A grant is read again on every call, so a revoke holds from the next call.
         self.grants_allowed = root is None if share is None else bool(share)
@@ -1953,11 +1954,11 @@ class Broker:
     @staticmethod
     def _shared_folders(name: str, shared: dict[str, Path]) -> dict[str, Path]:
         """label -> folder, each checked again. A folder left out keeps its label: the others' do not shift."""
-        from .core import _leads_elsewhere, check_shared_folder, log
+        from .core import leads_elsewhere, check_shared_folder, log
         out = {}
         for label, granted in shared.items():
             try:
-                if _leads_elsewhere(granted):
+                if leads_elsewhere(granted):
                     raise ValueError(f"it now leads to {Path(granted).resolve()}")
                 out[label] = check_shared_folder(granted)
             except ValueError as e:

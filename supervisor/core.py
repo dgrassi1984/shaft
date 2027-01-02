@@ -1,6 +1,7 @@
 """Shared supervisor plumbing: paths, knobs, logging, git, instance lookup, commits."""
 from __future__ import annotations
 
+import collections
 import contextlib
 import dataclasses
 import fcntl
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import threading
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 from datetime import datetime
@@ -1221,19 +1223,59 @@ def _cloud_drive(parts: tuple) -> bool:
     return parts[2] == "com~apple~CloudDocs" or not parts[2].startswith(("com~apple~", "iCloud~is~workflow"))
 
 
-def _leads_elsewhere(granted: Path | str) -> bool:
+def leads_elsewhere(granted: Path | str) -> bool:
     """A granted path, resolved when granted, with a link on it now: it names another folder than the one granted."""
     return Path(granted).resolve() != Path(granted)
 
 
+# In any folder, what the operator's own tools run or obey as soon as they are used there: git's hooks and settings,
+# direnv's file, an editor's tasks, a coding assistant's commands.
+OBEYED_NAMES = (".git", ".hg", ".svn", ".envrc", ".vscode", ".claude", ".mcp.json", ".cursor", ".idea", ".husky")
+_LOOK_ENTRIES, _LOOK_S = 50_000, 3.0     # how far a folder is looked through for them
+
+
+def _obeyed_inside(folder: Path) -> str | None:
+    """Why this folder cannot be written in, or None: one of OBEYED_NAMES is somewhere in it, or not all of it could be
+    looked through. Denying writes on the item alone is not enough: whoever may change the folder around it moves that
+    out, changes the item there and moves it back. Names only, and no link is followed."""
+    todo, seen, end = collections.deque([folder]), 0, time.monotonic() + _LOOK_S
+    try:
+        while todo:
+            with os.scandir(todo.popleft()) as entries:
+                for entry in entries:
+                    seen += 1
+                    if entry.name.casefold() in OBEYED_NAMES:
+                        return (f"{entry.path} is in it, and programs on this Mac run or obey what is there. Move it out, "
+                                "or share a folder without it")
+                    if seen > _LOOK_ENTRIES or time.monotonic() > end:
+                        return "it holds too many files to check them all. Share a smaller folder inside it"
+                    if entry.is_dir(follow_symlinks=False):
+                        todo.append(Path(entry.path))
+    except OSError as e:
+        return f"{e.filename or folder} could not be checked ({e.strerror or type(e).__name__})"
+    return None
+
+
+def write_refused(path: Path | str) -> str | None:
+    """Why a folder shared for writing is read-only for now, in words for the operator, or None."""
+    try:
+        check_shared_write(Path(path))
+    except ValueError as e:
+        return str(e)
+    return None
+
+
 def check_shared_write(path: Path) -> None:
     """Refuse write access to a resolved folder whose files this Mac runs or obeys: hidden folders (.ssh, .config, .git),
-    ~/Library but its cloud drives, and the system's own. They may still be shared read-only."""
+    ~/Library but its cloud drives, the system's own, and any that holds one of OBEYED_NAMES. They may still be shared
+    read-only. Checked when the operator allows it and again when each run or reply starts."""
     home = _on_disk(HOME)
     parts = path.relative_to(home).parts if path.is_relative_to(home) else path.parts[1:]
     drive = path.is_relative_to(home) and _cloud_drive(parts)
     if any(p.startswith(".") for p in parts) or parts[:1] and parts[0] in _RUN_BY_THE_MAC and not drive:
         raise ValueError(f"{path} can only be shared read-only: this Mac or its programs run or obey files kept there")
+    if path.is_dir() and (why := _obeyed_inside(path)):
+        raise ValueError(f"{path} can only be shared read-only: {why}")
 
 
 def _check_nested(name: str, entries: list[dict]) -> None:
@@ -1256,7 +1298,7 @@ def add_shared_folder(name: str, folder: Path | str, write: bool | None = None) 
     def add(data: dict) -> None:
         entries = _shared_entries(data.get("shared"))
         entry = next((e for e in entries if e["path"] == str(path)
-                      or not _leads_elsewhere(e["path"]) and _on_disk(e["path"]) == path), None)
+                      or not leads_elsewhere(e["path"]) and _on_disk(e["path"]) == path), None)
         if entry is None:
             entry = {"path": str(path), "label": _free_label(path.name, {e["label"] for e in entries})}
             entries.append(entry)
