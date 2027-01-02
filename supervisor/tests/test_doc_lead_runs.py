@@ -47,8 +47,9 @@ class JobTest(Led, JobCase):
         self.lead()
         self.assertEqual(self.now(), (TEXT, TEXT))
         self.save("ONE\n\ntwo\n\nthree\n")
-        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
-        self.assertEqual((self.now(), self.waiting()), (("ONE\n\ntwo\n\nthree!\n",) * 2, []))
+        for done in ("!", "!!"):                  # the second time the version that joined the two is the instance's
+            self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+            self.assertEqual((self.now(), self.waiting()), ((f"ONE\n\ntwo\n\nthree{done}\n",) * 2, []))
         self.assertEqual(list(doc_lead._folder("writers", archive.generation("wisp")).iterdir()), [])
 
 

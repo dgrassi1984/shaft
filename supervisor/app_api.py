@@ -2610,7 +2610,11 @@ def _archive_change(req: Request) -> Response:
     doc, action = _str(data, "id", ""), _str(data, "action", "")
     with _archive_refusals():
         if action in ("lead", "release"):
-            (doc_lead.lead if action == "lead" else doc_lead.release)(*doc_lead.place(doc))
+            name, rel = doc_lead.place(doc)
+            if action == "lead":
+                doc_lead.lead(name, rel, doc)
+            else:
+                doc_lead.release(name, rel)
             return _said("This version counts now. The instance works on a copy." if action == "lead"
                          else "It follows the instance's file again.")
         if action in ("accept", "discard"):

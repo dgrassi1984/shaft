@@ -388,7 +388,8 @@ them as a proposal, and so does the text of a writer that failed or was killed, 
 valid text, or an old version that would undo an edit of the operator's. Two writers at work share one file, so a text of
 one that fails later may already be a version: never one that undoes the operator. A scheduled job's text is merged from
 what the job published before, not from the file. A copy is replaced by swapping two files (`renameatx_np`), and the one
-that was there is kept until no writer can have it open: what was written into it at the last moment becomes a proposal.
+that was there is kept in `aside/` for a day: what was written into it at the last moment, or by a process that still had it
+open, becomes a proposal.
 
 Which documents lead is one file per generation in `archive/leading/`, outside the database, with `writers/`,
 `proposals/` and `aside/` next to it. `release` gives one document or all back to their files, with their last version.

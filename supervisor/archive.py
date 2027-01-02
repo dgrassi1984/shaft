@@ -1267,8 +1267,7 @@ def restore(source: Path) -> dict:
         return restore_folder(source)
     from . import doc_lead
     _check_backup(source)
-    doc_lead.give_up()
-    with _intake(60), _held(fcntl.LOCK_EX):
+    with doc_lead.given_up(), _intake(60), _held(fcntl.LOCK_EX):
         _clear_parts()
         part = _root() / f".part-{secrets.token_hex(6)}"
         try:
@@ -1637,8 +1636,7 @@ def restore_folder(source: Path) -> dict:
     from . import doc_lead
     rows, text = _read_folder(source)
     try:
-        doc_lead.give_up()
-        with _intake(60), _held(fcntl.LOCK_EX):
+        with doc_lead.given_up(), _intake(60), _held(fcntl.LOCK_EX):
             if count := _restore_target():
                 raise Refused(f"the archive here already has {count} document(s).")
             _clear_parts()

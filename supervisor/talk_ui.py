@@ -73,7 +73,7 @@ class Client:
         self.name, self.show_thinking = name, show_thinking
         self.console = Console(highlight=False)
         self.events: queue.Queue = queue.Queue()
-        self.proc = None
+        self.proc = self.turn = None
         self.info: dict = {}
         self.stats = Stats()   # context, speed and totals for the status line
         self.interrupts: list[float] = []

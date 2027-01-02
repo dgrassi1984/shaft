@@ -297,13 +297,13 @@ class LeadTest(Base):
                 held = self.file().open("r+")
                 self.addCleanup(held.close)
 
-                def renamed(fd, old, new, kind):
+                def renamed(source, fd, base, kind):
                     if kind == doc_lead._SWAP and how == "before the swap":
                         self.file().write_text(late)
                     elif kind == doc_lead._SWAP and how == "renamed over it":
                         (other := self.file().with_name("other.tmp")).write_text(late)
                         other.replace(self.file())
-                    return real(fd, old, new, kind)
+                    return real(source, fd, base, kind)
                 with mock.patch.object(doc_lead, "_renamed", renamed):
                     self.save(f"his, {how}\n")
                 if how == "through a file still open":
@@ -382,7 +382,7 @@ class LeadTest(Base):
         with self.assertRaises(docs.Refused):
             docs.remove("wisp", "plan.md", docs.sha(TEXT.encode()))
         self.assertEqual((list(doc_lead.leading("wisp")), self.now()), (["plan.md"], ("his\n",) * 2))
-        with mock.patch.object(doc_lead, "_set_aside", side_effect=Killed), self.assertRaises(Killed):
+        with mock.patch.object(doc_lead, "_aside", side_effect=Killed), self.assertRaises(Killed):
             docs.remove("wisp", "plan.md", docs.sha(b"his\n"))
         self.writer().end(True)
         self.assertEqual((list(doc_lead.leading("wisp")), self.now()), (["plan.md"], ("his\n",) * 2))
@@ -391,3 +391,77 @@ class LeadTest(Base):
         self.doc("outer\n", "a.md")
         self.doc("inner\n", "notes/docs/a.md")
         self.assertEqual(docs.raw("wisp", "notes/docs/notes/docs/a.md"), b"inner\n")
+
+    def test_a_writers_start_is_kept_also_beside_one_that_was_killed(self):
+        first = self.writer()
+        self.save("ONE\n\ntwo\n\nthree\n")
+        self.writer()._f.close()
+        last = self.writer()
+        self.doc("one\n\ntwo\n\nTHREE\n")
+        first.end(True)
+        last.end(True)
+        [p] = doc_lead.proposals("wisp")                          # with one killed, nobody can tell whose it is
+        doc_lead.accept("wisp", p["id"])
+        self.assertEqual(self.now(), ("ONE\n\ntwo\n\nTHREE\n",) * 2)
+
+    def test_a_process_that_outlives_its_reply_can_still_write_into_what_was_the_copy(self):
+        held = self.file().open("r+")
+        self.addCleanup(held.close)
+        w = self.writer()
+        self.save("his\n")
+        w.end(True)
+        held.truncate(0)
+        held.write("late\n")
+        held.flush()
+        for _ in range(2):
+            self.writer().end(True)
+            self.assertEqual([t for t, _ in self.waiting()], ["late\n"])
+        aside = doc_lead._folder("aside", archive.generation("wisp"))
+        self.assertTrue(list(aside.iterdir()))
+        self.doc("his\n")                         # the sweep waits for a file to be left alone
+        with mock.patch.object(doc_lead, "ASIDE_S", 0):
+            archive.sync("wisp")
+        self.assertEqual((list(aside.iterdir()), self.now()), ([], ("his\n",) * 2))
+
+    def test_refused_or_failed_it_leads_as_before(self):
+        backup, folder = archive.backup(), self.base / "exported"
+        archive.export(folder)
+        self.save("his\n")
+        for go in (lambda: archive.restore(folder),               # this archive has documents
+                   lambda: self.failing("_swap", lambda: archive.restore(backup)),
+                   lambda: self.failing("_take_held", lambda: archive.trash(self.id))):
+            with self.assertRaises((archive.Refused, archive.Unavailable, OSError)):
+                go()
+            self.assertEqual((list(doc_lead.leading("wisp")), self.now()), (["plan.md"], ("his\n",) * 2))
+
+    def failing(self, what, go):
+        with mock.patch.object(archive, what, side_effect=OSError("disk full")):
+            go()
+
+    def test_one_unreadable_instance_never_takes_the_list_down(self):
+        gen = archive.generation("wisp")
+        doc_lead._folder("proposals", gen).mkdir(parents=True)
+        (doc_lead._folder("proposals", gen) / "x.json").write_text("{")
+        self.assertEqual(doc_lead.states(), {self.id: {"leads": True, "waiting": []}})
+        doc_lead._file(gen).write_text("{")
+        self.assertEqual(doc_lead.states(), {})
+        self.assertEqual([d["id"] for d in archive.listing()["documents"]], [self.id])
+        with self.assertRaisesRegex(docs.Refused, "cannot be read"):
+            self.save("his\n")
+        self.assertEqual(self.file().read_text(), TEXT)
+
+    def test_a_long_name_and_a_link_in_the_copys_place(self):
+        rel = "n" * 240 + ".md"
+        self.doc(TEXT, rel)
+        archive.add("wisp", rel)
+        doc_lead.lead("wisp", rel)
+        self.save("his\n", rel)
+        self.assertEqual(self.file(rel).read_text(), "his\n")
+        (other := self.base / "other.md").write_text("not this\n")
+        self.file().unlink()
+        self.file().symlink_to(other)
+        self.writer().end(True)
+        self.assertEqual(other.read_text(), "not this\n")         # a link is refused, as everywhere, never followed
+        self.file().unlink()
+        self.writer().end(True)
+        self.assertEqual((self.now(), self.waiting()), ((TEXT, TEXT), []))

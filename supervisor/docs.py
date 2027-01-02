@@ -382,11 +382,19 @@ def _listing(name: str, unreadable=None) -> list[dict]:
 def _with_led(name: str, names: dict[str, str], out: list[dict]) -> list[dict]:
     """The documents the archive leads as it has them, also one whose copy is missing now."""
     from . import doc_history, doc_lead
-    if not (leading := doc_lead.leading(name)):
+    try:
+        if not (leading := doc_lead.leading(name)):
+            return out
+    except (Refused, OSError) as e:                              # the list stays: opening one says what is wrong
+        log(f"{name}: {e}")
         return out
     found = {d["path"]: d for d in out}
     for rel in leading:
-        row = next((r for r in reversed(doc_history.rows(name, rel)) if r["sha"] != "none"), None)
+        try:
+            row = next((r for r in reversed(doc_history.rows(name, rel)) if r["sha"] != "none"), None)
+        except (Refused, OSError, ValueError, KeyError) as e:
+            log(f"{name}: {DIR}/{rel}: its versions cannot be read: {type(e).__name__}: {e}")
+            continue
         if row is None or rel in found and found[rel]["sha"] == row["sha"]:
             continue
         found[rel] = {"path": rel, "title": _shown_title(names, name, rel), "bytes": row["bytes"],
