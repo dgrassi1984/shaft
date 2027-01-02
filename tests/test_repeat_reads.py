@@ -62,6 +62,21 @@ class RepeatReadsTest(unittest.TestCase):
     def results(self):
         return [m["content"] for m in self.messages if m["role"] == "tool"]
 
+    def test_a_document_of_the_archive_is_read_again_and_a_change_to_it_is_not_made_twice(self):
+        for name, times in (("archive_find", 2), ("archive_read", 2), ("archive_save", 1)):
+            with self.subTest(name):
+                self.assertEqual(name in loopguard.READS, times == 2)
+
+    def test_the_prompt_tells_of_the_archive_only_with_its_tools(self):
+        prompts = importlib.import_module("shaft.prompts")
+        config, state = (importlib.import_module(f"shaft.{m}") for m in ("config", "state"))
+        values = {name: default for name, (_, default) in config.FIELDS.items()}
+        cfg, state = config.Config(self.root, {**values, "NAME": "wisp", "CONTEXT_CHARS": 0}), state.State(self.root)
+        for tools, finds, saves in (("read_file", False, False), ("archive_find, archive_read", True, False),
+                                    ("archive_find, archive_read, archive_save", True, True)):
+            text = prompts.system_prompt(state, cfg, "", tools)
+            self.assertEqual(("with archive_find and archive_read" in text, "archive_save makes" in text), (finds, saves))
+
     def test_a_note_read_three_times_is_returned_each_time_and_the_reply_goes_on(self):
         out = self.reply(READ, READ, READ, ANSWER)
         self.assertEqual((out.ended_by, out.reply.content), ("answer", ANSWER))

@@ -38,7 +38,7 @@ READS = frozenset({
     "gdoc_list", "gdoc_read", "gchat_search", "gchat_read", "messenger_search", "messenger_read", "calendar_events",
     "calendar_event", "meeting_search", "meeting_read", "browser_tabs", "browser_read", "browser_look", "contacts",
     "contact_read", "cloud_read", "apple_reminders_read", "reminder_list", "remarkable_list",
-    "card_list", "secret_list", "ssh_hosts", "shortcut_list", "printer_list", "list_instances",
+    "card_list", "secret_list", "ssh_hosts", "shortcut_list", "printer_list", "list_instances", "archive_find", "archive_read",
 })
 SPILLED = re.compile(r"\.tmp/outputs/output-\w+\.txt")   # a long result is saved under a new name each time
 
