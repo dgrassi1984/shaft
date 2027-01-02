@@ -55,6 +55,104 @@ class JobTest(Led, JobCase):
             self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
             self.assertEqual((self.now(), self.waiting()), ((f"ONE\n\ntwo\n\nthree{done}\n",) * 2, []))
 
+    def test_a_line_the_operator_moved_is_not_put_back(self):
+        """Bug guarded: the job published the operator's order, then its own again, and the move was lost without a word."""
+        self.plugin("report", """
+            def run():
+                open(".jobs/report/plan.md", "w").write(open(".jobs/report/next").read())
+                return ""
+            """, schedule={"every_minutes": 60, "publishes": {"notes/docs/plan.md": "plan.md"}})
+        later = self.root / ".jobs/report/next"
+        later.parent.mkdir(parents=True, exist_ok=True)
+
+        def run(text):
+            later.write_text(text)
+            self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        run(TEXT)
+        self.lead()
+        self.save(theirs := "three\n\none\n\ntwo\n")
+        run(theirs)
+        run(theirs + "\nfour\n")                                 # the order stays, so nothing is asked
+        self.assertEqual((self.now()[0], self.waiting()), (theirs + "\nfour\n", []))
+        run(TEXT + "\nfour\n")
+        self.assertEqual((self.now()[0], self.waiting()), (theirs + "\nfour\n", [TEXT + "\nfour\n"]))
+        [one] = doc_lead.proposals("wisp")
+        self.assertEqual(one["reason"], "yours")
+        # Bug guarded: taken out first, it was put back at its old place
+        run("one\n\ntwo\n\nfour\n")
+        run(TEXT + "\nfour\n")
+        self.assertEqual((self.now()[0], self.waiting()), ("one\n\ntwo\n\nfour\n", [TEXT + "\nfour\n"]))
+
+    def test_which_lines_changed_places(self):
+        order = lambda a, b: tuple("".join(sorted(x for x in set(a) if doc_lead._key(x) in found))
+                                   for found in doc_lead._order("\n".join(a), "\n".join(b)))
+        for a, b, want in (("abcd", "dabc", ("d", "abcd")), ("abc", "abc", ("", "")), ("abc", "axbyc", ("", "")), ("abc", "ca", ("a", "ac")),
+                           ("cabx", "xcabx", ("", "")), ("xcab", "xcabx", ("", "")), ("xaxb", "axxb", ("x", "ax")), ("", "a", ("", ""))):
+            with self.subTest(a=a, b=b):
+                self.assertEqual(order(a, b), want)
+
+    def test_a_moved_line_written_twice_does_not_go_back(self):
+        """Bug guarded: written again at its old place, and then taken away from where the operator had put it."""
+        self.plugin("report", """
+            def run():
+                open(".jobs/report/plan.md", "w").write(open(".jobs/report/next").read())
+                return ""
+            """, schedule={"every_minutes": 60, "publishes": {"notes/docs/plan.md": "plan.md"}})
+        later = self.root / ".jobs/report/next"
+        later.parent.mkdir(parents=True, exist_ok=True)
+        self.file = self.root / "notes/docs/plan.md"
+
+        def run(text):
+            later.write_text(text)
+            self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        run("one\n\ntwo\n\nthree\n")
+        self.lead()
+        self.save("three\n\none\n\ntwo\n")
+        run("three\n\none\n\ntwo\n")
+        run(twice := "three\n\none\n\ntwo\n\nthree\n")
+        self.assertEqual((self.now()[0], self.waiting()), (twice, []))
+        run("one\n\ntwo\n\nthree\n")
+        self.assertEqual((self.now()[0], self.waiting()), (twice, ["one\n\ntwo\n\nthree\n"]))
+
+    def test_the_order_is_looked_at_only_where_the_operator_wrote(self):
+        """Bug guarded: a long history of a job's own long texts took over ten seconds, and its next one waited."""
+        rows = [{"id": i, "sha": str(i), "by": "wisp"} for i in range(1, 40)]
+        looked = []
+        with mock.patch.object(doc_lead, "_base_text", lambda n, r, sha: f"at {sha}\n"), \
+                mock.patch.object(doc_lead, "_order", lambda a, b: (looked.append(b), (set(), set()))[1]), \
+                mock.patch.object(doc_lead.archive, "began_again", lambda doc: False):
+            self.assertEqual(doc_lead._yours("wisp", "g", "plan.md", {"doc": "d", "era": ""}, rows, "at 39\n", "at 40\n",
+                                             float("inf")), "")
+        self.assertEqual(looked, ["at 40\n"])
+
+    def test_an_accepted_move_does_not_give_up_another_line(self):
+        """Bug guarded: the line that the accepted one went past was the job's to move again."""
+        self.plugin("report", """
+            def run():
+                open(".jobs/report/plan.md", "w").write(open(".jobs/report/next").read())
+                return ""
+            """, schedule={"every_minutes": 60, "publishes": {"notes/docs/plan.md": "plan.md"}})
+        later = self.root / ".jobs/report/next"
+        later.parent.mkdir(parents=True, exist_ok=True)
+        text = lambda order: "\n\n".join({"A": "one", "B": "two", "C": "three", "D": "four"}[x] for x in order) + "\n"
+
+        def run(order):
+            later.write_text(text(order))
+            self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        self.file = self.root / "notes/docs/plan.md"
+        run("ABCD")
+        self.lead()
+        self.save(text("CABD"))
+        self.save(text("CADB"))                                  # D is theirs too, so the job's move of it asks
+        run("CADB")
+        run("DCAB")
+        [waits] = doc_lead.proposals("wisp")
+        doc_lead.accept("wisp", waits["id"])
+        self.assertEqual(self.now()[0], text("DCAB"))
+        run("DCAB")
+        run("DABC")
+        self.assertEqual((self.now()[0], self.waiting()), (text("DCAB"), [text("DABC")]))
+
     def test_a_job_that_was_running_when_the_operator_answered_waits(self):
         """Bug guarded: a line that the operator kept from a waiting text went away with the run that was going on."""
         self.plugin("report", """
