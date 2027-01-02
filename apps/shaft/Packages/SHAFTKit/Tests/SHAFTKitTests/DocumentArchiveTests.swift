@@ -66,6 +66,7 @@ struct DocumentArchiveTests {
         let doc = try #require(archive.documents.first)
         #expect(!archive.canLead)
         #expect(!archive.canLabel)
+        #expect(!archive.canSort)
         #expect(doc.labels.isEmpty)
         #expect(!doc.leads)
         #expect(doc.waiting.isEmpty)
@@ -115,6 +116,132 @@ struct DocumentArchiveTests {
         #expect(waiting.why == "Both changed the same words.")
         #expect(detail.document.waiting.map(\.reason) == ["conflict", ""])
         #expect(detail.document.waiting.map(\.byCanRead) == [false, true])
+    }
+
+    @Test func sortingMetadataDecodesWithOlderServerFallbacks() throws {
+        let old = try decode(ArchivedDocument.self, labelRow("old", labels: []))
+        #expect(old.shownTitle == old.title)
+        #expect(old.about == nil)
+        #expect(!old.working)
+        #expect(old.sorted)
+
+        let row = labelRow("new", labels: [("topic", "Garden")])
+        let doc = try decode(ArchivedDocument.self, """
+            \(row.dropLast()), "shown_title":"In the garden", "about":null, "working":true, "sorted":false}
+            """)
+        #expect(doc.shownTitle == "In the garden")
+        #expect(doc.about == nil)
+        #expect(doc.working)
+        #expect(!doc.sorted)
+        #expect(doc.topic == "Garden")
+        #expect(doc.labels.first?.knownKind == .topic)
+
+        let oldIntake = try decode(ArchiveIntake.self, #"{"on":true,"instances":[]}"#)
+        #expect(oldIntake.sorting == nil)
+        let intake = try decode(ArchiveIntake.self, """
+            {"on":true,"instances":[],"sorting":{"waiting":3,"held":[{"instance":"wisp","why":"Model is paused."}]}}
+            """)
+        #expect(intake.sorting?.waiting == 3)
+        #expect(intake.sorting?.held.map(\.instance) == ["wisp"])
+        #expect(intake.sorting?.held.map(\.why) == ["Model is paused."])
+    }
+
+    @Test func homeSeparatesTopicsOtherWorkingAndTrash() throws {
+        let archive = try browserArchive()
+        let browser = ArchiveBrowser(archive)
+        #expect(archive.canSort)
+        #expect(browser.recent.map(\.id) == ["about", "title", "server", "waiting", "other", "previous"])
+        #expect(browser.topics.compactMap(\.name) == ["Garden", "Work"])
+        #expect(browser.topics.map(\.count) == [3, 1])
+        #expect(browser.other.map(\.id) == ["waiting", "other", "seventh"])
+        #expect(browser.workingCount == 2)
+        #expect(browser.working.map(\.id) == ["ada", "wisp"])
+        #expect(browser.working.map { $0.documents.map(\.id) } == [["working-older"], ["working-newest"]])
+        #expect(browser.waiting == 1)
+        #expect(browser.trash.map(\.id) == ["trash"])
+        #expect(browser.titles["title"] == "Soil report")
+    }
+
+    @Test func topicTagsAndChangeMonthGroups() throws {
+        let browser = ArchiveBrowser(try browserArchive())
+        let garden = ArchiveBrowser.Topic.named("garden")
+        let documents = browser.documents(in: garden)
+        #expect(documents.map(\.id) == ["about", "title", "previous"])
+        #expect(browser.tags(in: garden) == ["soil", "beds", "g1", "g2", "g3", "g4", "g5", "g6"])
+        let groups = ArchiveBrowser.months(Array(documents.reversed()), calendar: Self.browserCalendar)
+        #expect(groups.map { $0.documents.map(\.id) } == [["about", "title"], ["previous"]])
+        #expect(groups.map(\.id) == ["2026-12", "2026-11"].compactMap { ArchivePeriod($0)?.start })
+        let tagged = browser.months(in: garden, tag: "BEDS", calendar: Self.browserCalendar)
+        #expect(tagged.map { $0.documents.map(\.id) } == [["about"]])
+    }
+
+    @Test func combinesTopicInstancePeriodAndLabelFilters() throws {
+        let browser = ArchiveBrowser(try browserArchive())
+        var filters = ArchiveBrowser.Filters()
+        let now = try #require(ArchivePeriod("2026-12-19")?.start)
+        let calendar = Self.browserCalendar
+        filters.topic = .named("garden")
+        filters.instance = "wisp"
+        filters.period = .week
+        #expect(browser.filtered(filters, now: now, calendar: calendar).map(\.id) == ["about"])
+        filters.period = .month
+        #expect(browser.filtered(filters, now: now, calendar: calendar).map(\.id) == ["about", "title"])
+        filters.period = .year
+        #expect(browser.filtered(filters, now: now, calendar: calendar).map(\.id) == ["about", "title", "previous"])
+        filters.labels.tag = "Soil"
+        filters.period = .chosen(try #require(ArchivePeriod("2026-11")))
+        #expect(browser.filtered(filters, now: now, calendar: calendar).map(\.id) == ["previous"])
+        filters.topic = .other
+        #expect(browser.filtered(filters, now: now, calendar: calendar).isEmpty)
+    }
+
+    @Test func searchMergesMetadataAndPassagesWithWorkingNotesLast() throws {
+        let browser = ArchiveBrowser(try browserArchive())
+        let text = try decode(ArchiveFind.self, """
+            {"q":"soil","results":[{"id":"working-older","passages":[]},{"id":"server","passages":[
+             {"before":"Deep ","match":"soil","after":" here"}]},{"id":"about","passages":[]},{"id":"trash","passages":[]}]}
+            """)
+        let matches = browser.search(" SOIL ", text: text)
+        #expect(matches.documents.map(\.id) == ["about", "title", "server"])
+        #expect(matches.working.map(\.id) == ["working-newest", "working-older"])
+        #expect(matches.passages["server"]?.first?.match == "soil")
+        #expect(browser.search("notes.md", text: nil).documents.isEmpty)
+        #expect(browser.search(" ", text: text).documents.isEmpty)
+    }
+
+    private static var browserCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        calendar.firstWeekday = 2
+        return calendar
+    }
+
+    private func browserArchive() throws -> DocumentArchive {
+        func document(_ id: String, _ date: String, instance: String = "wisp", details: String = "") -> String {
+            """
+            {"id":"\(id)","section":"s1","title":"File","instance":"\(instance)","path":"notes.md","file":"there",
+             "at":"\(date)T12:00:00Z","added":"2026-11-01T10:00:00Z","by":"operator","sha":"abc",
+             "bytes":24,"versions":1,"open_comments":0\(details)}
+            """
+        }
+        let garden = #"[{"kind":"topic","name":"Garden","by":"operator"},{"kind":"tag","name":"soil","by":"operator"}"#
+        let tags = (1...8).map { #",{"kind":"tag","name":"g\#($0)","by":"operator"}"# }.joined()
+        let docs = [
+            document("previous", "2026-11-20", details: #","labels":\#(garden)]"#),
+            document("other", "2026-12-03"),
+            document("seventh", "2026-11-19"),
+            document("title", "2026-12-10", details: #","shown_title":"Soil report","labels":\#(garden + tags)]"#),
+            document("about", "2026-12-18", details: #","about":"Use new soil.","labels":\#(garden),{"kind":"tag","name":"beds","by":"operator"}]"#),
+            document("waiting", "2026-12-04", details: #","sorted":false,"labels":\#(garden)]"#),
+            document("server", "2026-12-06", details: #","labels":[{"kind":"topic","name":"Work","by":"operator"}]"#),
+            document("working-newest", "2026-12-21", details: #","working":true,"shown_title":"Soil log""#),
+            document("working-older", "2026-12-02", instance: "ada", details: #","working":true,"sorted":false"#),
+            document("trash", "2026-12-22", details: #","trashed":"2026-12-23T12:00:00Z","shown_title":"Soil""#)
+        ]
+        return try decode(DocumentArchive.self, """
+            {"documents":[\(docs.joined(separator: ","))],"sections":[],"folders":{},
+             "backup":{"kept":0,"bytes":0},"can_sort":true}
+            """)
     }
 
     @Test func waitingComparisonDefaultsToFullAcceptableText() throws {
@@ -247,7 +374,7 @@ struct DocumentArchiveTests {
         #expect(groups.map { $0.month.start } == ["2026-12", "2026-05", "2026"].compactMap { ArchivePeriod($0)?.start })
     }
 
-    @Test func sendsLabelFindAndCitationRoutes() async throws {
+    @Test func sendsFindLabelWorkingAndCitationRoutes() async throws {
         let server = StubServer { request in
             switch (request.method, request.path) {
             case ("GET", "/app/v1/archive/find"):
@@ -256,6 +383,8 @@ struct DocumentArchiveTests {
                 .json(200, #"{"labels":[{"kind":"tag","name":"Birds","by":"operator"}]}"#)
             case ("POST", "/app/v1/archive/label/rename"):
                 .json(200, #"{"changed":2}"#)
+            case ("POST", "/app/v1/archive/working"):
+                .json(200, #"{"said":"Done."}"#)
             case ("POST", "/app/v1/archive/link"):
                 .json(200, #"{"id":"lnk_example"}"#)
             case ("POST", "/app/v1/archive/link/remove"):
@@ -284,8 +413,9 @@ struct DocumentArchiveTests {
         #expect(citation.anchor == anchor)
         #expect(citation.version.id == 7)
         #expect(citation.now.exact == "b")
+        #expect(try await client.setArchiveWorking("doc_example", working: true).said == "Done.")
         let requests = server.requests
-        try #require(requests.count == 7)
+        try #require(requests.count == 8)
         #expect(requests[0].query("q") == "a & b")
         #expect(requests[1].json?["add"] as? [[String: String]] == [["kind": "tag", "name": "Birds"]])
         #expect(requests[1].json?["remove"] as? [[String: String]] == [])
@@ -299,6 +429,8 @@ struct DocumentArchiveTests {
         #expect((requests[4].json?["anchor"] as? [String: Any])?.count == 4)
         #expect(requests[5].json as? [String: String] == ["link": "lnk_example"])
         #expect(requests[6].query("link") == "lnk_example")
+        #expect(requests[7].json?["id"] as? String == "doc_example")
+        #expect(requests[7].json?["working"] as? Bool == true)
     }
 
     private func labelRow(_ id: String, labels: [(String, String)]) -> String {

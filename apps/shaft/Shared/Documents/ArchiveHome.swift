@@ -1,0 +1,297 @@
+import SHAFTKit
+import SwiftUI
+
+struct ArchiveHome: View {
+    let client: APIClient
+    let archive: DocumentArchive?
+    let browser: ArchiveBrowser?
+    let read: ReadState
+    let turn: Int
+    let pass: Int
+    let searchFocus: Int
+    let preparingExport: Bool
+    let refresh: @MainActor () async -> Void
+
+    @Environment(\.archiveVisible) private var visible
+    @Environment(\.pageChrome) private var chrome
+    @Environment(\.dynamicTypeSize) private var textSize
+    @FocusState private var searching: Bool
+    @ScaledMetric(relativeTo: .body) private var cardHeight: CGFloat = 142
+    @State private var width: CGFloat = 0
+    @State private var query = ""
+    @State private var result: ArchiveBrowser.Search?
+    @State private var resultTerm = ""
+    @State private var resultTurn = -1
+    @State private var retry = 0
+    @State private var failedFind = false
+
+    private struct FindRequest: Equatable {
+        let term: String
+        let turn: Int
+        let visible: Bool
+        let retry: Int
+    }
+
+    private var active: Bool { visible && chrome != .hidden }
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var prompt: Text { Text("Search for a document or a word", tableName: "DocumentArchive") }
+
+    var body: some View {
+        archiveScroll {
+            Text("Archive", tableName: "DocumentArchive").archiveHeading()
+            searchField.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            LoadWarnings(read.failure, retry: refresh)
+            if preparingExport {
+                DocumentStatus(text: String(localized: "Preparing the archive…", table: "DocumentArchive"),
+                               color: Color.textSecondary)
+            }
+            if let browser {
+                if term.isEmpty {
+                    overview(browser)
+                } else {
+                    results
+                }
+            } else if read.isPending(hasRows: false) {
+                ProgressView().frame(maxWidth: .infinity)
+            }
+        }
+        .refreshable { await refresh() }
+        .task(id: FindRequest(term: term, turn: turn, visible: active, retry: retry)) {
+            if active { await find(term) }
+        }
+        .onChange(of: pass) { if failedFind { retry += 1 } }
+        .onChange(of: searchFocus) { searching = true }
+        .onChange(of: active) { if !active { searching = false } }
+        #if os(macOS)
+        .background {
+            if active {
+                Button("") { searching = true }
+                    .keyboardShortcut("f")
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
+        }
+        #endif
+    }
+
+    private var searchField: some View {
+        HStack(spacing: Design.Space.s12) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Color.textTertiary).accessibilityHidden(true)
+            TextField(text: $query, prompt: prompt) { prompt }
+                .textFieldStyle(.plain)
+                .focused($searching)
+            if !query.isEmpty {
+                Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(Text("Clear Search", tableName: "DocumentArchive"))
+            }
+        }
+        .padding(Design.Space.s16)
+        .background(Color.elevated, in: .rect(cornerRadius: Design.Radius.card))
+        .overlay {
+            RoundedRectangle(cornerRadius: Design.Radius.card).strokeBorder(Color.hairline)
+                .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private func overview(_ browser: ArchiveBrowser) -> some View {
+        if browser.recent.isEmpty && browser.workingCount == 0 {
+            Text("No documents in the archive yet.", tableName: "DocumentArchive").foregroundStyle(Color.textSecondary)
+        } else {
+            if !browser.recent.isEmpty {
+                HStack {
+                    Text("Recent", tableName: "DocumentArchive").archiveSectionHeading()
+                    Spacer()
+                    ArchivePageLink(route: .all) { Text("See all", tableName: "DocumentArchive") }
+                        .foregroundStyle(Color.brand)
+                }
+                .padding(.top, Design.Space.s12)
+                recent(browser.recent)
+            }
+            if archive?.canSort == true {
+                if !browser.topics.isEmpty || !browser.other.isEmpty {
+                    if !browser.topics.isEmpty {
+                        Text("Topics", tableName: "DocumentArchive").archiveSectionHeading()
+                            .padding(.top, Design.Space.s12)
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 210 : (width >= 700 ? 185 : 132)),
+                                                 spacing: Design.Space.s12)], spacing: Design.Space.s12) {
+                        ForEach(browser.topics) { topic in
+                            if case .named(let key) = topic.id, let name = topic.name {
+                                topicTile(Text(name), count: topic.count, route: .topic(key))
+                            }
+                        }
+                        if !browser.other.isEmpty {
+                            topicTile(Text("Other", tableName: "DocumentArchive"), count: browser.other.count, route: .other)
+                        }
+                    }
+                }
+                if browser.waiting > 0 { archiveSortingCount(browser.waiting).font(.footnote).foregroundStyle(Color.textSecondary) }
+                Divider().overlay(Color.hairline)
+                ArchivePageLink(route: .working) {
+                    HStack {
+                        Text("Instances’ working notes", tableName: "DocumentArchive")
+                        Spacer(minLength: Design.Space.s12)
+                        Text(browser.workingCount, format: .number)
+                        Image(systemName: "chevron.forward").accessibilityHidden(true)
+                    }
+                    .foregroundStyle(Color.textSecondary)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func recent(_ documents: [ArchivedDocument]) -> some View {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            ArchiveDocumentRows(documents: Array(documents.prefix(3)), recent: true)
+        } else {
+            recentCards(documents)
+        }
+        #else
+        recentCards(documents)
+        #endif
+    }
+
+    private func recentCards(_ documents: [ArchivedDocument]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 310 : 235),
+                                     spacing: Design.Space.s12)], spacing: Design.Space.s12) {
+            ForEach(documents) { doc in
+                ArchivePageLink(route: .document(doc.id)) {
+                    VStack(alignment: .leading, spacing: Design.Space.s8) {
+                        ArchiveDocumentSummary(document: doc, card: true)
+                        Spacer(minLength: 0)
+                        archiveRecentMetadata(doc)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Design.Space.s16)
+                    .frame(minHeight: cardHeight)
+                    .background(Color.elevated, in: .rect(cornerRadius: Design.Radius.card))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Design.Radius.card).strokeBorder(Color.hairline)
+                            .allowsHitTesting(false)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    private func topicTile(_ title: Text, count: Int, route: ArchiveRoute) -> some View {
+        ArchivePageLink(route: route) {
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                title.font(.headline).foregroundStyle(Color.textPrimary)
+                archiveDocumentCount(count).font(.subheadline).foregroundStyle(Color.textSecondary)
+            }
+            .padding(Design.Space.s16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.hairline.opacity(0.55), in: .rect(cornerRadius: Design.Radius.card))
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    @ViewBuilder
+    private var results: some View {
+        if resultTerm == term, let result {
+            if failedFind {
+                Text("Couldn’t search document text.", tableName: "DocumentArchive")
+                    .font(.footnote)
+                    .foregroundStyle(Color.warning)
+            }
+            if result.documents.isEmpty && result.working.isEmpty {
+                Text("No matching documents.", tableName: "DocumentArchive").foregroundStyle(Color.textSecondary)
+            }
+            ArchiveDocumentRows(documents: result.documents, passages: result.passages)
+            if !result.working.isEmpty {
+                Text("Instances’ working notes", tableName: "DocumentArchive").archiveSectionHeading()
+                ArchiveDocumentRows(documents: result.working, passages: result.passages)
+            }
+        }
+    }
+
+    private func find(_ term: String) async {
+        guard !Task.isCancelled, let browser, !term.isEmpty else { return }
+        if resultTerm != term || resultTurn != turn {
+            result = browser.search(term, text: nil)
+            resultTerm = term
+            resultTurn = turn
+        }
+        failedFind = false
+        guard archive?.canLabel == true else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(300))
+            let found = try await client.findArchive(term)
+            guard !Task.isCancelled else { return }
+            result = browser.search(term, text: found)
+        } catch {
+            guard !Task.isCancelled else { return }
+            failedFind = true
+        }
+    }
+}
+
+@MainActor
+func archiveScroll<Contents: View>(@ViewBuilder _ contents: () -> Contents) -> some View {
+    ScrollView {
+        LazyVStack(alignment: .leading, spacing: Design.Space.s12, content: contents)
+            .padding(.vertical, Design.Space.s12)
+            .frame(maxWidth: 860, alignment: .leading)
+            .padding(.horizontal, Design.Space.gutter)
+            .frame(maxWidth: .infinity)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+}
+
+extension Text {
+    func archiveHeading() -> some View {
+        font(.largeTitle.bold()).foregroundStyle(Color.textPrimary).accessibilityAddTraits(.isHeader)
+    }
+
+    func archiveSectionHeading() -> some View {
+        font(.title3.bold()).foregroundStyle(Color.textPrimary).accessibilityAddTraits(.isHeader)
+    }
+}
+
+func archiveDocumentCount(_ count: Int) -> Text {
+    Text("\(count) documents", tableName: "DocumentArchive")
+}
+
+func archiveSortingCount(_ count: Int) -> Text {
+    Text("\(count) documents still to be sorted", tableName: "DocumentArchive")
+}
+
+func archiveDay(_ date: Date, calendar: Calendar) -> String {
+    if calendar.isDateInToday(date) { return String(localized: "today", table: "DocumentArchive") }
+    if calendar.isDateInYesterday(date) { return String(localized: "yesterday", table: "DocumentArchive") }
+    return date.formatted(.dateTime.day().month(.wide))
+}
+
+struct ArchiveDocumentSummary: View {
+    let document: ArchivedDocument
+    var card = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Text(document.shownTitle).font(.headline).foregroundStyle(Color.textPrimary).lineLimit(card ? 2 : nil)
+            if let about = document.about, !about.isEmpty {
+                Text(about).font(.subheadline).foregroundStyle(Color.textSecondary).lineLimit(2)
+            }
+        }
+    }
+}
+
+func archiveRecentMetadata(_ doc: ArchivedDocument) -> some View {
+    let day = archiveDay(doc.at, calendar: .current)
+    return HStack(spacing: Design.Space.s4) {
+        if doc.sorted, let topic = doc.topic {
+            Text(topic).foregroundStyle(Color.brand)
+            Text(verbatim: "·").accessibilityHidden(true)
+        }
+        Text(day)
+    }
+    .font(.footnote)
+    .foregroundStyle(Color.textSecondary)
+}

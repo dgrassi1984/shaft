@@ -91,26 +91,6 @@
         }
       }
     },
-    "%lld versions": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld versioni"
-          }
-        }
-      }
-    },
-    "%lld waiting texts": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld testi in attesa"
-          }
-        }
-      }
-    },
     "1 instance: %@": {
       "localizations": {
         "it": {
@@ -121,42 +101,12 @@
         }
       }
     },
-    "1 open comment": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 commento aperto"
-          }
-        }
-      }
-    },
     "1 stays out": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "1 resta fuori"
-          }
-        }
-      }
-    },
-    "1 version": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 versione"
-          }
-        }
-      }
-    },
-    "1 waiting text": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 testo in attesa"
           }
         }
       }
@@ -271,16 +221,6 @@
         }
       }
     },
-    "Archive size: %@": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dimensione dell’archivio: %@"
-          }
-        }
-      }
-    },
     "Archived Document": {
       "localizations": {
         "it": {
@@ -317,16 +257,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Annulla"
-          }
-        }
-      }
-    },
-    "Choose a document from the list.": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scegli un documento dall’elenco."
           }
         }
       }
@@ -957,16 +887,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "I nuovi documenti in questa cartella saranno visibili da subito a %@."
-          }
-        }
-      }
-    },
-    "No Document Selected": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nessun documento scelto"
           }
         }
       }
@@ -1781,26 +1701,6 @@
         }
       }
     },
-    "Archive layout": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Visualizzazione dell’archivio"
-          }
-        }
-      }
-    },
-    "By section": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Per sezione"
-          }
-        }
-      }
-    },
     "Choose Period…": {
       "localizations": {
         "it": {
@@ -2161,16 +2061,6 @@
         }
       }
     },
-    "Period: %@": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Periodo: %@"
-          }
-        }
-      }
-    },
     "Person": {
       "localizations": {
         "it": {
@@ -2251,16 +2141,6 @@
         }
       }
     },
-    "Search title, path or text": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cerca nel titolo, nel percorso o nel testo"
-          }
-        }
-      }
-    },
     "Suggested Labels": {
       "localizations": {
         "it": {
@@ -2311,16 +2191,6 @@
         }
       }
     },
-    "Timeline": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cronologia"
-          }
-        }
-      }
-    },
     "YYYY, YYYY-MM or YYYY-MM-DD": {
       "localizations": {
         "it": {
@@ -2337,6 +2207,486 @@
           "stringUnit": {
             "state": "translated",
             "value": "L’etichetta «%@» verrà rimossa da tutti i documenti. I documenti non verranno eliminati."
+          }
+        }
+      }
+    },
+    "%lld documents": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld document"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld documents"
+                }
+              }
+            }
+          }
+        },
+        "it": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld documento"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld documenti"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld documents still to be sorted": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld document still to be sorted"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld documents still to be sorted"
+                }
+              }
+            }
+          }
+        },
+        "it": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld documento ancora da ordinare"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld documenti ancora da ordinare"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Add Topic": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiungi argomento"
+          }
+        }
+      }
+    },
+    "All": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tutti"
+          }
+        }
+      }
+    },
+    "All Documents": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tutti i documenti"
+          }
+        }
+      }
+    },
+    "Change Topic…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambia argomento…"
+          }
+        }
+      }
+    },
+    "Clear Search": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancella la ricerca"
+          }
+        }
+      }
+    },
+    "Couldn’t change the topic": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile cambiare argomento"
+          }
+        }
+      }
+    },
+    "Details": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dettagli"
+          }
+        }
+      }
+    },
+    "Edit Labels…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modifica etichette…"
+          }
+        }
+      }
+    },
+    "Instance": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Istanza"
+          }
+        }
+      }
+    },
+    "Instances’ working notes": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Appunti di lavoro delle istanze"
+          }
+        }
+      }
+    },
+    "Linked Documents": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Documenti collegati"
+          }
+        }
+      }
+    },
+    "Move to Working Notes": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sposta negli appunti di lavoro"
+          }
+        }
+      }
+    },
+    "New Topic": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuovo argomento"
+          }
+        }
+      }
+    },
+    "No topic": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Senza argomento"
+          }
+        }
+      }
+    },
+    "No working notes.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun appunto di lavoro."
+          }
+        }
+      }
+    },
+    "None": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuno"
+          }
+        }
+      }
+    },
+    "Not a Working Note": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rimuovi dagli appunti di lavoro"
+          }
+        }
+      }
+    },
+    "Other": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Altro"
+          }
+        }
+      }
+    },
+    "Path": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Percorso"
+          }
+        }
+      }
+    },
+    "Recent": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recenti"
+          }
+        }
+      }
+    },
+    "Remove Topic": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rimuovi argomento"
+          }
+        }
+      }
+    },
+    "Remove Topic?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rimuovere l’argomento?"
+          }
+        }
+      }
+    },
+    "Remove Topic…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rimuovi argomento…"
+          }
+        }
+      }
+    },
+    "Rename Topic": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rinomina argomento"
+          }
+        }
+      }
+    },
+    "Rename Topic…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rinomina argomento…"
+          }
+        }
+      }
+    },
+    "Search archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerca nell’archivio"
+          }
+        }
+      }
+    },
+    "Search for a document or a word": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerca un documento o una parola"
+          }
+        }
+      }
+    },
+    "Sections and permissions": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sezioni e permessi"
+          }
+        }
+      }
+    },
+    "See all": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vedi tutti"
+          }
+        }
+      }
+    },
+    "The trash is empty.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il cestino è vuoto."
+          }
+        }
+      }
+    },
+    "This Month": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo mese"
+          }
+        }
+      }
+    },
+    "This Week": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa settimana"
+          }
+        }
+      }
+    },
+    "This Year": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quest’anno"
+          }
+        }
+      }
+    },
+    "Topic": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Argomento"
+          }
+        }
+      }
+    },
+    "Topics": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Argomenti"
+          }
+        }
+      }
+    },
+    "from %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "da %@"
+          }
+        }
+      }
+    },
+    "today": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "oggi"
+          }
+        }
+      }
+    },
+    "updated %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "aggiornato %@"
+          }
+        }
+      }
+    },
+    "yesterday": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ieri"
+          }
+        }
+      }
+    },
+    "Download…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scarica…"
           }
         }
       }

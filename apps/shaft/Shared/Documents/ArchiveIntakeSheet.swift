@@ -46,7 +46,7 @@ struct ArchiveIntakeSheet: View {
     @State private var problem: String?
 
     private var waiting: Bool {
-        intake?.instances.contains { $0.waiting > 0 } == true
+        intake?.instances.contains { $0.waiting > 0 } == true || (intake?.sorting?.waiting ?? 0) > 0
     }
 
     var body: some View {
@@ -56,6 +56,14 @@ struct ArchiveIntakeSheet: View {
                     .foregroundStyle(Color.textSecondary)
                 LoadWarnings(read.failure, retry: load)
                 if let intake {
+                    if let sorting = intake.sorting {
+                        Section {
+                            archiveSortingCount(sorting.waiting).foregroundStyle(Color.textSecondary)
+                            ForEach(sorting.held) { held in
+                                LabeledContent(held.instance) { Text(held.why) }
+                            }
+                        }
+                    }
                     ForEach(intake.instances) { instance in
                         Section {
                             instanceRow(instance)

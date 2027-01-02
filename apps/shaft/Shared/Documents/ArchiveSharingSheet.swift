@@ -197,7 +197,7 @@ struct ArchiveMoveSheet: View {
                     Text(problem).foregroundStyle(Color.warning)
                 }
                 if let preview {
-                    Text("Move “\(preview.title)” to “\(preview.to)”?", tableName: "DocumentArchive")
+                    Text("Move “\(document.shownTitle)” to “\(preview.to)”?", tableName: "DocumentArchive")
                         .font(.headline)
                     if updated {
                         Text("The document or its access changed. Review the move again.", tableName: "DocumentArchive")

@@ -5,166 +5,100 @@ import MarkdownUI
 #endif
 
 enum ArchiveRoute: Hashable {
-    case document(String)
-    case citation(String)
-    /// The instance's own document, over the archive's page of it: only on a phone, where Back returns to that page.
-    case file(SidebarPin)
+    case topic(String), other, all, working, trash, sections
+    case document(String), citation(String), file(SidebarPin)
 }
 
-/// The instance's own document as a phone's archive pushes it: `open` shows another one, `close` goes back.
 typealias ArchiveFilePage = (_ pin: SidebarPin, _ open: @escaping (SidebarPin) -> Void, _ close: @escaping () -> Void) -> AnyView
 
-/// How a page of the archive shows another one where there is no navigation stack of the archive's own: beside the list
-/// (`.pane`), or over a phone's page (`.stack`). Nil in a sheet, whose stack does it.
 struct ArchivePages {
     let follow: (ArchiveRoute) -> Void
-    /// The page draws its title and actions itself, the window's bar being the list's.
-    var bar = false
-    /// Back to the page this one was opened from.
-    var back: (() -> Void)? = nil
-    /// Take the page away: its document was deleted for good. Nil where the system's `dismiss` does.
-    var leave: (() -> Void)? = nil
+    let back: (() -> Void)?
+    let backTitle: String
+    let close: (() -> Void)?
+    let search: () -> Void
 }
 
 extension EnvironmentValues {
     @Entry var archivePages: ArchivePages? = nil
+    @Entry var archiveVisible = true
 }
 
-/// A link to a page of the archive.
+struct ArchiveVisibility: ViewModifier {
+    let visible: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
+            .disabled(!visible)
+            .environment(\.archiveVisible, visible)
+    }
+}
+
 struct ArchivePageLink<Title: View>: View {
     let route: ArchiveRoute
     @ViewBuilder let title: () -> Title
     @Environment(\.archivePages) private var pages
 
     var body: some View {
-        if let pages {
-            Button { pages.follow(route) } label: { title().contentShape(Rectangle()) }
-                .buttonStyle(.borderless)
-                .foregroundStyle(Color.brand)
-        } else {
-            NavigationLink(value: route, label: title)
-        }
+        Button { pages?.follow(route) } label: { title().contentShape(Rectangle()) }
+            .buttonStyle(.plain)
     }
 }
 
-/// A document or a citation, by its route, with what opens the next one.
-struct ArchivePage: View {
-    let route: ArchiveRoute
-    let client: APIClient
-    let open: (SidebarPin) -> Void
-    let changed: @MainActor () async -> Void
-    var closeArchive: (() -> Void)? = nil
-    var canShare: Bool? = nil
-    var pass = 0
-    /// Where there is one, an instance's document opens over this page and not in its place (`open`).
-    var file: ArchiveFilePage? = nil
-    @Environment(\.archivePages) private var pages
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        switch route {
-        case .document(let id):
-            ArchivedDocumentView(id: id, client: client, open: openFile, changed: changed,
-                                 closeArchive: closeArchive, canShare: canShare, pass: pass)
-        case .citation(let link):
-            ArchiveCitationView(link: link, client: client, pass: pass)
-        case .file(let pin):
-            file?(pin, openFile, { dismiss() })
-        }
-    }
-
-    private func openFile(_ pin: SidebarPin) {
-        if file != nil, let pages { pages.follow(.file(pin)) } else { open(pin) }
-    }
-}
-
-/// A phone's page: what its links open is pushed over it, as deep as they go.
-struct ArchivePushes<Next: View>: ViewModifier {
-    @ViewBuilder let next: (ArchiveRoute) -> Next
-    @State private var pushed: ArchiveRoute?
-
-    func body(content: Content) -> some View {
-        content
-            .environment(\.archivePages, ArchivePages(follow: { pushed = $0 }))
-            .navigationDestination(item: $pushed, destination: next)
-    }
-}
-
-struct ArchivePushedPage: View {
-    let page: ArchivePage
-    /// The list under it is off screen and asks no more: the page reads itself again as often as the list would.
-    @State private var pass = 0
-
-    var body: some View {
-        current.modifier(ArchivePushes { route in
-            ArchivePushedPage(page: ArchivePage(route: route, client: page.client, open: page.open,
-                                                changed: page.changed, canShare: page.canShare, file: page.file))
-        })
-        .task {
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(30)) } catch { break }
-                pass += 1
-            }
-        }
-    }
-
-    private var current: ArchivePage {
-        var current = page
-        current.pass = pass
-        return current
-    }
-}
-
-/// A page's title and actions: in the bar of its stack, or at its own top beside the list.
 struct ArchivePageTitle<Actions: View>: ViewModifier {
-    let title: String
     @ViewBuilder let actions: () -> Actions
     @Environment(\.archivePages) private var pages
+    @Environment(\.archiveVisible) private var visible
+    @Environment(\.pageChrome) private var chrome
 
     func body(content: Content) -> some View {
-        if let pages, pages.bar {
-            VStack(spacing: 0) {
-                HStack(spacing: Design.Space.s12) {
-                    if let back = pages.back {
+        #if os(macOS)
+        content.safeAreaInset(edge: .top, spacing: 0) {
+            HStack(spacing: Design.Space.s12) {
+                if visible && chrome != .hidden {
+                    if let back = pages?.back {
                         Button(action: back) {
-                            Label { Text("Back", tableName: "DocumentArchive") } icon: { Image(systemName: "chevron.backward") }
+                            Label(pages?.backTitle ?? "", systemImage: "chevron.backward")
+                                .lineLimit(1)
+                                .foregroundStyle(Color.brand)
                         }
+                        .keyboardShortcut(.leftArrow, modifiers: .command)
+                        .accessibilityLabel(Text("Back", tableName: "DocumentArchive"))
+                    } else if let close = pages?.close {
+                        Button(action: close) { Text("Done", tableName: "DocumentArchive") }
                     }
-                    Text(title)
-                        .font(.headline)
-                        .foregroundStyle(Color.textPrimary)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityAddTraits(.isHeader)
-                    actions()
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .menuStyle(.borderlessButton)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, Design.Space.s12)
-                .frame(minHeight: 40)
-                Divider()
-                content
+                Spacer()
+                if visible && chrome != .hidden { actions() }
             }
+            .buttonStyle(.borderless)
+            .padding(.horizontal, Design.Space.gutter)
+            .frame(height: Design.Header.height)
             .background(Color.canvas)
-        } else {
-            content
-                .navigationTitle(title)
-                .toolbar { ToolbarItem(placement: .primaryAction) { actions() } }
         }
+        #else
+        content.toolbar {
+            if visible {
+                ToolbarItemGroup(placement: .primaryAction) { actions() }
+            }
+        }
+        #endif
     }
 }
 
-extension View {
-    func archiveDestinations(client: APIClient, open: @escaping (SidebarPin) -> Void,
-                             changed: @escaping @MainActor () async -> Void,
-                             closeArchive: (() -> Void)? = nil, canShare: Bool? = nil) -> some View {
-        navigationDestination(for: ArchiveRoute.self) { route in
-            ArchivePage(route: route, client: client, open: open, changed: changed,
-                        closeArchive: closeArchive, canShare: canShare)
-        }
+func archiveMenu<Items: View>(@ViewBuilder _ items: () -> Items) -> some View {
+    Menu(content: items) {
+        Label { Text("Archive actions", tableName: "DocumentArchive") } icon: { Image(systemName: "ellipsis") }
+            .labelStyle(.iconOnly)
     }
+    .menuIndicator(.hidden)
+    #if os(macOS)
+    .menuStyle(.borderlessButton)
+    #endif
+    .accessibilityLabel(Text("Archive actions", tableName: "DocumentArchive"))
 }
 
 enum ArchiveLinkRequest: Identifiable {
@@ -196,6 +130,7 @@ struct ArchiveLinkPicker: View {
     @Environment(\.dismiss) private var dismiss
     @State private var kind: ArchiveLinkKind?
     @State private var documents: [ArchivedDocument] = []
+    @State private var matches: [ArchivedDocument] = []
     @State private var read = ReadState()
     @State private var query = ""
     @State private var saving = false
@@ -212,7 +147,6 @@ struct ArchiveLinkPicker: View {
                 if choosingDocument {
                     List {
                         LoadWarnings(read.failure, retry: load)
-                        let matches = documents.filter { $0.matchesArchiveQuery(query) }
                         if read.isPending(hasRows: !matches.isEmpty) {
                             ProgressView()
                         } else if read.confirmed && matches.isEmpty {
@@ -221,8 +155,8 @@ struct ArchiveLinkPicker: View {
                         ForEach(matches) { doc in
                             Button { save(to: doc.id) } label: {
                                 VStack(alignment: .leading, spacing: Design.Space.s4) {
-                                    Text(doc.title)
-                                    Text(verbatim: "\(doc.instance) · \(doc.path)")
+                                    Text(doc.shownTitle)
+                                    Text("from \(doc.instance)", tableName: "DocumentArchive")
                                         .foregroundStyle(Color.textSecondary)
                                 }
                             }
@@ -230,6 +164,7 @@ struct ArchiveLinkPicker: View {
                     }
                     .uxSearchable(text: $query, prompt: Text("Search title or path", tableName: "DocumentArchive"))
                     .task { await load() }
+                    .onChange(of: query) { updateMatches() }
                 } else {
                     List {
                         Button { kind = .related } label: { Text("Related", tableName: "DocumentArchive") }
@@ -258,10 +193,15 @@ struct ArchiveLinkPicker: View {
 
     private func load() async {
         do {
-            documents = try await client.archive().documents.filter { $0.trashed == nil && $0.id != source }
-                .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            let archive = try await client.archive()
+            documents = ArchiveBrowser.linkCandidates(archive.documents, excluding: source)
+            updateMatches()
             read.succeed()
         } catch { read.fail(error) }
+    }
+
+    private func updateMatches() {
+        matches = ArchiveBrowser.matchingLinks(documents, query: query)
     }
 
     private func save(to document: String) {
@@ -291,6 +231,7 @@ struct ArchiveLinkPicker: View {
 
 struct ArchiveLinksBlock: View {
     let links: [ArchiveLink]
+    let titles: [String: String]
     let remove: (String) -> Void
 
     private enum Group: CaseIterable {
@@ -327,9 +268,9 @@ struct ArchiveLinksBlock: View {
                             if link.deleted {
                                 title(link).foregroundStyle(Color.textSecondary)
                             } else if link.kind == "cites" {
-                                ArchivePageLink(route: .citation(link.id)) { title(link) }
+                                ArchivePageLink(route: .citation(link.id)) { title(link) }.foregroundStyle(Color.brand)
                             } else {
-                                ArchivePageLink(route: .document(link.document)) { title(link) }
+                                ArchivePageLink(route: .document(link.document)) { title(link) }.foregroundStyle(Color.brand)
                             }
                             Spacer(minLength: Design.Space.s8)
                             Button { remove(link.id) } label: { Image(systemName: "minus.circle") }
@@ -344,7 +285,7 @@ struct ArchiveLinksBlock: View {
 
     private func title(_ link: ArchiveLink) -> some View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
-            Text(link.title ?? String(localized: "Deleted Document", table: "DocumentArchive"))
+            Text(titles[link.document] ?? link.shownTitle ?? link.title ?? String(localized: "Deleted Document", table: "DocumentArchive"))
             if link.trashed { Text("In the Trash", tableName: "DocumentArchive").font(.footnote) }
             if let words = link.words {
                 Text(words).font(.footnote).foregroundStyle(Color.textSecondary).lineLimit(2)
@@ -353,11 +294,12 @@ struct ArchiveLinksBlock: View {
     }
 }
 
-private struct ArchiveCitationView: View {
+struct ArchiveCitationView: View {
     let link: String
     let client: APIClient
-    /// How often the list beside it was read: each time, the page reads itself again.
     let pass: Int
+    let titles: [String: String]
+    @Environment(\.archiveVisible) private var visible
 
     @State private var citation: ArchiveCitation?
     @State private var pages: [String] = []
@@ -374,6 +316,8 @@ private struct ArchiveCitationView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: Design.Space.s12) {
+                            Text(titles[citation.document.id] ?? citation.document.shownTitle ?? citation.document.title)
+                                .archiveHeading()
                             Text(citation.version.at, format: .dateTime.day().month().year().hour().minute())
                             Text("Written by \(citation.version.by)", tableName: "DocumentArchive")
                             if markedPage == nil {
@@ -385,9 +329,12 @@ private struct ArchiveCitationView: View {
                             ArchivePageLink(route: .document(citation.document.id)) {
                                 Text("Open Current Document", tableName: "DocumentArchive")
                             }
+                            .foregroundStyle(Color.brand)
                             ArchivePageLink(route: .document(citation.from.id)) {
-                                Text("Cited in \(citation.from.title)", tableName: "DocumentArchive")
+                                let title = titles[citation.from.id] ?? citation.from.shownTitle ?? citation.from.title
+                                Text("Cited in \(title)", tableName: "DocumentArchive")
                             }
+                            .foregroundStyle(Color.brand)
                             Divider()
                             citedText(citation)
                         }
@@ -411,10 +358,11 @@ private struct ArchiveCitationView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.canvas)
-        .modifier(ArchivePageTitle(title: citation?.document.title ?? String(localized: "Citation", table: "DocumentArchive")) {})
+        .modifier(ArchivePageTitle {})
         .task { await load() }
         // One slower than that is left to end: begun again each time, it never would.
-        .onChange(of: pass) { if reading == 0 { Task { await load() } } }
+        .onChange(of: pass) { if visible, reading == 0 { Task { await load() } } }
+        .onChange(of: visible) { if visible, reading == 0 { Task { await load() } } }
     }
 
     @ViewBuilder
