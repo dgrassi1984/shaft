@@ -3799,7 +3799,7 @@ class Broker:
         now = [t for i, t in enumerate(turns) if i >= clear and (i > last or (i in answered and t.get("after") == last))]
         # A reply to what a page proposed rests on no words of his, even ones that reached it (page_message.py).
         own = [] if self.page_reply or any(t.get("page") for t in now) else [
-            t for t in now if superseded.is_his(t) and superseded.lines(t["shown"], False)]
+            web_chat.whole(t) for t in now if superseded.is_his(t) and superseded.lines(t["shown"], False)]
         if require_words and not own:
             raise PermissionError("the operator has written no words of his own in this reply")
         return cid, chat, own
@@ -3817,6 +3817,12 @@ class Broker:
         last = max((i for i, t in enumerate(turns) if t["role"] == "assistant"), default=-1)
         return any(t.get("page") for t in turns[last + 1:])
 
+    def _message_began(self) -> str:
+        """When the message this reply answers began, if the operator said it in pieces (web_chat.message_began)."""
+        from . import web_chat
+        chat = web_chat.load(cid) if self.talk_id and (cid := self._own_thread()) else None
+        return web_chat.message_began(chat) if chat else ""
+
     def _request_context(self, chat, since):
         from . import superseded
         turns = chat.get("turns") or []
@@ -3825,7 +3831,7 @@ class Broker:
         quoted = "\n".join(q for t in since if (q := superseded.lines(t["shown"], True)))
         context = [{"role": "operator" if t["role"] == "user" else "instance",
                     "text": ((t.get("shown") if t["role"] == "user" else t.get("content")) or "")[:1500]}
-                   for t in turns[clear:] if not any(t is x for x in since)
+                   for t in turns[clear:] if not any(t is x.get("turn", x) for x in since)
                    and (superseded.is_his(t) or t["role"] == "assistant" and not t.get("retried"))][-8:]
         return asked, quoted, context
 
@@ -7693,7 +7699,7 @@ class Broker:
         if self._only_a_page_asked():
             raise outbox.Refused("not sent: a page wrote the message you are answering, not the operator. He sends the "
                                  "draft from its card")
-        if why := outbox.sendable(draft, self.talk_id, self.turn):
+        if why := outbox.sendable(draft, self.talk_id, self.turn, self._message_began()):
             note = outbox.edited_note(self.name, draft) if draft["state"] == "sent" else ""
             raise outbox.Refused(f"not sent: {why}" + ("\n\n" + note if note else ""))
         alias = draft["account"]

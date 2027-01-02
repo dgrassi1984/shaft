@@ -1485,6 +1485,17 @@ operator turn also omits it. Hidden and retried turns do not count. Otherwise re
 `[Written in the chat, not heard aloud:]`, as `read_thread` always does. The boundary matches whitespace runs and
 ignores the Co-work tag. An unmatched prefix has `chars: null`. The marker notes when code blocks or tables were
 only announced aloud. For `"sound"`, the marker says the sound broke off without an operator interruption.
+
+In the car, a pause often is not the end of a message. When a message spoken there (`surface.on: "carplay"`, `voice=1`)
+is answered and the report says `why: "speech"` with nothing heard, the next message spoken there goes on with it, if the
+operator spoke again within 3 seconds and Talk was not closed since. Never when either is a word or phrase that stands by
+itself ("no", "stop", "ok", "never mind", "basta", "lascia stare": `supervisor/spoken_words.py`), and a Google Chat draft
+made since the first piece still waits for a later message before it can be sent in words. Both
+are kept as sent. The instance is given the second one whole, from the start of the first, with a marker that says so
+and lists the work the cut answer had started, which it must not do again. This holds however many times in a row. A
+typed message, or one from another screen, is a message of its own. `spoken.line` then says "You went on speaking:
+answered together with what you said next".
+
 When the chat is idle, the server prepares a fresh model session in the background with the updated conversation,
 except for `why: "end"`, cleared or retried turns, or if Talk has since closed.
 
