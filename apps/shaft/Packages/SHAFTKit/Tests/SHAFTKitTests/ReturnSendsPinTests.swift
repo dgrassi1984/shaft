@@ -3,6 +3,20 @@ import Testing
 
 /// Bug, 2026-12-30: Return in a reply did not send.
 struct ReturnSendsPinTests {
+    /// 2027-01-02, on a simulator: Return disabled the field, iOS took its suggestion for the last words, and the comment
+    /// went out with "Second" for "second line".
+    @Test func withNoDictationTheTextGoesBeforeItsFieldIsDisabled() throws {
+        let comment = try source("Documents/CommentViews.swift")
+        let submit = comment[try #require(comment.range(of: "private func submit() {")).upperBound...]
+        let atOnce = try #require(submit.range(of: "guard dictating else { return submitFinished() }"))
+        #expect(atOnce.lowerBound < (try #require(submit.range(of: "Task {"))).lowerBound)
+
+        let page = try source("Artifacts/PageMessageSheet.swift")
+        let send = page[try #require(page.range(of: "private func submit() {")).upperBound...]
+        let now = try #require(send.range(of: "guard dictating else { return send(cleaned) }"))
+        #expect(now.lowerBound < (try #require(send.range(of: "draft.finishing = true"))).lowerBound)
+    }
+
     private func source(_ path: String) throws -> String {
         let app = URL(filePath: #filePath)
             .deletingLastPathComponent()  // SHAFTKitTests

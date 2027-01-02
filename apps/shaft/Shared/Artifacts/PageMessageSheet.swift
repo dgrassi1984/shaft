@@ -245,9 +245,11 @@ struct PageMessageSheet: View {
 
     private func submit() {
         guard canSend else { return }
-        draft.finishing = true
         draft.heardNothing = false
         let dictating = dictation.phase != .idle
+        // At once: an iPhone accepts its suggestion for the last words when the field is disabled.
+        guard dictating else { return send(cleaned) }
+        draft.finishing = true
         Task {
             let finished = await dictation.finishForSend(timeout: .seconds(4))
             guard draft.finishing else { return }               // cancelled, or closed by the page
