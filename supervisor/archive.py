@@ -1176,7 +1176,8 @@ def keeps(name: str) -> bool:
 
 def count(name: str) -> int:
     """How many documents of it the archive has once it is deleted: those in it, and those that enter as it goes."""
-    return len(ids(name)) + len(_new(name, _generation_file(name).removeprefix(DETACHED), 0, True, True))
+    there = (core.INSTANCES / name).is_dir()
+    return len(ids(name)) + (len(_new(name, _generation_file(name).removeprefix(DETACHED), 0, True, True)) if there else 0)
 
 
 def lost() -> list[dict]:
