@@ -568,6 +568,11 @@ def sync(name: str) -> None:
         _attach(name)
     if not _started() or not (gen := generation(name)):
         return
+    from . import doc_lead
+    try:
+        doc_lead.sweep(name)
+    except (Exception, SystemExit) as e:                         # noqa: BLE001: the others are taken in anyway
+        _log(f"archive: {name}: its leading documents could not be settled: {type(e).__name__}: {e}")
     _enrol(name, gen)
     with _db() as db:
         rows = db.execute("SELECT b.doc, b.path FROM binding b JOIN document d ON d.id=b.doc "
@@ -663,6 +668,8 @@ def retire(name: str, agreed: str = "") -> None:
     if not (gen := generation(name)):
         return
     if (core.INSTANCES / name).is_dir():
+        from . import doc_lead
+        doc_lead.end_all(name)
         failed: dict[str, str] = {}
         _enrol(name, gen, 0, failed)
         with _db() as db:
@@ -780,6 +787,8 @@ def trash(doc: str, on: bool = True) -> None:
         _, trashed, name, gen, rel = _there(db, doc)
     follows = on and not trashed and generation(name) == gen
     if follows:
+        from . import doc_lead
+        doc_lead.release(name, rel)                              # in the trash nothing leads: the file goes on by itself
         _seen(name, rel)
     with _intake():
         if follows:                                              # what it gained until now is its own
@@ -979,6 +988,9 @@ def lost() -> list[dict]:
     for doc, name, gen, rel in rows:
         file = "gone" if generation(name) == gen and (core.INSTANCES / name).is_dir() else "deleted"
         if file == "gone":
+            from . import doc_lead
+            if rel in doc_lead.leading(name):                    # its copy comes back by itself
+                continue
             try:
                 os.stat(docs._path(name, rel))
                 continue
@@ -1298,6 +1310,8 @@ def _swap(part: Path) -> dict:
             _sync_folder(_root())
     journal.unlink(missing_ok=True)
     _sync_folder(_root())
+    from . import doc_lead
+    doc_lead.forget()                                            # first: stopped in between, the files have it all
     os.replace(part, path)
     _sync_folder(_root())
     return counts
@@ -1703,6 +1717,7 @@ def tick(children: dict, start, now: datetime | None = None) -> None:
 # -- shaft archive ----------------------------------------------------------------------------------------------------
 def command(action: str | None, args: list[str], off: bool = False, yes: bool = False, dry_run: bool = False) -> int:
     usage = {"add": (2, 2), "folder": (1, 2), "show": (1, 1), "versions": (1, 2), "trash": (1, 1), "untrash": (1, 1),
+             "lead": (2, 2), "release": (0, 2), "proposals": (1, 2), "accept": (2, 2), "discard": (2, 2),
              "delete": (1, 1), "moved": (2, 2), "export": (1, 1), "check": (0, 1), "restore": (1, 1)}
     low, high = usage.get(action, (0, 0))
     if not low <= len(args) <= high or dry_run and (action != "restore" or yes):
@@ -1750,6 +1765,8 @@ def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool) 
             raise Refused("this deletes the document and all its versions for good: add --yes")
         purge(args[0])
         print("deleted for good; backups made before still have it until they expire, and putting one back does not bring it back")
+    elif action in ("lead", "release", "proposals", "accept", "discard"):
+        _lead_command(action, args, yes)
     elif action == "moved":
         moved(*args)
         print("it follows that file now")
@@ -1784,6 +1801,40 @@ def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool) 
                 sync(name)
             _print_counts("restored", counts)
     return 0
+
+
+def _lead_command(action: str, args: list[str], everything: bool) -> None:
+    from . import doc_lead
+    if action == "lead":
+        doc_lead.lead(*args)
+        print("the archive's version counts now; the file is the instance's copy")
+    elif action == "release" and len(args) < 2:
+        if not everything:
+            raise Refused("this gives every document back to its file: add --yes")
+        left = []
+        for name in args or core.instance_names():
+            for rel in doc_lead.leading(name):
+                try:
+                    doc_lead.release(name, rel)
+                    print(f"{name}/{rel} follows its file again")
+                except docs.Refused as e:
+                    left.append(str(e))
+        if left:
+            raise Refused("\n".join(left))
+    elif action == "release":
+        doc_lead.release(*args)
+        print("it follows its file again")
+    elif action == "proposals" and len(args) == 2:
+        sys.stdout.write(doc_lead.proposal_text(*args).decode(errors="replace"))
+    elif action == "proposals":
+        for p in doc_lead.proposals(args[0]):
+            print(f"{p['id']}  {p['path']}  {p['at']}  {p['why']}")
+    elif action == "accept":
+        n = doc_lead.accept(*args)
+        print("it is the document's last version now" + (f"; it replaced {n} piece(s) written since" if n else ""))
+    else:
+        doc_lead.discard(*args)
+        print("discarded")
 
 
 def _print_counts(label: str, counts: dict) -> None:

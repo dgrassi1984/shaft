@@ -1718,6 +1718,13 @@ def _bound_driven(name: str, kind: str, proc: subprocess.Popen, root: Path, budg
 def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: bool,
          output: list[str] | None = None, driver=None, held: _Held | None = None, talk_id: str | None = None,
          model: dict | None = None) -> int:
+    from . import doc_lead
+    with doc_lead.writing(name) as writer:
+        return _run_writing(name, root, kind, agent_args, interactive, output, driver, held, talk_id, model, writer)
+
+
+def _run_writing(name: str, root: Path, kind: str, agent_args: list[str], interactive: bool, output: list[str] | None,
+                 driver, held: _Held | None, talk_id: str | None, model: dict | None, writer) -> int:
     log(f"{name}: start {kind} {describe_knobs()}")
     if kind == "sleep":
         from . import metrics
@@ -1881,6 +1888,7 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         journal_note(root, f"Supervisor: {kind} failed", f"My {kind} run ended with an error (exit {code}), so it "
                      f"did not complete. What it printed last:\n\n```\n{why}\n```")
     _end_calls(name, root, broker)
+    writer.end(code == 0)
     writes = list(broker.config_writes[run["cseen"]:])
     if along is not None:
         along.enter()                               # Talk was opened as it ended: he does not wait for its settle
@@ -2977,6 +2985,8 @@ class Turn:
         self.unsettled = False                   # a shared turn begun and not settled yet (_unsettled)
         self.broker: Broker | None = None
         self.held: ExitStack | None = None
+        self.writer = None                       # of the instance's documents (doc_lead), while it is held
+        self.ok = True                           # whether the reply came to its own end: whoever drives it says when not
 
     def begin(self, on_wait=None) -> None:
         if self.held:
@@ -3037,6 +3047,8 @@ class Turn:
             stack.close()
             raise
         self.held = stack
+        from . import doc_lead
+        self.writer, self.ok = doc_lead.writer(self.name), True
         self.handoffs_seen = len(self.broker.handoffs) if self.broker else 0
         self.config_seen = len(self.broker.config_writes) if self.broker else 0
 
@@ -3051,6 +3063,8 @@ class Turn:
         try:
             if self.broker:
                 _end_calls(self.name, self.root, self.broker)
+            if self.writer:
+                self.writer.end(self.ok)
             handoffs = self.broker.handoffs[self.handoffs_seen:] if self.broker else []
             configured = self.broker.config_writes[self.config_seen:] if self.broker else []
             if self.shared:
@@ -3069,6 +3083,9 @@ class Turn:
     def release(self) -> None:
         """Let go of the instance, settled or not."""
         try:
+            if self.writer:
+                self.writer.end(False)           # nothing, once it was ended
+                self.writer = None
             if self.unsettled:                   # ended before its settle: the others no longer wait for it
                 _leave_unsettled(self.name, self.root, self)
         finally:
@@ -3081,6 +3098,9 @@ class Turn:
         self.begin(on_wait)
         try:
             yield
+        except BaseException:
+            self.ok = False
+            raise
         finally:
             self.end()
 
@@ -3292,6 +3312,7 @@ class Warm:
             except RunRefused:                      # Turn.begin said it (_refused)
                 return REFUSED
             token, prepared = object(), False
+            self.turn.ok = False                    # until its request_done came and nobody stopped it
             try:
                 if warming and self.typed:
                     talk = (self.turn.before.get("code") or {}).get("shaft/talk.py")
@@ -3334,11 +3355,12 @@ class Warm:
                             failed.extend(["error"] if ev.get("type") == "error" else [])
                             on_event(ev)
                         code = self._typed_reply(request, watched, WARM_PREPARE_MAX_S)
-                        prepared = code is None and not failed        # its request_done came
+                        self.turn.ok = prepared = code is None and not failed        # its request_done came
                         return code
-                    if self.typed:
-                        return self._typed_reply(request, on_event, CYCLE_TIMEOUT_S)
-                    return self._exchange(request, on_event)
+                    code = (self._typed_reply(request, on_event, CYCLE_TIMEOUT_S) if self.typed
+                            else self._exchange(request, on_event))
+                    self.turn.ok = code is None and self.stopped_at is None
+                    return code
                 except BaseException:               # its agent is still replying: the next reply would read this one's
                     try:                            # events, and end at its request_done
                         self._end_process("its reply failed")

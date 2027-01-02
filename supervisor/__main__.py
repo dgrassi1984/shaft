@@ -3081,10 +3081,14 @@ def _main(argv: list[str]) -> int:
     p.add_argument("--sync", action="store_true")
     p = sub.add_parser("archive", help="the document archive: list; add INSTANCE PATH; folder INSTANCE [FOLDER] [--off] (new "
                                        "documents there enter by themselves); show ID; versions ID [N]; trash, untrash or "
-                                       "delete ID; moved ID PATH; backup; backups; export FOLDER; check [FOLDER]; "
+                                       "delete ID; moved ID PATH; lead INSTANCE PATH (the archive's version counts, the file is "
+                                       "the instance's copy); release [INSTANCE [PATH]] (the way back; --yes for all); "
+                                       "proposals INSTANCE [ID]; accept or discard INSTANCE ID; backup; backups; "
+                                       "export FOLDER; check [FOLDER]; "
                                        "restore FOLDER or BACKUP [--dry-run | --yes]")
     p.add_argument("action", nargs="?", choices=["list", "add", "folder", "show", "versions", "trash", "untrash", "delete",
-                                                 "moved", "backup", "backups", "export", "check", "restore"])
+                                                 "moved", "lead", "release", "proposals", "accept", "discard", "backup", "backups",
+                                                 "export", "check", "restore"])
     p.add_argument("args", nargs="*")
     p.add_argument("--off", action="store_true")
     p.add_argument("--yes", action="store_true")

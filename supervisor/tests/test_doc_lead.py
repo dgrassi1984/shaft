@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from unittest import mock
 
-from supervisor import archive, doc_history, doc_lead, docs
+from supervisor import archive, doc_comments as comments, doc_history, doc_lead, docs
 from supervisor.tests.test_archive import Base
 
 TEXT = "one\n\ntwo\n\nthree\n"
@@ -208,3 +208,61 @@ class LeadTest(Base):
             with self.assertRaisesRegex(docs.Refused, "was not saved"):
                 self.save("his\n")
         self.assertEqual(self.now(), (TEXT, TEXT))
+
+    def test_the_operator_takes_a_proposal_or_discards_it(self):
+        for take in (True, False):
+            self.save(TEXT)                       # the two then change the same word, and no other
+            w = self.writer()
+            self.doc(f"one\n\nhers{take}\n\nthree\n")
+            self.save(f"one\n\nhis{take}\n\nthree\n")
+            w.end(True)
+            self.save(f"ONE\n\nhis{take}\n\nthree\n")
+            [p] = doc_lead.proposals("wisp")
+            if take:
+                self.assertEqual(doc_lead.accept("wisp", p["id"]), 1)
+            else:
+                doc_lead.discard("wisp", p["id"])
+            self.assertEqual(self.now(), (f"ONE\n\n{'hers' if take else 'his'}{take}\n\nthree\n",) * 2)
+            self.assertEqual(doc_lead.proposals("wisp"), [])
+
+    def test_trash_restore_and_deleting_the_instance_end_it_with_the_last_text_kept(self):
+        backup = archive.backup()
+        self.doc("hers\n")
+        archive.restore(backup)
+        self.assertEqual(doc_lead.leading("wisp"), {})
+        archive.sync("wisp")
+        doc_lead.lead("wisp", "plan.md")
+        self.assertEqual(self.texts(self.id), [TEXT, "hers\n"])
+        archive.trash(self.id)
+        self.assertEqual(doc_lead.leading("wisp"), {})
+        archive.trash(self.id, False)
+        doc_lead.lead("wisp", "plan.md")
+        self.doc("her last\n", age=0)
+        archive.retire("wisp")
+        self.assertEqual(archive.read(self.id)["text"], "her last\n")
+
+    def test_an_instance_answering_a_suggestion_writes_its_own_copy(self):
+        comments.add_suggestions("wisp", "plan.md", docs.sha(TEXT.encode()), [{"old": "two", "new": "TWO"}])
+        [tid] = [t["id"] for t in comments.threads("wisp", "plan.md")]
+        w = self.writer()
+        self.doc("one\n\ntwo\n\nTHREE\n")
+        comments.decide_operator_suggestion("wisp", "plan.md", tid, 0, "accept")
+        w.end(True)
+        self.assertEqual(self.now(), ("one\n\nTWO\n\nTHREE\n",) * 2)
+
+    def test_what_goes_wrong_here_never_stops_a_run(self):
+        with mock.patch.object(doc_lead, "_state", side_effect=OSError("full")):
+            w = doc_lead.writer("wisp")
+            w.end(True)
+        with self.assertRaises(ValueError), doc_lead.writing("wisp"):
+            self.doc("half")
+            raise ValueError
+        self.assertEqual(self.now(), (TEXT, TEXT))
+        self.assertEqual([t for t, _ in self.waiting()], ["half"])
+
+    def test_the_way_back_for_everything_from_the_command_line(self):
+        self.save("his\n")
+        with mock.patch("builtins.print"):
+            self.assertEqual(archive.command("release", []), 1)
+            self.assertEqual(archive.command("release", [], yes=True), 0)
+        self.assertEqual((doc_lead.leading("wisp"), self.now()), ({}, ("his\n",) * 2))

@@ -667,10 +667,13 @@ def decide_operator_suggestion(name: str, doc: str, tid: str, n: int, decision: 
     said = decision.capitalize() + "ed" + (f": {note}" if note else ".")
     _text(said)
     said.encode("utf-8")
+    from . import doc_lead
     doc = docs._rel(doc)
     path = docs._path(name, doc)
     with decision_lock(name, doc), core.config_lock(path), _store(name, True) as store:
         text, _ = docs.read(name, doc)
+        if doc in doc_lead.leading(name) and (copy := docs.raw_copy(name, doc)) is not None:
+            text = copy.decode(errors="strict")       # the instance's own, which it may have changed: settled at its end
         if text is None:
             raise Refused(f"{where(doc)} is not there (any more)")
         thread = _thread(store, tid)

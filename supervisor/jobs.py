@@ -401,6 +401,14 @@ def run(name: str, plugin: str) -> int:
 
 
 def _run(name: str, root: Path, job: dict) -> int:
+    from . import doc_lead
+    with doc_lead.writing(name) as writer:             # also of what it publishes into the documents
+        code = _run_writing(name, root, job)
+        writer.end(code == 0)
+    return code
+
+
+def _run_writing(name: str, root: Path, job: dict) -> int:
     from . import core, pyenv, sandbox
     from .broker import Broker
     from .core import secrets_env

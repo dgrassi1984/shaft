@@ -154,6 +154,7 @@ class Writer:
         try:
             with _state(self.name) as (gen, state):
                 live, dead = _writers(gen, mine=self._path)
+                ok = ok or all(_untouched(self.name, rel, one) for rel, one in state.items())
                 _settle(self.name, gen, state, live, dead if ok else [*dead, self._path], explained=True,
                         started=json.loads(self._path.read_text()))
                 if ok:
@@ -161,6 +162,41 @@ class Writer:
         finally:
             self._f.close()
             self._f = None
+
+
+class _Hooked(Writer):
+    """A writer as the runner and the jobs hold it: what goes wrong here never costs the run. What it then changed has no
+    writer, so it waits for the operator."""
+    ok = True
+
+    def begin(self) -> None:
+        try:
+            super().begin()
+        except (Exception, SystemExit) as e:                     # noqa: BLE001
+            core.log(f"archive: {self.name}: its leading documents are not watched: {type(e).__name__}: {e}")
+
+    def end(self, ok: bool) -> None:
+        try:
+            super().end(ok)
+        except (Exception, SystemExit) as e:                     # noqa: BLE001
+            core.log(f"archive: {self.name}: its leading documents could not be settled: {type(e).__name__}: {e}")
+
+
+def writer(name: str) -> Writer:
+    """One that has begun."""
+    w = _Hooked(name)
+    w.begin()
+    return w
+
+
+@contextmanager
+def writing(name: str):
+    """A writer for as long as this lasts, unless it is ended before: left in any other way, it did not reach its end."""
+    w = writer(name)
+    try:
+        yield w
+    finally:
+        w.end(False)
 
 
 def _writers(gen: str, mine: Path | None = None) -> tuple[list[dict], list[Path]]:
@@ -200,6 +236,13 @@ def _settle(name: str, gen: str, state: dict, live: list[dict], dead: list[Path]
     if not live and not failed:                                  # all that the killed ones left is settled
         for path in dead:
             path.unlink(missing_ok=True)
+
+
+def _untouched(name: str, rel: str, one: dict) -> bool:
+    try:
+        return (copy := _copy(name, rel)) is not None and docs.sha(copy) in (one["base"], one["target"])
+    except (Exception, SystemExit):                              # noqa: BLE001: not known, so not said
+        return False
 
 
 def _settle_one(name: str, gen: str, state: dict, rel: str, live: list[dict], killed: bool, explained: bool,
@@ -303,9 +346,45 @@ def proposals(name: str) -> list[dict]:
 
 
 def proposal_text(name: str, pid: str) -> bytes:
-    if not any(p["id"] == pid for p in proposals(name)):
-        raise docs.Refused("there is no such proposal (any more)")
+    _proposal(name, pid)
     return (_folder("proposals", archive.generation(name)) / f"{pid}.text").read_bytes()
+
+
+def accept(name: str, pid: str) -> int:
+    """The operator takes the instance's text: a version of theirs, with what was written since where the two do not meet.
+    How many pieces of the document it replaced; they stay in the version before."""
+    one = _proposal(name, pid)
+    for _ in range(3):
+        text, sha = docs.read(name, one["path"])
+        theirs = proposal_text(name, pid).decode()
+        if text is None:
+            merged, dropped = theirs, []
+        else:
+            merged, dropped = docs.merge3(archive.text(one["base"]), text, theirs)
+        try:
+            if merged != text:
+                docs.write(name, one["path"], merged, sha)
+            break
+        except docs.Refused:
+            if docs.read(name, one["path"])[1] == sha:
+                raise
+    else:
+        raise docs.Refused(f"{docs.DIR}/{one['path']} keeps changing: try again in a moment")
+    discard(name, pid)
+    return len(dropped)
+
+
+def discard(name: str, pid: str) -> None:
+    _proposal(name, pid)
+    folder = _folder("proposals", archive.generation(name))
+    (folder / f"{pid}.json").unlink(missing_ok=True)
+    (folder / f"{pid}.text").unlink(missing_ok=True)
+
+
+def _proposal(name: str, pid: str) -> dict:
+    if not (one := next((p for p in proposals(name) if p["id"] == pid), None)):
+        raise docs.Refused("there is no such proposal (any more)")
+    return one
 
 
 # -- the operator's verbs ---------------------------------------------------------------------------------------------
@@ -391,6 +470,29 @@ def drop(name: str, rel: str, expect: str) -> None:
                 raise docs.Refused(f"{docs.DIR}/{rel} is being written: try again in a moment")
         del state[rel]
         _save_json(_file(gen), state)
+
+
+def end_all(name: str) -> None:
+    """The instance is being deleted, and nothing of it runs: what its copies hold is taken as its last word."""
+    with _state(name) as (gen, state):
+        if not state:
+            return
+        live, dead = _writers(gen)
+        if live:
+            raise docs.Refused(f"{name} is still working")
+        _settle(name, gen, state, [], [], explained=True)
+        for rel, one in state.items():
+            if (copy := _copy(name, rel)) is None or docs.sha(copy) != head(name, rel)[0]:
+                raise docs.Refused(f"{docs.DIR}/{rel} could not be settled")
+        for path in dead:
+            path.unlink(missing_ok=True)
+        _file(gen).unlink()
+
+
+def forget() -> None:
+    """Another archive takes this one's place: every document follows its file again, which has all it had."""
+    for path in (archive._root() / "leading").glob("*.json"):
+        path.unlink(missing_ok=True)
 
 
 def sweep(name: str) -> None:

@@ -265,6 +265,8 @@ class Client:
                         content, reasoning, first_token = "", "", None
                     elif t in ("turn_end", "interrupted", "error", "eof"):
                         phase = ""
+                        if t != "turn_end" and self.turn is not None:
+                            self.turn.ok = False
                         typed()
                         if t in ("interrupted", "eof") or self.quit:
                             self.draft.unqueue()   # you stopped it: what you typed goes back to the prompt
@@ -362,7 +364,7 @@ class Client:
             sys.stdout.flush()
 
     def _drive(self, proc, turn) -> None:
-        self.proc = proc
+        self.proc, self.turn = proc, turn
         threading.Thread(target=self._reader, daemon=True).start()
         threading.Thread(target=self._drain_stderr, daemon=True).start()
         with turn():
