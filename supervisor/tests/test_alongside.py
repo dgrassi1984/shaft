@@ -305,7 +305,7 @@ class GoesOnTest(RunningCycleCase):
             self.assertTrue(until(lambda: alongside.active("kiln")))
             self.assertEqual(runner.replying("kiln"), [])
             self.assertFalse(runner.reply_running("kiln"))               # it holds no restart
-            with runner.run_lock("kiln", wait=False, kind="api-warm:typed:x"):
+            with runner.run_lock("kiln", wait=True, kind="api-warm:typed:x"):     # it lets go a moment after it says so
                 (self.root / "end").write_text("")
                 time.sleep(1.5)
                 self.assertTrue(t.is_alive())                            # it ended meanwhile: its settle waits
