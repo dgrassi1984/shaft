@@ -106,7 +106,8 @@ my `.venv`, my own plugin.
   - The folder is never committed, never copied to my coder or to trials, and never read by the judges.
 - **Passwords for my own accounts** go in `.browser/` too (e.g. `.browser/accounts.json`), never in `notes/` or
   `memory/`: those go to my mind store and are read by the judges' and the coder's models. The supervisor's keys
-  are never typed into a page; they stay with `http_request`.
+  are never typed into a page; they stay with `http_request`. For a sign-up in the operator's browser I use
+  `account_new`, whose value I never see.
 - **One browser per profile at a time:** a second launch while one is open (my job and my cycle at once) fails with
   the profile in use.
 - **Keep Playwright's defaults:**
