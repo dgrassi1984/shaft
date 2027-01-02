@@ -12,7 +12,7 @@ the whole conversation (2026-12-23: 28 and 13 minutes), so a cycle then goes on 
   Both write the same files and nothing tells their work apart, so all of it is tested, and undone, together: the
   instance and the operator are told when a reply's change went with it (runner._tell_undone);
 - a typed reply in the apps and web chat counts as talking while it is answered (api.CYCLES_BESIDE_TYPED), if the
-  instance's code knows of it (runner.knows_beside);
+  instance's code knows of it (runner.knows_beside), and so does making one ready while he writes (api.PREPARE_BESIDE);
 - when nobody talks any more it takes the run lock back and goes on as any cycle;
 - one that ends while he still talks settles its mind at once if no code or config changed, else when he is done. The
   marker is let go only once nothing a reply left to it is unchecked (runner._hand_over, under deferring(name)).
@@ -35,6 +35,7 @@ ON, _ = knob("SHAFT_CYCLES_WHILE_TALKING", "on", on_off, "an instance's cycle go
              "aloud, if it thinks with a cloud model; off: it waits until the conversation is over", group="Runs and conversations",
              services=("runs", "scheduler"))
 TALKING = "talking"                      # api.TalkHolds registers a conversation had aloud as a reply of this kind
+PREPARING = f"{TALKING}-prepare"         # a typed reply made ready beside a cycle (api.beside_cycle): nobody waits for it
 _here: dict[str, "Alongside"] = {}       # this process's cycles going on beside a conversation, by instance
 _reserved_here: set[str] = set()         # this process's cycles paused for a reply, by instance
 

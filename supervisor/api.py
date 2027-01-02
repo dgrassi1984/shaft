@@ -94,6 +94,11 @@ TYPED_SESSION_TIGHT_S = 90       # what a typed process waits at most when memor
 PREPARE_TYPED, _ = knob(
     "SHAFT_PREPARE_TYPED", "on", core.on_off, "prepare a typed session while the operator writes in the apps",
     group="Runs and conversations", services=("api",))
+PREPARE_BESIDE, _ = knob(
+    "SHAFT_PREPARE_BESIDE_CYCLE", "on", core.on_off, "prepare a typed session also while a cycle of the instance runs, where "
+    "SHAFT_CYCLES_WHILE_TYPING lets the cycle go on beside a typed reply and the Mac has memory to spare; off: a message "
+    "written during a cycle starts its process when it is sent", group="Runs and conversations", services=("api",))
+PREPARE_BESIDE_WAIT_S = 3        # a cycle lets the instance go within a poll or two, or is at a step that cannot
 CYCLES_BESIDE_TYPED, _ = knob(
     "SHAFT_CYCLES_WHILE_TYPING", "on", core.on_off, "an instance's cycle also goes on beside a typed reply in the apps and "
     "web chat, where SHAFT_CYCLES_WHILE_TALKING lets it; off: it pauses for the reply, unless the operator also talks with "
@@ -740,6 +745,34 @@ def memory_short() -> bool:
                   ctypes.c_size_t(0)) == 0 and level.value > 1
 
 
+def may_prepare_beside(name: str, busy: str) -> bool:
+    """Whether what holds the instance (`busy`, busy_with's) is a cycle that goes on beside a typed reply, so that one can
+    be made ready meanwhile. Never for anything a registered reply would stop: a sleep, a measurement, a cycle on a
+    model server of its own or one whose code does not know of it."""
+    return (PREPARE_BESIDE and CYCLES_BESIDE_TYPED and busy.startswith("live ") and alongside.allowed(name)
+            and runner.knows_beside(name) and not memory_short())
+
+
+@contextlib.contextmanager
+def beside_cycle(name: str):
+    """Yields Warm.reply's `on_wait` for a typed preparation that finds a cycle at work: registered as talk, so that the
+    cycle goes on beside it as beside the reply itself (alongside.py), until the preparation is over. Registered only
+    once the instance is found busy: a process already up needs nothing of the cycle. A cycle that does not let go
+    at once is at its own checks: the preparation gives up, and the cycle loses nothing."""
+    with contextlib.ExitStack() as held:
+        until = None
+
+        def waits() -> bool:
+            nonlocal until
+            if until is None:
+                if not (busy_with(name) or "live ").startswith("live "):       # None: free by now, taken at the next try
+                    return False                                            # another run took it: that one would stop
+                held.enter_context(Reply(name, alongside.PREPARING))
+                until = time.monotonic() + PREPARE_BESIDE_WAIT_S
+            return time.monotonic() < until
+        yield waits
+
+
 class VoiceSessions:
     """Warm processes by conversation and mode. Speech and typed web chat use different prompts and budgets.
     The sweep ends quiet sessions after their idle limit, write-up, pause, deletion or process exit,
@@ -1122,7 +1155,7 @@ class Handler(BaseHTTPRequestHandler):
         """`text`: the operator is speaking, and this is what was heard so far. A running session then prepares again
         (template talk.prepare); `changed` reopens it after an interrupted spoken answer."""
         start = time.monotonic()
-        why = None
+        why = b = None
         mode = "typed" if typed else "voice"
         if typed and not PREPARE_TYPED:
             why = "typed preparation is off"
@@ -1132,7 +1165,8 @@ class Handler(BaseHTTPRequestHandler):
             why = "the instance is paused"
         elif typed and self._on_local_model(model, pick):
             why = "the local model may have to be loaded first"     # minutes, with the instance held: only for a reply
-        elif typed and (busy_with(model) or runner.replying(model) or runner.settling(model).locked()):
+        elif typed and (runner.replying(model) or runner.settling(model).locked()
+                        or (b := busy_with(model)) and not may_prepare_beside(model, b)):
             why = "the instance is busy"
         else:
             try:
@@ -1166,7 +1200,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not skip():
                     if typed:
                         session = Handler.voice._get(model, talk_id, True, TYPED_SESSION_IDLE_S, pick, preparing=True)
-                        code = session.reply(request, on_event, cancelled=skip) if session else Warm.BUSY
+                        with beside_cycle(model) if b else contextlib.nullcontext() as on_wait:
+                            code = session.reply(request, on_event, cancelled=skip, on_wait=on_wait) if session else Warm.BUSY
                     else:
                         session = Handler.voice.get(model, talk_id, COWORK_SESSION_IDLE_S if cowork else None,
                                                     **({"pick": pick} if pick else {}))

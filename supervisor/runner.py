@@ -452,7 +452,7 @@ def reply_running(name: str) -> bool:
     """A queued or running reply, including the API run that may still be settling its changes. A preparation is not
     one: nobody waits for it, and it ends with the API."""
     by = busy_with(name) or ""
-    return bool(replying(name)) or by.startswith("api") and not by.startswith(PREPARING_TYPED)
+    return any(not r.startswith(f"{alongside.PREPARING}-") for r in replying(name)) or by.startswith("api") and not by.startswith(PREPARING_TYPED)
 
 
 def Reply(name: str, kind: str) -> Presence:
@@ -3014,7 +3014,8 @@ class Turn:
 
     def try_begin_warm(self, talk_id: str, waits=lambda: False) -> None:
         """Take an idle instance for a warm-up, without registering a Reply that would pause a cycle. `waits()`: whether
-        to go on waiting for a busy one (a conversation the operator is having aloud already pauses its cycle)."""
+        to go on waiting for a busy one (a conversation the operator is having aloud already pauses its cycle, and
+        api.beside_cycle has it go on beside a typed preparation)."""
         while True:
             stack = ExitStack()
             try:
@@ -3309,7 +3310,7 @@ class Warm:
                         return Warm.ALREADY
                     key = "typed:" + self.talk_id if self.typed else self.talk_id
                     self.turn.try_begin_warm(key, lambda: not self.wanted and not self.closed
-                                             and not cancelled() and not self.typed and on_wait is not None and on_wait())
+                                             and not cancelled() and on_wait is not None and on_wait())
                 else:
                     self.turn.begin(on_wait)
             except Busy:
