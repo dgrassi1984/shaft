@@ -462,6 +462,31 @@ class InstanceTest(AccessTest):
         self.assertEqual(self.call("link", id=self.id, to=self.hidden, kind="related"), HIDDEN)
         self.assertEqual(self.call("link", id=self.id, to="doc_none", kind="related"), HIDDEN)
 
+    def test_an_instance_takes_away_only_its_own(self):
+        """Bug guarded: one that could write took off what another instance had put on."""
+        self.grant("write")
+        theirs, mine = about.clean("tag", "theirs"), about.clean("tag", "mine")
+        with archive._db(write=True) as db:
+            about.put(db, self.id, theirs, "tundra")
+            about.put(db, self.id, mine, "tundra")
+            link = about.join(db, self.id, self.target, "related", "tundra")
+            rev = db.execute("SELECT id FROM revision WHERE doc=?", (self.target,)).fetchone()[0]
+            cited = about.join(db, self.id, self.target, "cites", "tundra", rev, anchor("some passage"))
+        self.ok("label", id=self.id, add=[{"kind": "tag", "name": "mine"}])                        # there already, and not its own
+        for name in ("theirs", "mine"):
+            self.assertIn("another instance", str(self.call("label", id=self.id, remove=[{"kind": "tag", "name": name}])))
+        for one in (link, cited):
+            self.assertIn("another instance", str(self.call("link", id=self.id, remove=one)))
+        # A citation of another's from an earlier version is not in the way of its own
+        self.save("target\n\nsome passage here\n\nmore\n", "target.md")
+        own = self.ok("link", id=self.id, to=self.target, kind="cites", quote="some passage", version=self.version(self.target))
+        self.assertNotIn(cited, own)
+        self.assertIn("gone", self.ok("link", id=self.id, remove=own.split()[1].rstrip(".")))
+        about.change_labels(self.id, [], [("tag", "theirs"), ("tag", "mine")])
+        about.unlink(link)
+        about.unlink(cited)
+        self.assertEqual((archive.read(self.id)["labels"], archive.read(self.id)["links"]), ([], []))
+
     def test_what_the_operator_did_stays(self):
         self.grant("write")
         about.change_labels(self.id, [("tag", "kept"), ("tag", "off")], [("tag", "off")])

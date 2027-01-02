@@ -1121,12 +1121,12 @@ _LABELS = {"type": "array", "items": {"type": "object", "properties": {
     "kind": {"type": "string", "enum": ["collection", "tag", "person", "date"]}, "name": S}, "required": ["kind", "name"]}}
 SPECS["archive_label"] = _spec(
     "archive_label", "Put labels on an archived document you may write, or take yours off. A date says what it is about: YYYY, "
-    "YYYY-MM or YYYY-MM-DD. What the operator put on or took off stays that way.",
+    "YYYY-MM or YYYY-MM-DD. What the operator or another instance put on stays, and what the operator took off stays off.",
     {"id": {"type": "string", "description": "document id"}, "add": _LABELS, "remove": _LABELS}, ["id"])
 SPECS["archive_link"] = _spec(
     "archive_link", "Link an archived document you may write to another you may read. cites: with words of the other one, in "
     "quote, that are there once, and the version archive_read gave of it; the citation stays on that version. revises: this "
-    "one takes the other's place. remove: the id of a link, to take it away.",
+    "one takes the other's place. remove: the id of a link you made, to take it away.",
     {"id": {"type": "string", "description": "the document that gets the link"}, "to": {"type": "string", "description": "the other one"},
      "kind": {"type": "string", "enum": ["related", "revises", "cites"]}, "quote": S, "version": S, "remove": S}, ["id"])
 

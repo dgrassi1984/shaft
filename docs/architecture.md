@@ -460,7 +460,7 @@ A citation has the words and the very revision they were in. Where they are toda
 version to the next as for a comment (`comment_place.py`), and never written over the citation.
 
 The operator's hand wins: a label or link they removed stays in the database as `off`, and no instance puts it back; one
-they made, no instance removes. An instance sees a link only when it may read both documents. It changes labels and the
+they made, no instance removes. An instance removes only its own. An instance sees a link only when it may read both documents. It changes labels and the
 links from a document only where it has `write`, never in a job or a trial.
 
 The two tables are made with the first label or link, and the archive is then of version 2. Until then an older SHAFT

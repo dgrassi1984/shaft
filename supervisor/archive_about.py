@@ -24,7 +24,7 @@ NO_LINK = "there is no such link"
 
 
 class Kept(archive.Refused):
-    """An instance may not undo this: the operator did it."""
+    """An instance may not undo this: the operator did it, or another instance."""
 
 
 # -- labels -----------------------------------------------------------------------------------------------------------
@@ -77,8 +77,8 @@ def take_off(db, doc: str, label: tuple[str, str, str], by: str) -> None:
     if by == OPERATOR:
         db.execute("UPDATE label SET off=1, by=?, at=? WHERE doc=? AND kind=? AND fold=? AND off=0", (by, archive._now(), *key))
     elif row := db.execute("SELECT by FROM label WHERE doc=? AND kind=? AND fold=? AND off=0", key).fetchone():
-        if row[0] == OPERATOR:
-            raise Kept(f"the operator put {name} on this document")
+        if row[0] != by:
+            raise Kept(f"{'the operator' if row[0] == OPERATOR else 'another instance'} put {name} on this document")
         db.execute("DELETE FROM label WHERE doc=? AND kind=? AND fold=?", key)
 
 
@@ -177,17 +177,17 @@ def join(db, doc: str, target: str, kind: str, by: str, rev: str = "", given: di
         if sha is None:
             raise archive.Missing("there is no such version")
         words = _passage(db, sha[0], given)
-    same = db.execute("SELECT id, off, rev, start FROM link WHERE kind=? AND exact=? AND (doc=? AND target=? OR kind='related' AND "
+    same = db.execute("SELECT id, off, rev, start, by FROM link WHERE kind=? AND exact=? AND (doc=? AND target=? OR kind='related' AND "
                       "doc=? AND target=?) ORDER BY off, rev IS NOT ?", (kind, words["exact"], doc, target, target, doc, rev or None)).fetchall()
     if by != OPERATOR:
         if any(off for _, off, *_ in same):
             raise Kept("the operator took this link away")
-        # Also of another version: doing it again adds nothing. In one version the same words elsewhere are another citation
-        if one := next((s for s in same if s[2:] == (rev or None, words["start"]) or s[2] != (rev or None)), None):
+        # Also its own of another version: doing it again adds nothing. In one version the same words elsewhere are another
+        if one := next((s for s in same if s[2:4] == (rev or None, words["start"]) or s[2] != (rev or None) and s[4] == by), None):
             return one[0]
         if len(links(db, doc, seen)) >= 10 * MOST:
             raise archive.Refused("this document has too many links")
-    elif one := next((s for s in same if s[2:] == (rev or None, words["start"])), None):
+    elif one := next((s for s in same if s[2:4] == (rev or None, words["start"])), None):
         db.execute("UPDATE link SET by=?, off=0 WHERE id=?", (by, one[0]))
         return one[0]
     archive._widen(db)
@@ -204,8 +204,8 @@ def part(db, link: str, by: str) -> None:
         raise archive.Missing(NO_LINK)
     if by == OPERATOR:
         db.execute("UPDATE link SET off=1, by=?, at=? WHERE id=?", (by, archive._now(), link))
-    elif row[0] == OPERATOR:
-        raise Kept("the operator made this link")
+    elif row[0] != by:
+        raise Kept(f"{'the operator' if row[0] == OPERATOR else 'another instance'} made this link")
     else:
         db.execute("DELETE FROM link WHERE id=?", (link,))
 
