@@ -170,7 +170,8 @@ struct QueuedRow: View {
                             .font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                     }
                     if showsEditor {
-                        WaitingMessageEditor(text: message.text, hasAttachments: !message.attachments.isEmpty) {
+                        WaitingMessageEditor(instance: screen.instance, text: message.text,
+                                             hasAttachments: !message.attachments.isEmpty) {
                             await screen.chat.requeue(message.mid, $0)
                         } dismiss: {
                             editing = false
@@ -213,34 +214,49 @@ struct QueuedRow: View {
 }
 
 struct WaitingMessageEditor: View {
+    let instance: String
     let hasAttachments: Bool
     let save: @MainActor (String) async -> Bool
     let dismiss: @MainActor () -> Void
     @State private var text: String
+    @State private var dictation = FieldDictation()
+    @State private var finishing = false
+    @State private var cancelled = false
     @State private var saving = false
     @FocusState private var focused: Bool
 
-    init(text: String, hasAttachments: Bool, save: @escaping @MainActor (String) async -> Bool,
+    init(instance: String, text: String, hasAttachments: Bool, save: @escaping @MainActor (String) async -> Bool,
          dismiss: @escaping @MainActor () -> Void) {
         _text = State(initialValue: text)
+        self.instance = instance
         self.hasAttachments = hasAttachments
         self.save = save
         self.dismiss = dismiss
     }
 
     private var canSave: Bool {
-        !saving && (hasAttachments || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        !saving && !finishing && (dictation.hasPendingAudio || holdsSomething)
+    }
+
+    private var holdsSomething: Bool {
+        hasAttachments || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: Design.Space.s4) {
-            TextField("Message text", text: $text, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(2...8)
-                .focused($focused)
-                .disabled(saving)
+            HStack(alignment: .bottom, spacing: Design.Space.s4) {
+                TextField("Message text", text: $text, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(2...8)
+                    .focused($focused)
+                DictateButton(dictation, text: $text, instance: instance)
+            }
+            .disabled(saving || finishing)
             HStack(spacing: Design.Space.s12) {
-                Button(action: dismiss) { Text("Discard").quietHitArea() }
+                Button {
+                    stopDictation()
+                    dismiss()
+                } label: { Text("Discard").quietHitArea() }
                     .disabled(saving)
                     #if os(macOS)
                     .keyboardShortcut(focused ? .cancelAction : nil)
@@ -256,14 +272,27 @@ struct WaitingMessageEditor: View {
             .buttonStyle(.plain)
         }
         .onAppear { focused = true }
+        .onDisappear(perform: stopDictation)
+    }
+
+    private func stopDictation() {
+        cancelled = true
+        dictation.stopNow()
     }
 
     private func submit() {
         guard canSave else { return }
-        saving = true
-        let draft = text
+        cancelled = false
+        finishing = true
         Task {
-            if await save(draft) {
+            guard await dictation.finishForSend(timeout: .seconds(4)), !cancelled else {
+                finishing = false
+                return
+            }
+            finishing = false
+            guard holdsSomething else { return }
+            saving = true
+            if await save(text) {
                 dismiss()
             } else {
                 saving = false

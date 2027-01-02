@@ -4,26 +4,41 @@ import SwiftUI
 struct InstanceOrdersSection: View {
     let store: InstanceOrdersStore
     @Binding var confirmingDrop: StandingOrder?
+    @State private var dictation = FieldDictation()
+    @State private var finishing = false
+    @State private var cancelled = false
+
+    private var canAdd: Bool {
+        !finishing && !store.busy && store.orders != nil && !store.isDraftTooLong
+            && (dictation.hasPendingAudio || store.canAdd)
+    }
 
     var body: some View {
         if store.orders != nil {
             Section {
-                TextField("New standing order", text: draftBinding,
-                          prompt: Text("Write a decision that stays in force until dropped"),
-                          axis: .vertical)
-                    .lineLimit(3...8)
-                    .labelsHidden()
-                    .disabled(store.busy)
-                    .accessibilityLabel("New standing order")
+                HStack(alignment: .bottom, spacing: Design.Space.s4) {
+                    TextField("New standing order", text: draftBinding,
+                              prompt: Text("Write a decision that stays in force until dropped"),
+                              axis: .vertical)
+                        .lineLimit(3...8)
+                        .labelsHidden()
+                        .accessibilityLabel("New standing order")
+                    DictateButton(dictation, text: draftBinding, instance: store.instance)
+                }
+                .disabled(store.busy || finishing)
+                .onDisappear {
+                    cancelled = true
+                    dictation.stopNow()
+                }
                 if store.isDraftTooLong {
                     Text("\(store.draftLength) of \(store.maxText) characters")
                         .font(.footnote)
                         .foregroundStyle(Color.warning)
                 }
                 HStack(spacing: Design.Space.s12) {
-                    Button("Add") { Task { await store.add() } }
+                    Button("Add", action: add)
                         .foregroundStyle(Color.brand)
-                        .disabled(!store.canAdd)
+                        .disabled(!canAdd)
                     if store.adding {
                         ProgressView().controlSize(.small)
                     }
@@ -92,6 +107,17 @@ struct InstanceOrdersSection: View {
                 }
             }
             .listRowBackground(Color.elevated)
+        }
+    }
+
+    private func add() {
+        guard canAdd else { return }
+        cancelled = false
+        finishing = true
+        Task {
+            defer { finishing = false }
+            guard await dictation.finishForSend(timeout: .seconds(4)), !cancelled, store.canAdd else { return }
+            await store.add()
         }
     }
 
