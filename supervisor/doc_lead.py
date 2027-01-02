@@ -58,6 +58,8 @@ WHY = {
     "deleted": "the operator deleted the document meanwhile",
     "restored": "a backup was put back before it was settled",
     "unwritten": "a backup was put back, and its file could not be written: this was its last version",
+    "asks": "another instance, which may only propose, wrote it",
+    "follows": "another instance wrote it, and this document follows its own instance's file",
     "first": "a scheduled job wrote it without the document as it is: what it wrote before is not known",
 }
 
@@ -769,6 +771,49 @@ def publish(name: str, rel: str, data: bytes, job: str, before: str = "") -> boo
     return True
 
 
+class NotTaken(docs.Refused):
+    """What another instance asked for, with why in words it may read."""
+
+
+MAX_ASKED = 20     # texts of one other instance that wait here at most
+
+
+def contribute(name: str, rel: str, doc: str, data: bytes, base: str, n: int | None, by: str, level) -> str:
+    """What another instance, `by`, makes of a version that it was given (`base`, its digest, and `n`, its number in the
+    history kept now): "written", "merged" with what was written since, "same", or it "waits" for the operator. `level()`:
+    what it may do, asked again where neither the document nor its section can change any more."""
+    if why := _unfit(data):
+        raise NotTaken(f"this cannot be a version: {WHY[why]}")
+    with _state(name) as (gen, state):
+        may = level()
+        leads = rel in state and state[rel]["doc"] == doc
+        with doc_history.lock(name, rel) if leads else nullcontext():
+            text, rows = data, doc_history.rows(name, rel)
+            if leads:
+                sha, current = head(name, rel)
+                text, why = (data, "older") if n is None else \
+                    _together(name, rel, doc, rows, _base_text(name, rel, base), n, data) if data != current else (data, "")
+            else:
+                current, sha = docs.read_bytes(name, rel)
+                why = "follows"
+            if text == current:
+                return "same"
+            if may != "write":
+                text, why = data, "asks"
+            if why:
+                mine = [p for p in waiting(gen) if p["by"] == by]
+                if len(mine) >= MAX_ASKED and not any((p["doc"], p["sha"]) == (doc, docs.sha(data)) for p in mine):
+                    raise NotTaken(f"{len(mine)} of your texts already wait for the operator there")
+                if not any((p["doc"], p["sha"]) == (doc, docs.sha(data)) for p in mine):
+                    propose(name, gen, rel, doc, data, base, sha, why, by=by)
+                return "waits"
+            doc_history.record_all(name, rel, [(text, docs.sha(text), by)], ({"apart": True},))
+            _catch_up(name, gen, state, rel)
+        doc_history.follow_comments(name, rel)
+        archive.take(name, rel)
+    return "written" if text == data else "merged"
+
+
 @contextmanager
 def deciding(name: str, rel: str):
     """While the instance answers a suggestion: None when the document does not lead, else what makes a text its next
@@ -804,12 +849,12 @@ def deciding(name: str, rel: str):
 
 # -- proposals --------------------------------------------------------------------------------------------------------
 def propose(name: str, gen: str, rel: str, doc: str, data: bytes, base: str, sha: str, reason: str, job: str = "",
-            era: str = "", n: int = 0) -> str:
+            era: str = "", n: int = 0, by: str = "") -> str:
     """Set the instance's text aside for the operator. On disk before its copy is replaced. `reason`: a key of WHY. Of a
-    job's: `era`, and the number `n` of the version that counted: once answered, its next may still come from that one."""
+    job's: `era`, and the number `n` of the version that counted: once answered, its next may still come from that one. `by`: another instance, whose text it is."""
     folder = _folder("proposals", gen)
     for p in waiting(gen):
-        if (p["doc"], p["sha"], p["head"], p["job"], p["era"]) == (doc, docs.sha(data), sha, job, era):
+        if (p["doc"], p["sha"], p["head"], p["job"], p["era"], p["by"]) == (doc, docs.sha(data), sha, job, era, by):
             return p["id"]
     pid = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}-{secrets.token_hex(2)}"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -818,7 +863,7 @@ def propose(name: str, gen: str, rel: str, doc: str, data: bytes, base: str, sha
         f.flush()
         os.fsync(f.fileno())
     _save_json(folder / f"{pid}.json", {"id": pid, "path": rel, "doc": doc, "sha": docs.sha(data), "base": base, "head": sha,
-                                       "reason": reason, "job": job, "era": era, "n": n,
+                                       "reason": reason, "job": job, "era": era, "n": n, "by": by,
                                        "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     core.log(f"archive: {name}/{docs.DIR}/{rel}: the instance's text waits for the operator: {WHY[reason]}")
     return pid
@@ -879,7 +924,7 @@ def waiting(gen: str) -> list[dict]:
         try:
             one = json.loads(path.read_text())
             found.append({**{k: one[k] for k in ("id", "path", "doc", "sha", "base", "head", "reason", "job", "era", "n", "at")},
-                          "why": WHY.get(one["reason"], one["reason"])})
+                          "by": one.get("by", ""), "why": WHY.get(one["reason"], one["reason"])})
         except FileNotFoundError:                                # taken or discarded meanwhile
             continue
         except (OSError, ValueError, KeyError) as e:
@@ -899,7 +944,7 @@ def states() -> dict[str, dict]:
         if not state and not texts:
             continue
         for rel, doc in archive.ids(name).items():
-            waits = [{k: p[k] for k in ("id", "at", "why", "reason")} for p in texts if p["doc"] == doc]
+            waits = [{k: p[k] for k in ("id", "at", "why", "reason", "by")} for p in texts if p["doc"] == doc]
             if rel in state or waits:
                 found[doc] = {"leads": rel in state, "waiting": waits}
     return found

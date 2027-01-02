@@ -27,7 +27,7 @@ DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 SHA = re.compile(r"[0-9a-f]{64}")
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 SCALARS = {
-    "section": dict(id="sec", title="str", instance="name", generation="gen"),
+    "section": dict(id="sec", title="str", instance="owner", generation="holder"),
     "document": dict(id="doc", section="sec", title="str", added="time", trashed="?time"),
     "revision": dict(id="rev", doc="doc", n="int", epoch="int", legacy="int", sha="?sha",
                      author="str", at="time", added="int", removed="int"),
@@ -288,7 +288,11 @@ def _valid(value, kind: str) -> bool:
         return False
     if kind == "str":
         return True
-    if kind == "name":
+    if kind == "holder":                                         # of a section the operator made, its own id
+        return _valid(value, "gen") or _valid(value, "sec")
+    if kind == "owner" and not value:
+        return True
+    if kind in ("name", "owner"):
         return bool(core.NAME_RE.fullmatch(value))
     if kind == "tid":
         return bool(re.fullmatch(r"c[1-9][0-9]{0,8}", value))
@@ -350,6 +354,8 @@ def readable(body: str) -> bool:
 def _references(rows: dict) -> None:
     sections = {s["id"]: s for s in rows["sections"]}
     documents, revisions = {d["id"] for d in rows["documents"]}, set()
+    if any(s["generation"] != s["id"] if not s["instance"] else not _valid(s["generation"], "gen") for s in rows["sections"]):
+        _bad("section")
     if len(sections) != len(rows["sections"]) or len(documents) != len(rows["documents"]):
         _bad("section or document ID")
     if documents.intersection(d["id"] for d in rows["deleted"]):
@@ -361,7 +367,7 @@ def _references(rows: dict) -> None:
         _list(doc["comments"], "comment")
         _list(doc["revisions"], "revision", size="?int", file="?str")
         section = sections.get(doc["section"])
-        if section is None or any(section[key] != binding[key] for key in ("generation", "instance")):
+        if section is None:                                      # not its instance's own: the operator may have moved it
             _bad("document section")
         if binding["doc"] != doc["id"] or any(c["doc"] != doc["id"] for c in doc["comments"]):
             _bad("binding or comment document")

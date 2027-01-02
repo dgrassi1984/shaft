@@ -2485,10 +2485,10 @@ def _doc_version(req: Request, n: str) -> Response:
 
 @contextlib.contextmanager
 def _archive_refusals():
-    from . import archive, doc_lead, docs
+    from . import archive, archive_access, doc_lead, docs
     try:
         yield
-    except doc_lead.Changed as e:
+    except (doc_lead.Changed, archive_access.Stale) as e:
         raise Refusal(409, "changed", str(e)) from None
     except archive.Unavailable as e:
         raise Refusal(503, "archive_unavailable", str(e)) from None
@@ -2504,11 +2504,15 @@ def _archived(d: dict) -> dict:
 
 def _archive(req: Request) -> Response:
     """§10.15: everything in the document archive."""
-    from . import archive, doc_lead
+    from . import archive, archive_access, doc_lead
     with _archive_refusals():
-        found, led = archive.listing(), doc_lead.states()
+        found, led, held = archive.listing(), doc_lead.states(), archive_access.everyone()
+    for section in found["sections"]:
+        section["readers"] = archive_access.readers(held, section["id"])
     at, plain = found["backup"]["at"], {"leads": False, "waiting": []}
-    return _json(200, {**found, "can_lead": True,
+    return _json(200, {**found, "can_lead": True, "can_share": True,
+                       # those that see all of it, and every section made later
+                       "readers": [{"instance": n, "level": mine["*"]} for n, mine in held.items() if "*" in mine],
                        "documents": [{**_archived(d), **_led(led.get(d["id"], plain))} for d in found["documents"]],
                        "backup": {**found["backup"], "at": at and stamp(at)}})
 
@@ -2531,7 +2535,7 @@ def _archive_waiting(req: Request) -> Response:
         merged = None if doc_lead._unfit(data) else doc_lead.taken(name, one, data.decode(), text)[0]
         if merged is not None and doc_lead._unfit(merged.encode()):      # the two together are too long, say
             merged = None
-        return _json(200, {"id": pid, "at": stamp(one["at"]), "why": one["why"], "reason": one["reason"],
+        return _json(200, {"id": pid, "at": stamp(one["at"]), "why": one["why"], "reason": one["reason"], "by": one["by"],
                            "text": data[:docs.MAX_BYTES].decode(errors="replace"), "cut": len(data) > docs.MAX_BYTES,
                            "can_accept": merged is not None, "now": text or "",
                            "sha": doc_lead.seen(sha, merged or ""), "taken": merged})
@@ -2610,6 +2614,31 @@ def _archive_folder(req: Request) -> Response:
     with _archive_refusals():
         added = archive.keep_folder(n, _str(data, "folder", ""), keep)
         return _json(200, {"added": added, "folders": archive.folders(n)})
+
+
+def _archive_section(req: Request) -> Response:
+    """POST: a new section (title), another name for one (id, title), or one without documents away (id, delete: true)."""
+    from . import archive_access
+    data = _body(req)
+    with _archive_refusals():
+        if data.get("delete") is True:
+            archive_access.delete_section(_str(data, "id", ""))
+            return _said("The section is gone.")
+        if ident := _str(data, "id", ""):
+            archive_access.rename_section(ident, _str(data, "title", ""))
+            return _json(200, {"id": ident})
+        return _json(200, {"id": archive_access.create_section(_str(data, "title", ""))})
+
+
+def _archive_move(req: Request) -> Response:
+    """GET: who would gain and lose a document in another section. POST, with the token of that: move it."""
+    from . import archive_access
+    with _archive_refusals():
+        if req.method == "GET":
+            return _json(200, archive_access.move_preview(req.query.get("id", ""), req.query.get("section", "")))
+        data = _body(req)
+        archive_access.move(_str(data, "id", ""), _str(data, "section", ""), _str(data, "token", ""))
+        return _said("Moved.")
 
 
 def _seen_sha(data: dict) -> str:
@@ -4687,7 +4716,8 @@ GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", 
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
                 "event_threads_quiet": set(), "location": set(), "ask_first": set(), "allowance": {"what"}, "printing": set(), "printer": {"what"}, "apple_reminders": {"what", "all"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(), "browser_act": set(),
-                "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"}}
+                "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"},
+                "archive": {"what", "all", "level"}}
 GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "docs": "gdocs", "chat": "gchat", "meetings": "meetings"}
 
 
@@ -4713,6 +4743,16 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         if (what := _text(data, "what", 4096)) == "off":   # the CLI's word for removing every folder, never a grant
             raise Refusal(400, "bad_request", "what is a folder's path (\"off\" is not one).")
         return [["share", n, what]]
+    if grant == "archive":   # one section (what: its id), or (all: true) every one, later ones too
+        every = data.get("all") is True
+        if every == ("what" in data) or action == "grant" and data.get("level") not in ("read", "propose", "write") \
+                or action == "revoke" and "level" in data:
+            raise Refusal(400, "bad_request", "archive takes what (a section's id) or all: true, and to grant level: read, "
+                                              "propose or write.")
+        what = "all" if every else _text(data, "what", 60)
+        if not every and not what.startswith("sec_"):
+            raise Refusal(400, "bad_request", "what is a section's id.")
+        return [["archive", "access", n, what, data["level"] if action == "grant" else "off"]]
     if grant == "browser":
         return []
     if grant == "claude":
@@ -5762,6 +5802,8 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/archive/add", {"POST": _archive_add}),
     (r"/archive/folder", {"POST": _archive_folder}),
     (r"/archive/waiting", {"GET": _archive_waiting}),
+    (r"/archive/section", {"POST": _archive_section}),
+    (r"/archive/move", {"GET": _archive_move, "POST": _archive_move}),
     (r"/archive/change", {"POST": _archive_change}),
     (r"/search/docs", {"GET": _search_docs}),
     (rf"/docs/{N}", {"GET": _docs}),
