@@ -173,8 +173,12 @@ def leave_unscrubbed(name: str, since: datetime, marks: dict[str, int]) -> None:
 def unscrubbed(name: str) -> list[tuple[Path, datetime, dict[str, int]]]:
     out = []
     for path in sorted((_locks() / f"{name}.unscrubbed").glob("*.json")):
-        left = json.loads(path.read_text())
-        out.append((path, datetime.fromisoformat(left["since"]), left["marks"]))
+        try:
+            left = json.loads(path.read_text())
+            out.append((path, datetime.fromisoformat(left["since"]), dict(left["marks"])))
+        except (OSError, ValueError, KeyError, TypeError) as e:      # empty after a power cut: from the very beginning then
+            log(f"{name}: {path.name} does not say from where to look for secrets, so all is looked at: {type(e).__name__}: {e}")
+            out.append((path, datetime(2000, 1, 1), {}))
     return out
 
 

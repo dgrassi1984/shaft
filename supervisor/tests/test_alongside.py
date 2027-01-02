@@ -714,6 +714,18 @@ class SettleBesideTest(unittest.TestCase):
                 self.assertNotIn("hunter2", self.committed())
                 self.assertEqual("restored it" in self.committed(), bool(rewritten))
 
+    def test_a_record_that_cannot_be_read_means_all_is_looked_at_and_stops_no_other(self):
+        """Bug guarded (pre-gate review): one empty file, after a power cut, kept all the others from being read for good."""
+        folder = runner.SUP_DIR / "locks/kiln.unscrubbed"
+        for broken in ("", "[]", '{"since": "2027"}', '{"since": 5, "marks": {}}', '{"since": "2027-01-02", "marks": 3}'):
+            with self.subTest(broken), mock.patch("supervisor.redact.scrub_mind") as scrub:
+                alongside.leave_unscrubbed("kiln", datetime.now(), {"memory/journal.md": 4})
+                (folder / "0-1.json").write_text(broken)
+                self.assertEqual(len(alongside.unscrubbed("kiln")), 2)
+                runner._scrub_mind("kiln", self.root, {"started": datetime.now(), "marks": {"memory/journal.md": 9}})
+                self.assertEqual(scrub.call_args.args[2:4], (datetime(2000, 1, 1), {}))
+                self.assertEqual(alongside.unscrubbed("kiln"), [])            # once
+
     def test_a_full_disk_as_a_cycle_says_where_it_began_does_not_end_it(self):
         """Bug guarded (Codex review): beside a conversation already open, the cycle ended before it was launched."""
         along = alongside.Alongside("kiln", mock.Mock())
