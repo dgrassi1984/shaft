@@ -112,6 +112,14 @@ struct SetupAPITests {
         #expect(request.timeout >= 450)                 // kill (≤150 s) then delete (≤300 s) on the server
     }
 
+    @Test func deletingWithUnsavedDocumentsSendsTheConfirmationToken() async throws {
+        let server = StubServer { _ in .json(200, Self.fixture("instance-delete")) }
+        _ = try await server.client.deleteInstance("wisp", unsaved: "0123456789abcdef")
+        let request = try #require(server.requests.first)
+        #expect((request.method, request.path) == ("POST", "/app/v1/instances/wisp/delete"))
+        #expect(request.json as? [String: String] == ["confirm": "wisp", "unsaved": "0123456789abcdef"])
+    }
+
     @Test func accessIsReadAndGrantedWithOnlyItsFields() async throws {
         let server = StubServer { _ in .json(200, Self.fixture("access")) }
         let read = try await server.client.access("wisp")

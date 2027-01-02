@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "In the archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nell'archivio"
+          }
+        }
+      }
+    },
     "In the text": {
       "localizations": {
         "it": {

@@ -746,6 +746,15 @@ shaft waits <name> [close <id>]
 shaft docs <name> [show PATH | set PATH --file F --expect-sha SHA]
 shaft docs <name> rm PATH --expect-sha SHA
 shaft docs <name> comments [PATH] [--sync]
+shaft archive [list]
+shaft archive add <name> PATH
+shaft archive folder <name> [FOLDER] [--off]
+shaft archive show|versions ID [N]
+shaft archive trash|untrash ID
+shaft archive delete ID --yes
+shaft archive moved ID PATH
+shaft archive backup|backups|check
+shaft archive restore BACKUP --yes
 shaft config <name> [set KEY=VALUE…|unset KEY…] [--expect KEY=VALUE] [--expect-unset KEY]
 shaft drive <name> [set --file F|remove] --expect-sha SHA
 shaft drive <name> proposals
@@ -765,7 +774,7 @@ shaft resume [name]
 shaft check [name]
 shaft list
 shaft kill <name> [--wait S]
-shaft delete <name> [--yes] [--no-archive]
+shaft delete <name> [--yes [--unsaved TOKEN]] [--no-archive]
 ```
 
 `shaft top` opens the terminal panel. Its tabs cover overview, instances, judges, trials, benchmarks,
@@ -795,6 +804,14 @@ starts this command after a live cycle, and reading Work in the app can start it
 expected SHA; use `none` for a new document. The next instance run commits the change. Deletion retains
 comment threads. `comments --sync` rewrites the read-only `notes/comments/PATH` copy from the supervisor
 store.
+
+`shaft archive` is the document archive ([architecture](architecture.md#the-document-archive)): documents kept with
+all their versions and comments after their file or their instance is gone. `add` prints the document's id, which the
+other verbs take. `folder` keeps a folder of `notes/docs/` (all of it without FOLDER): its documents enter now and new
+ones by themselves, until `--off`. `versions ID N` prints that version. `delete` works only from the trash. `moved`
+says which file a document continues in. `check` reads all of the archive back. `restore` puts a file listed by
+`backups` in the archive's place, without the documents deleted for good since, keeps what was there in
+`.supervisor/archive/before/` for four weeks, and then takes in again what the documents' histories still have.
 
 `shaft config` edits instance configuration in one write and commit. Expected values prevent concurrent edits
 from being overwritten. `shaft settings` lists supervisor settings with their source and default, or edits
@@ -837,7 +854,11 @@ the live log and the gzip archives. It
 refuses active instances; kill first. It asks for the name unless `--yes` is set. By default it archives the
 mind store, branch bundle, supervisor records, purged shared-record rows, and instance folder in
 `.supervisor/deleted/<name>-<stamp>.tar.gz`, with `RESTORE.md`. The folder excludes `.git`, `.venv`, `.uv`,
-`.tmp`, and `__pycache__`; the provenance and episode indexes are removed and can be rebuilt from the archived episodes. The Telegram bot token is excluded; instance-owned secrets in the folder are included. `--no-archive` skips this archive. The name can then be reused.
+`.tmp`, and `__pycache__`; the provenance and episode indexes are removed and can be rebuilt from the archived episodes. The Telegram bot token is excluded; instance-owned secrets in the folder are included. `--no-archive` skips this archive.
+Its documents in the document archive stay there with their last text. When the archive keeps some of its documents, the
+command first lists every one that is not in it or not up to date there, with why, before it asks for the name. With
+`--yes` it refuses instead and prints a token: `--unsaved TOKEN` agrees to lose just what that list names. A refused
+delete leaves the instance as it was. The name can then be reused.
 
 Operator pauses lasting `SHAFT_PAUSE_ALERT_HOURS` (default 3, 0 = off) appear in `shaft alerts`, `shaft top`
 and the web overview. Each has a stable `pause:<name>:<since>` id and the resume command; a global pause names

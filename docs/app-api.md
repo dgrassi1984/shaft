@@ -514,13 +514,21 @@ with the current `rev` in the error object. Refused changes return `409 refused`
 ### 3.3 `POST /app/v1/instances/<n>/delete`
 
 Requires a paired bearer on loopback. A tailnet request for a known instance returns `403 local_only`.
-An unknown instance returns `404 not_found`. The JSON body must be exactly `{"confirm": "<n>"}`, with the
-instance name the operator typed. Any other body returns `400 bad_request` with
+An unknown instance returns `404 not_found`. The JSON body is `{"confirm": "<n>"}`, with the
+instance name the operator typed, and optionally `unsaved` (below). Any other body returns `400 bad_request` with
 "Type the instance's name to delete it."
+
+When the document archive (§10.15) keeps documents of the instance and others would be lost, or are not up to date there,
+nothing is stopped or deleted and the server returns `409 unsaved_documents`. Its error object also has
+`documents` (`[{path, why}]`, every one of them) and `token`. Show the list; on a second, explicit confirmation send
+the same body with `unsaved` set to that token. It agrees to that list only: if the list changed meanwhile, the answer is
+`409 unsaved_documents` again, with the new one. The message tells the operator of an app that cannot show the list to
+update it and try again.
 
 The server runs `shaft kill <n> --wait 120` to pause the instance and stop its work, then runs
 `shaft delete <n> --yes`. If either command fails, the server returns `409 refused` with the command's last
-output line or its timeout message. Deletion always keeps an archive with `RESTORE.md` inside.
+output line or its timeout message. After a refused delete the instance is paused only if it was before. Deletion always
+keeps an archive with `RESTORE.md` inside.
 
 Success returns `200` with `{"deleted": "<n>", "archive": str or null}`. `archive` is the archive's path relative to the
 project (`.supervisor/deleted/<n>-<stamp>.tar.gz`, with a suffix such as `-2` before `.tar.gz` on a name collision).
@@ -1829,6 +1837,7 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 | `dir` | str | `"notes/docs"` |
 | `max_bytes` | int | 262144: a larger document can only be downloaded (§10.3) |
 | `can_rename` | bool | true: the operator can name a document (§10.5.3); absent from an older server |
+| `archive` | object | `{"docs": {"<path>": "<document id>"}, "folders": [path]}`: which of these documents are in the archive (§10.15) and which folders are kept (`""` is all of `notes/docs/`); `null` when the archive cannot be read now; absent from an older server. Offer the archive only when it is there |
 | `docs` | list | `{path, title, bytes, mtime, sha, too_big, open_comments, in_chat, comments_rev, favorite, pinned, changed}` |
 | `path` | str | |
 | `title` | str | the operator's name, else the file name with its extension; absent on an older server |
@@ -2077,7 +2086,7 @@ instance hears of it as of any edit, and it makes a version. A thread left with 
 refused` when one was already decided the other way, or its text has changed. `409 stale` when the instance kept writing
 the document meanwhile: read it again.
 
-### 10.14 `GET /app/v1/search/docs?q=<text>[&instance=<n>][&limit=<1..100>]`
+### 10.14 `GET /app/v1/search/docs?q=<text>[&instance=<n>][&limit=<1..100>][&archive=1]`
 
 Searches the shown text of every instance's documents, including paused and sleeping instances, or of
 `instance` alone. It runs locally on
@@ -2100,6 +2109,57 @@ whitespace as the editor's Find does.
 
 `400 bad_request` covers a trimmed query outside 2 to 200 characters or a limit outside 1 to 100 (default 50).
 An unknown `instance` is `404 no_instance`. Older servers return `404 not_found`.
+
+With `archive=1` the results also hold the documents only the archive (§10.15) still has: those out of its trash whose
+file, or whose instance, is gone. Each has `"archive": "<id>"` besides the fields above: open it with
+`GET /app/v1/archive/doc`, never by `instance` and `path`, which may be another document by now. `mtime` is when its last
+version was made. With `instance`, a deleted instance that had the same name is left out. An archive that cannot be read
+counts as one `skipped`. Older servers ignore the parameter.
+
+### 10.15 The document archive
+
+The documents the operator keeps, with every version and comment, whatever later happens to their file or their
+instance. Only the operator sees it: no instance can. For now the file in `notes/docs/` decides and the archive follows
+it, so an archived document is read here and edited where it always was. An older server answers `404 not_found`.
+Every route answers `503 archive_unavailable` when the archive cannot be opened or written, with what to do.
+
+**`GET /app/v1/archive`** → `{"documents": [document], "sections": [{id, title, instance}], "folders": {"<n>": [path]},
+"backup": {at, kept, bytes}}`, the last changed first. `instance` in a section is null once its instance was deleted.
+`backup.at` is the last good backup's time or null, `kept` how many there are, `bytes` the archive's size.
+
+A `document`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | str | `doc_…`, its own for good |
+| `section` | str | the section it is in, one per instance |
+| `title` | str | as shown in its instance's documents |
+| `instance`, `path` | str | the file it comes from. The instance may be gone, or be another one of the same name: use `file` |
+| `file` | str | `there`; `gone` (the file was deleted or moved); `deleted` (its instance was deleted) |
+| `moved_to` | str or null | with `gone`: a file with the same text that is not in the archive. Offer `moved` below |
+| `problem` | str or null | why its latest changes are not in, to show as it is |
+| `trashed` | str or null | since when it is in the trash. Show these apart |
+| `added`, `at` | str | when it entered; when its last version was made |
+| `by` | str | who made the last version: `operator` or the instance |
+| `sha`, `bytes`, `versions`, `open_comments` | | of the last version; how many versions; how many open threads |
+
+**`GET /app/v1/archive/doc?id=<id>`** → the document with `text` and `threads` (as §10.2), to read only.
+
+**`GET /app/v1/archive/versions?id=<id>`** and **`GET /app/v1/archive/version?id=<id>&n=<version id>`** → as the two
+routes of §10.7 Versions, with every version there ever was since it entered.
+
+**`POST /app/v1/archive/add`** `{"instance", "path"}` → `{"id"}`. With all its versions and comments; one already in
+keeps its id, and comes out of the trash. `409 refused` for a file over 256 KB or not UTF-8.
+
+**`POST /app/v1/archive/folder`** `{"instance", "folder", "keep": bool}` → `{"added": int, "folders": [path]}`. Kept:
+every document in it enters now, and each new one by itself about two minutes after it was last written. Not kept: what
+is in stays in.
+
+**`POST /app/v1/archive/change`** `{"id", "action"}` → `{"said": str}`. `trash`: it stops following its file.
+`untrash`: it catches up. `delete`, only from the trash: for good, with every version; backups made before still have
+it until they expire, within four weeks when a backup succeeds every night. `moved`, with `"path"`: it follows that file of its instance from now on.
+
+`404 not_found` for an unknown id, version, document or instance.
 
 ### 10.7 `GET /app/v1/artifacts/<n>`
 

@@ -1389,8 +1389,9 @@ public struct DocsList: Codable, Sendable, Equatable {
     public var maxBytes: Int
     public var docs: [DocEntry]
     public var canRename = false
+    public var archive: DocumentArchiveMembership? = nil
 
-    private enum CodingKeys: String, CodingKey { case dir, maxBytes, docs, canRename }
+    private enum CodingKeys: String, CodingKey { case dir, maxBytes, docs, canRename, archive }
 }
 
 extension DocsList {
@@ -1400,6 +1401,7 @@ extension DocsList {
         maxBytes = try c.decode(Int.self, forKey: .maxBytes)
         docs = try c.decode([DocEntry].self, forKey: .docs)
         canRename = try c.decodeIfPresent(Bool.self, forKey: .canRename) ?? false
+        archive = try c.decodeIfPresent(DocumentArchiveMembership.self, forKey: .archive)
     }
 }
 
@@ -2259,6 +2261,9 @@ public struct ServerError: Codable, Sendable, Equatable {
     public var state: DeckState? = nil
     /// An operator Google account's way out of this refusal, when it has one.
     public var fix: GoogleFix? = nil
+    /// The confirmation token and document list for an `unsaved_documents` refusal.
+    public var token: String? = nil
+    public var documents: [UnsavedDocument]? = nil
 
     public init(code: String, message: String, sha: String? = nil, diff: String? = nil, version: String? = nil) {
         self.code = code
@@ -2267,6 +2272,11 @@ public struct ServerError: Codable, Sendable, Equatable {
         self.diff = diff
         self.version = version
     }
+}
+
+public struct UnsavedDocument: Codable, Sendable, Equatable {
+    public var path: String
+    public var why: String
 }
 
 // MARK: - Cycles (§16)

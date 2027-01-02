@@ -158,6 +158,8 @@ def cmd_new(name: str, source: str | None, seed: bool = False, as_json: bool = F
     made = []        # the pause files this call created, removed again if the creation fails before any worktree exists
     from . import notices
     notices.baseline(name)
+    from . import archive
+    archive.forget_generation(name)     # what the archive keeps of an earlier instance of this name stays apart
     try:
         if paused:     # before the worktree exists: the scheduler finds an instance by its `shaft` folder
             made = [f for f in (SUP_DIR / f"paused-{name}", SUP_DIR / f"first-reply-{name}") if not f.exists()]
@@ -219,9 +221,24 @@ def cmd_new(name: str, source: str | None, seed: bool = False, as_json: bool = F
     return 0
 
 
-def cmd_delete(name: str, yes: bool, keep_archive: bool) -> int:
-    """`shaft delete`: the confirmation, then delete.delete."""
-    from . import delete
+def cmd_delete(name: str, yes: bool, keep_archive: bool, unsaved: str = "") -> int:
+    """`shaft delete`: the confirmation, then delete.delete. What the document archive does not have is listed first, and
+    with --yes only the token of that very list (--unsaved) agrees to it."""
+    from . import archive, delete
+    try:
+        left = archive.unsaved(name) if core.NAME_RE.match(name) else []
+    except archive.Refused as e:
+        print(f"not deleted: {e}", file=sys.stderr)
+        return 2
+    if left and not (yes and unsaved == archive.token(left)):
+        print("Not in the document archive, or not up to date there:", file=sys.stderr)
+        for d in left:
+            print(f"  {d['path']}: {d['why']}", file=sys.stderr)
+        if yes:
+            print(f"not deleted: {archive.Unsaved(name, left)}. To delete {name} all the same: "
+                  f"shaft delete {name} --yes --unsaved {archive.token(left)}", file=sys.stderr)
+            return 2
+        unsaved = archive.token(left)
     if not yes:
         if not sys.stdin.isatty():
             print(f"deleting {name} needs a confirmation: run it in a terminal, or add --yes", file=sys.stderr)
@@ -239,7 +256,7 @@ def cmd_delete(name: str, yes: bool, keep_archive: bool) -> int:
             print(f"\nnot deleted (you typed {typed!r}, not {name})", file=sys.stderr)
             return 1
     try:
-        return delete.delete(name, keep_archive=keep_archive)
+        return delete.delete(name, keep_archive=keep_archive, unsaved=unsaved)
     except delete.Refused as e:
         print(f"not deleted: {e}", file=sys.stderr)
         return 2
@@ -3062,6 +3079,14 @@ def _main(argv: list[str]) -> int:
     p.add_argument("--file")
     p.add_argument("--expect-sha")
     p.add_argument("--sync", action="store_true")
+    p = sub.add_parser("archive", help="the document archive: list; add INSTANCE PATH; folder INSTANCE [FOLDER] [--off] (new "
+                                       "documents there enter by themselves); show ID; versions ID [N]; trash, untrash or "
+                                       "delete ID; moved ID PATH; backup; backups; check; restore BACKUP")
+    p.add_argument("action", nargs="?", choices=["list", "add", "folder", "show", "versions", "trash", "untrash", "delete",
+                                                 "moved", "backup", "backups", "check", "restore"])
+    p.add_argument("args", nargs="*")
+    p.add_argument("--off", action="store_true")
+    p.add_argument("--yes", action="store_true")
     p = sub.add_parser("cycle", help="start one cycle of an idle instance now, including one in a quiet conversation, "
                                      "detached (as shaft top's c and the web UI do); refused if it is paused or already awake")
     p.add_argument("name")
@@ -3351,6 +3376,8 @@ def _main(argv: list[str]) -> int:
     p.add_argument("name")
     p.add_argument("--yes", action="store_true", help="no question (otherwise you type its name to confirm)")
     p.add_argument("--no-archive", action="store_true", help="keep no archive: its mind is gone for good")
+    p.add_argument("--unsaved", default="", metavar="TOKEN", help="with --yes: delete it although the documents listed by "
+                   "the refusal that gave this token are not in the document archive, or not up to date there")
     p = sub.add_parser("limits", help="show the wake interval and show or set the daily cloud and consult caps "
                                       "for an instance ('off' restores the default cap)")
     p.add_argument("name", nargs="?")
@@ -3723,6 +3750,9 @@ def _dispatch(args, parser) -> int:
     if args.cmd == "docs":
         from . import docs
         return docs.command(args.name, args.action, args.path, args.file, args.expect_sha, sync=args.sync)
+    if args.cmd == "archive":
+        from . import archive
+        return archive.command(args.action, args.args, off=args.off, yes=args.yes)
     if args.cmd == "cycle":
         instance_root(args.name)
         try:
@@ -4137,7 +4167,7 @@ def _dispatch(args, parser) -> int:
             instance_root(args.name)   # says which instances there are
         return kill.kill(args.name, args.wait)
     if args.cmd == "delete":
-        return cmd_delete(args.name, args.yes, not args.no_archive)
+        return cmd_delete(args.name, args.yes, not args.no_archive, args.unsaved)
     if args.cmd in ("pause", "resume"):
         if args.name:
             instance_root(args.name)

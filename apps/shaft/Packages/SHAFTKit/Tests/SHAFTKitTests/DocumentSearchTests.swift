@@ -17,10 +17,12 @@ struct DocumentSearchTests {
         #expect(request.path == "/app/v1/search/docs")
         #expect(request.method == "GET")
         #expect(request.query("q") == "A+B perché")
+        #expect(request.query("archive") == "1")
         #expect(request.query("limit") == nil)
         #expect(request.header("Authorization") == server.credential.bearer)
         #expect(response.q == "A+B perché" && response.total == 88 && response.skipped == 4)
         let hit = try #require(response.results.first)
+        #expect(hit.archive == nil)
         #expect(hit.id == "example/doc:Plans/page.md" && hit.folder == "Plans")
         #expect(hit.title == "A page" && hit.pin.title == hit.title && hit.pin.version == "sha1")
         #expect(hit.mtime == SHAFTJSON.parseStamp("2026-12-20T12:00:00Z"))
@@ -28,6 +30,22 @@ struct DocumentSearchTests {
         #expect(hit.passages == [DocumentSearchPassage(before: "Read ", match: "A+B perché", after: " here.", occurrence: 2)])
         let data = try SHAFTJSON.encoder().encode(response)
         #expect(try SHAFTJSON.decoder().decode(DocumentSearchResponse.self, from: data) == response)
+    }
+
+    @Test func archivedAndLiveHitsForTheSameDocumentHaveDistinctIDs() throws {
+        let json = #"""
+        {"q":"text","total":2,"results":[
+        {"instance":"example","path":"Plans/page.md","mtime":"2026-12-20T12:00:00Z","matches":1,"passages":[]},
+        {"instance":"example","path":"Plans/page.md","mtime":"2026-12-20T12:00:00Z","matches":1,"passages":[],"archive":"doc_example"}]}
+        """#
+        let response = try SHAFTJSON.decoder().decode(DocumentSearchResponse.self, from: Data(json.utf8))
+        let live = try #require(response.results.first)
+        let archived = try #require(response.results.last)
+        #expect(live.pin.id == archived.pin.id)
+        #expect(live.id == live.pin.id)
+        #expect(archived.archive == "doc_example")
+        #expect(archived.id == "doc_example")
+        #expect(live.id != archived.id)
     }
 
     @Test func absentPresentationFieldsUseSiblingDefaults() throws {
@@ -111,6 +129,7 @@ struct DocumentSearchTests {
         #expect(store.state == .searching && store.previous == nil)
         await narrowed.value
         #expect(server.requests.map { $0.query("instance") } == [nil, nil, "example"])
+        #expect(server.requests.map { $0.query("archive") } == ["1", "1", "1"])
     }
 
     @Test func anInstanceDeletedMeanwhileDoesNotTurnTheSearchOff() async throws {

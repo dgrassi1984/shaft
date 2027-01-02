@@ -10,14 +10,18 @@ versions are in doc_history.
 from __future__ import annotations
 
 import difflib
+import fcntl
 import hashlib
 import os
 import re
 import stat
 import sys
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
-from . import display_names, order
+from . import core, display_names, order
 from .core import TooBig, UnsafePath, _read_upto, config_lock, contained, instance_root, log, open_beneath, read_beneath, safe_write_bytes
 
 DIR = "notes/docs"
@@ -177,6 +181,11 @@ def _merge_parts(base: list[str], theirs: list[str], mine: list[str], dropped: l
 
 def read(name: str, path: str) -> tuple[str | None, str]:
     """(its text, or None when there is no such document; its sha256, "none" then)."""
+    data, digest = read_bytes(name, path)
+    return None if data is None else data.decode(errors="replace"), digest
+
+
+def read_bytes(name: str, path: str) -> tuple[bytes | None, str]:
     rel = _rel(path)
     p = _path(name, rel)
     if p.is_symlink() or not p.is_file():
@@ -188,7 +197,7 @@ def read(name: str, path: str) -> tuple[str | None, str]:
                       f"{_kb(MAX_BYTES)})") from None
     except (UnsafePath, FileNotFoundError):
         return None, "none"
-    return data.decode(errors="replace"), sha(data)
+    return data, sha(data)
 
 
 def sharing_source(name: str, path: str, since=None, *, metadata_only=False):
@@ -357,7 +366,56 @@ def changed(before: dict[str, str], after: dict[str, str]) -> list[dict]:
     return [{"path": p, "created": p not in before} for p in sorted(after) if before.get(p) != after[p]]
 
 
+_going: ContextVar[str] = ContextVar("the instance this thread is deleting", default="")
+
+
+def _going_lock(name: str) -> Path:
+    return core.SUP_DIR / "locks" / "docs.going" / name            # no instance has a dot in its name
+
+
+@contextmanager
+def going(name: str, wait: float = 10):
+    """Held while an instance is deleted: from its last copy on, what the operator writes there would only be lost."""
+    _going_lock(name).parent.mkdir(parents=True, exist_ok=True)
+    with _going_lock(name).open("a") as f:
+        until = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise Refused(f"something is being written in {name}'s documents: try again in a moment") from None
+                time.sleep(0.02)
+        mine = _going.set(name)
+        try:
+            yield
+        finally:
+            _going.reset(mine)
+
+
+@contextmanager
+def staying(name: str):
+    """Around the operator's write to an instance's documents or comments: Refused while it is being deleted."""
+    if _going.get() == name:
+        yield
+        return
+    _going_lock(name).parent.mkdir(parents=True, exist_ok=True)
+    with _going_lock(name).open("a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused(f"{name} is being deleted") from None
+        yield
+
+
 def write(name: str, path: str, text: str, expect_sha: str) -> dict:
+    """The operator's edit, as _write_held does it, unless the instance is being deleted."""
+    with staying(name):
+        return _write_held(name, path, text, expect_sha)
+
+
+def _write_held(name: str, path: str, text: str, expect_sha: str) -> dict:
     """The operator's edit: written only if the document is still what they saw ("none": it must not exist yet)."""
     rel = _rel(path)
     data = text.replace("\r\n", "\n").encode()
@@ -366,15 +424,16 @@ def write(name: str, path: str, text: str, expect_sha: str) -> dict:
     from . import doc_history
     p = _path(name, rel, create=True)
     with config_lock(p), doc_history.lock(name, rel):
-        old, now = read(name, rel)
+        before, now = read_bytes(name, rel)
+        old = None if before is None else before.decode(errors="replace")
         if now != expect_sha:
             raise Refused(f"{DIR}/{rel} changed since you looked" if expect_sha != "none" else f"{DIR}/{rel} exists already")
         try:
             safe_write_bytes(instance_root(name), f"{DIR}/{rel}", data)
         except (UnsafePath, OSError) as e:
             raise Refused(f"{DIR}/{rel}: {e}") from None
-        if old is not None:                           # what they replace, if it was never seen
-            doc_history.record_best_effort(name, rel, old, now, name)
+        if before is not None:                        # what they replace, if it was never seen
+            doc_history.record_best_effort(name, rel, before, now, name)
         doc_history.record_best_effort(name, rel, data.decode(), sha(data), "operator")
     doc_history.follow_comments(name, rel)
     log(f"{name}: {DIR}/{rel} {'created' if old is None else 'edited'} by the operator")
@@ -387,7 +446,8 @@ def remove(name: str, path: str, expect_sha: str) -> dict:
     rel = _rel(path)
     p = _path(name, rel)
     with config_lock(p), doc_history.lock(name, rel):
-        old, now = read(name, rel)
+        before, now = read_bytes(name, rel)
+        old = None if before is None else before.decode(errors="replace")
         if old is None:
             raise Refused(f"{DIR}/{rel} is not there (any more)")
         if now != expect_sha:
@@ -401,7 +461,7 @@ def remove(name: str, path: str, expect_sha: str) -> dict:
                 os.close(fd)
         except (UnsafePath, OSError) as e:
             raise Refused(f"{DIR}/{rel}: {e}") from None
-        doc_history.record_best_effort(name, rel, old, now, name)
+        doc_history.record_best_effort(name, rel, before, now, name)
         doc_history.record_best_effort(name, rel, None, "none", "operator")
     doc_history.follow_comments(name, rel)
     log(f"{name}: {DIR}/{rel} deleted by the operator")

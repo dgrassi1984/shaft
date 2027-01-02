@@ -355,6 +355,38 @@ a notification title; the app fetches message text over the tailnet. Device noti
 holds do not prevent inbox delivery. See [web and API](web-and-api.md) for pairing,
 interfaces, and notification setup, and `supervisor/apns.py` for native push delivery.
 
+### The document archive
+
+`supervisor/archive.py` keeps the documents the operator chose, or those of a folder they keep, in one SQLite file,
+`.supervisor/archive/archive.db`. Only that module opens it, and only the operator reads it: there is no broker tool.
+
+The instance's file still decides. `doc_history` records each version, and the archive copies from there every version,
+comment and shown name: on each scheduler turn, before a document is shown, and before history drops a version. If the
+archive cannot be written, history keeps its versions until it can. Each document is brought up to date in one
+transaction, so a crash leaves nothing half done and the next pass does it again. One process at a time takes documents
+in (`_intake`), from reading their files to the commit, so nothing older lands on something newer. A save that would
+drop old versions waits for it half a second at most, and otherwise drops none.
+
+A document has an id of its own. Its binding names a file of one *generation* of an instance
+(`.supervisor/generations/<name>`, made when the first document is archived and removed after the instance's folder). A
+new instance that reuses a name therefore has none of the old one's documents. `shaft delete` first refuses
+while anything would be lost that it cannot take in, unless the operator agreed to that very list (`unsaved`, which only
+reads), then takes the rest in and marks the generation as being deleted before it removes anything. From its last copy on, the operator's own writes to that
+instance's documents and comments are refused (`docs.going`). Resuming the instance or deleting it again takes the mark
+off. A file that disappears leaves its document; one that holds its last text, or did since, is offered as the place it
+moved to. Comments follow their file, and one goes only when its file says it was deleted: a comments file that was lost and began
+again takes none away.
+
+Documents deleted for good are remembered in the archive (`tombstone`) and beside it (`archive/deleted`, ids and digests
+only), so a backup put back does not bring them back, even when the archive itself was lost.
+
+The file uses the rollback journal with `synchronous=EXTRA` and `fullfsync`. A newer schema is only read. Once the archive
+has held something (`started`), a missing or empty file is an error, never a new archive. After 03:00 the scheduler starts `shaft archive backup`:
+SQLite's online copy, every version read back and compared with its SHA-256, then a rename. It keeps the last of each of
+7 days and of each of 4 weeks. The operator is notified when the last good one is over three days old, when the
+archive cannot be used, and past 5 GB. Backups are on the same disk: Time Machine or another copy of `.supervisor/`
+protects against losing it.
+
 ## Measuring improvement and autonomy
 
 ### Goal families and kept changes

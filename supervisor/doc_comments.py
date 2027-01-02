@@ -150,6 +150,19 @@ def _path(name: str) -> Path:
 @contextlib.contextmanager
 def _store(name: str, write: bool = False):
     path = _path(name)
+    if write:
+        try:
+            with docs.staying(name), _store_held(path, name, True) as store:
+                yield store
+        except docs.Refused as e:
+            raise Refused(str(e)) from None
+        return
+    with _store_held(path, name, False) as store:
+        yield store
+
+
+@contextlib.contextmanager
+def _store_held(path: Path, name: str, write: bool):
     with _locks_lock:
         lock = _locks.setdefault(str(path), threading.Lock())
     with lock, core.config_lock(path):
@@ -729,6 +742,7 @@ def delete(name: str, pid: str) -> None:
         tid, thread, post = _find(store, pid)
         _unsent(post)
         thread["posts"].remove(post)
+        store.setdefault("gone", []).append(pid)             # for the archive: absence alone proves nothing
         if not thread["posts"]:
             del store["threads"][tid]
 
@@ -1032,6 +1046,22 @@ def take_notices(name: str) -> list[str]:
 def put_back_notices(name: str, notices: list[str]) -> None:
     with _store(name, True) as store:
         store["notices"] = list(notices) + store["notices"]
+
+
+def stored(name: str) -> tuple[int, dict[str, dict[str, dict]], set[str]] | None:
+    """For the archive: (the number the next thread gets, every thread just as it is kept as {document: {thread id:
+    thread}}, the ids of the deleted posts). Without the lock: the file is replaced whole. None
+    when there is no file."""
+    try:
+        store = json.loads(_path(name).read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise Refused(f"cannot read comments: {e}") from None
+    out: dict[str, dict[str, dict]] = {}
+    for tid, t in store["threads"].items():
+        out.setdefault(t["doc"], {})[tid] = t
+    return store["next"], out, set(store.get("gone", []))
 
 
 def threads(name: str, doc: str | None = None) -> list[dict]:

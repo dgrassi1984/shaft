@@ -74,7 +74,8 @@ class PagesTest(WebTest):
 class DrawerChromeTest(PagesTest):
     def test_document_chrome_uses_the_display_path(self):
         with mock.patch("supervisor.docs.listing", return_value=[]), \
-                mock.patch("supervisor.docs.read", return_value=("# Plan", "version")):
+                mock.patch("supervisor.docs.read", return_value=("# Plan", "version")), \
+                mock.patch("supervisor.docs.read_bytes", return_value=(b"# Plan", "version")):
             page = self.has("/i/wisp/chat?doc=plans/example.md", 'data-drawer-docs', 'data-drawer-artifacts',
                             'title="Documents and artifacts"', 'data-confirm="Delete plans/example.md?"')
         self.assertNotIn('Documents (notes/docs/)', page)

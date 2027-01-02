@@ -705,6 +705,7 @@ private struct DeleteInstanceSheet: View {
     @State private var typed = ""
     @State private var running = false
     @State private var failure: String?
+    @State private var unsaved: (token: String, documents: [UnsavedDocument])?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s12) {
@@ -717,7 +718,9 @@ private struct DeleteInstanceSheet: View {
             TextField("Type \(name) to confirm", text: $typed)
                 .textFieldStyle(.roundedBorder)
                 .disabled(running)
-                .onSubmit(delete)
+                .onSubmit {
+                    if unsaved == nil { delete() }
+                }
             if running {
                 HStack(spacing: Design.Space.s8) {
                     ProgressView().controlSize(.small)
@@ -728,14 +731,35 @@ private struct DeleteInstanceSheet: View {
                 Text(failure).foregroundStyle(Color.danger).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let unsaved {
+                Text("These documents are not in the archive, or not up to date there. They will be lost:",
+                     tableName: "DocumentArchive")
+                    .fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Design.Space.s8) {
+                        ForEach(unsaved.documents.indices, id: \.self) { index in
+                            let document = unsaved.documents[index]
+                            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                                Text(verbatim: document.path).font(.headline)
+                                Text(verbatim: document.why).foregroundStyle(Color.textSecondary)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                }
+                .frame(maxHeight: 180)
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(running)
-                Button("Delete", role: .destructive, action: delete)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(typed != name || running)
+                Button(role: .destructive, action: delete) {
+                    if unsaved != nil { Text("Delete All the Same", tableName: "DocumentArchive") } else { Text("Delete") }
+                }
+                .keyboardShortcut(unsaved == nil ? .defaultAction : nil)
+                .disabled(typed != name || running)
             }
         }
         .padding(Design.Space.s24)
@@ -749,17 +773,23 @@ private struct DeleteInstanceSheet: View {
         failure = nil
         Task {
             do {
-                let answer = try await keys.localClient().deleteInstance(name)
+                let answer = try await keys.localClient().deleteInstance(name, unsaved: unsaved?.token)
                 done(answer.archive.map { String(localized: "Deleted \(answer.deleted). Archive: \($0)") }
                      ?? String(localized: "Deleted \(answer.deleted)."))
                 dismiss()
             } catch {
                 let api = APIError.from(error)
-                // A server from before the route says "Nothing at …" (404 not_found, as for an unknown instance,
-                // which says "No instance named …").
-                failure = api?.status == 404 && api?.message.hasPrefix("No instance named") != true
-                    ? String(localized: "This needs a newer SHAFT server: update it from Settings → Server.")
-                    : api?.message ?? error.localizedDescription
+                if case .server(409, let refusal)? = api, refusal.code == "unsaved_documents",
+                   let token = refusal.token, let documents = refusal.documents {
+                    unsaved = (token, documents)
+                } else {
+                    unsaved = nil
+                    // A server from before the route says "Nothing at …" (404 not_found, as for an unknown instance,
+                    // which says "No instance named …").
+                    failure = api?.status == 404 && api?.message.hasPrefix("No instance named") != true
+                        ? String(localized: "This needs a newer SHAFT server: update it from Settings → Server.")
+                        : api?.message ?? error.localizedDescription
+                }
             }
             running = false
         }

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import quote
 
 from . import actions
 from .web_pages import Html, h, join
@@ -180,10 +181,20 @@ def _run(verb: str, form: dict, snap: dict, names: list[str], services: list[str
     if verb == "delete":
         if form.get("confirm", "").strip() != name:
             raise Refused(f"not deleted: type {name} to confirm")
-        from . import kill
+        from . import archive, kill
         if left := kill.running(name):
             raise Refused(f"{name} is busy ({'; '.join(left)}): kill it first")
-        actions.run_detached(["delete", name, "--yes"], who=WHO)
+        try:
+            unsaved = archive.unsaved(name)
+        except archive.Refused as e:
+            raise Refused(str(e)) from None
+        args = ["delete", name, "--yes"]
+        if unsaved:
+            pending = archive.Unsaved(name, unsaved)
+            if form.get("unsaved") != pending.token:
+                raise Refused(f"{pending}. See {_unsaved_url(name)} for the list.")
+            args += ["--unsaved", pending.token]
+        actions.run_detached(args, who=WHO)
         return 200, (f"deleting {name}: it is archived to .supervisor/deleted/ and removed; it leaves the list when "
                      f"done (output in .supervisor/{actions.log_name(WHO)})")
     if verb == "sleep":
@@ -285,6 +296,29 @@ def _update_question(name: str) -> tuple[str, str]:
     return hit[1]
 
 
+def delete_button(name: str, disabled: str = "", unsaved: str = "") -> Html:
+    fields = {"name": name}
+    if unsaved:
+        fields["unsaved"] = unsaved
+    return button("delete", "Delete all the same" if unsaved else "Delete…", actions.DELETE_QUESTION.format(name=name),
+                  fields, disabled, cls="danger", typed=name, after="home")
+
+
+def _unsaved_url(name: str) -> str:
+    return f"/archive/unsaved?instance={quote(name, safe='')}"
+
+
+def _delete_control(name: str, state: str) -> Html:
+    from . import archive
+    if state not in DELETABLE:
+        return delete_button(name, disabled=f"{name} is {state} — kill it first")
+    try:
+        kept = archive.keeps(name)
+    except archive.Refused:
+        kept = True
+    return h('<a href="{url}">Delete…</a>', url=_unsaved_url(name)) if kept else delete_button(name)
+
+
 def instance_buttons(i: dict, delete: bool = False, kill: bool = True, split: bool = False):
     """The instance actions of the overview and the instance page (TUI keys c, p, s, u, K); `delete`: also Delete…
     (TUI D) — on the instance's own page only. Kill and Delete come last, apart (.dangerzone): beside Pause on every
@@ -306,9 +340,7 @@ def instance_buttons(i: dict, delete: bool = False, kill: bool = True, split: bo
            button("update", "Update", question, {"name": name}, nothing)]
     danger = [button("kill", "Kill", a.KILL_QUESTION.format(name=name), {"name": name}, cls="danger")] if kill else []
     if delete:
-        danger.append(button("delete", "Delete…", a.DELETE_QUESTION.format(name=name), {"name": name},
-                          "" if state in DELETABLE else f"{name} is {state} — kill it first", cls="danger",
-                          typed=name, after="home"))
+        danger.append(_delete_control(name, state))
     zone = h('<div class="actions dangerzone">{d}</div>', d=join(danger)) if danger else Html("")
     main = h('<div class="actions">{b}</div>', b=join(out))
     return (main, zone) if split else join([main, zone])

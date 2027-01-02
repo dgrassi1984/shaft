@@ -83,7 +83,7 @@ def own_files(name: str) -> list[Path]:
              *(s / "work" / f"{name}{suffix}" for suffix in (".json", ".lock", ".file.lock", ".draft.lock")),
              s / "waits" / f"{name}.json", s / "waits" / f"{name}.lock",
              s / "web" / "thread-order" / f"{name}.json",
-             s / "web" / "deck-notices" / name, s / "web" / "doc-history" / name, s / "tools" / f"{name}.json",
+             s / "web" / "deck-notices" / name, s / "web" / "doc-history" / name, s / "generations" / name, s / "tools" / f"{name}.json",
              s / "instance-notices" / f"{name}.json",
              s / "baselines" / f"{name}.json", s / "baselines" / f"{name}.files",
              s / "judgments" / f"{name}-anchoring.jsonl", s / "expectations" / f"{name}.jsonl",
@@ -385,6 +385,7 @@ class Found:
     files: list[Path] = field(default_factory=list)
     edits: list[tuple[Edit, list]] = field(default_factory=list)
     token: bool = False
+    archived: int = 0             # its documents in the archive, which stay (supervisor/archive.py)
 
     def anything(self) -> bool:
         return bool(self.folder or self.branch or self.mind or self.files or self.edits or self.token)
@@ -404,12 +405,22 @@ class Found:
             out.append(f"{rows} row(s)/entr(y/ies) in {len(self.edits)} shared file(s)")
         if self.token:
             out.append("its Telegram bot token")
+        if self.archived:
+            out.append(f"not its {self.archived} document(s) in the archive, which stay there")
         return out
 
 
 def find(name: str) -> Found:
     with logs.maintenance(SUP_DIR / "broker.log") if SUP_DIR.is_dir() else nullcontext():
         return _find(name)
+
+
+def _archived(name: str) -> int:
+    from . import archive as documents
+    try:
+        return documents.count(name)
+    except documents.Refused:              # settle() refuses the delete and says why
+        return 0
 
 
 def _find(name: str) -> Found:
@@ -419,7 +430,7 @@ def _find(name: str) -> Found:
     store = mind.store(name)
     edits = [(e, taken) for e in shared_edits(name) if (taken := _edit(e, apply=False))]
     return Found(name, folder if folder.exists() or folder.is_symlink() else None, branch,
-                 store if store.exists() else None, own_files(name), edits, _env_has(_env_key(name)))
+                 store if store.exists() else None, own_files(name), edits, _env_has(_env_key(name)), _archived(name))
 
 
 def archive(f: Found, stamp: str) -> Path:
@@ -496,9 +507,10 @@ Its Telegram bot token is not here: `shaft telegram token {name}` sets one again
 """
 
 
-def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
-    """Remove the instance (refusals raise Refused). The caller has asked for the confirmation."""
-    from . import browser, doc_search, kill, mind, pinned_cards, telegram, work
+def delete(name: str, *, keep_archive: bool = True, unsaved: str = "", say=print) -> int:
+    """Remove the instance (refusals raise Refused). The caller has asked for the confirmation. `unsaved`: the token of
+    the list of documents missing from the document archive that the operator agreed to lose (documents.unsaved)."""
+    from . import archive as documents, browser, core, doc_search, docs, kill, mind, pinned_cards, telegram, work
     from .runner import Busy, end_warm, run_lock
     if not NAME_RE.match(name) or name == "operator":
         raise Refused(f"not an instance name: {name!r}")
@@ -515,15 +527,28 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
     unsearched = None
     try:
         broker_log = SUP_DIR / "broker.log"
-        with run_lock(name, wait=False, kind="delete"), logs.maintenance(broker_log):
+        with run_lock(name, wait=False, kind="delete"), docs.going(name), logs.maintenance(broker_log):
             logs.discard_staging(broker_log)
+            try:                  # its last changes, before anything of it is listed or goes
+                documents.settle(name, unsaved)
+            except documents.Refused as e:
+                raise Refused(f"{name} was not deleted: {e}") from None
             found = _find(name)   # keep rotation out between collecting rows for the backup and purging them
             if not found.anything():
                 raise Refused(f"no instance named {name!r}, it was just deleted")
+            was_paused = core.paused_alone(name)
             set_paused(name, True, reason="a delete")
             own_accounts = bool(found.folder and (found.folder / "secrets").exists())
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            where = archive(found, stamp) if keep_archive else None
+            try:
+                where = archive(found, stamp) if keep_archive else None
+                documents.retire(name, unsaved)   # nothing of it has gone yet; from here the archive no longer follows it
+            except BaseException as e:
+                if not was_paused:
+                    set_paused(name, False, reason="a delete that did not go through")
+                if isinstance(e, documents.Refused):
+                    raise Refused(f"{name} was not deleted: {e}") from None
+                raise
             log(f"delete {name} by operator: " + ", ".join(found.describe())
                 + (f"; archived to {_shown(where)}" if where else "; no archive (--no-archive)"))
             if found.folder:
@@ -543,6 +568,8 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
             for p in found.files:
                 if p.parent == SUP_DIR / "work":
                     continue  # The filing process may still be returning from a model call.
+                if p.parent == SUP_DIR / "generations":
+                    continue  # Last: stopped before its folder went and resumed, it is still the archive's instance.
                 if p.parent == SUP_DIR / "web" / "cards":
                     with pinned_cards.store_lock(p.parent):
                         _remove(p)
@@ -556,6 +583,9 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
             work.forget(name)
             if found.mind:
                 shutil.rmtree(found.mind)
+            documents.forget_generation(name)
+    except docs.Refused as e:
+        raise Refused(f"{name} was not deleted: {e}") from None
     except Busy:
         raise Refused(f"{name} was just taken by a run: shaft kill {name} first") from None
     (SUP_DIR / "locks" / f"{name}.lock").unlink(missing_ok=True)

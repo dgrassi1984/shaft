@@ -393,12 +393,12 @@ class PanelKeys(unittest.TestCase):
         self.assertEqual(self.ran, [["detached", "kill", "shaft"]])
 
     def test_delete_wants_the_name_typed_on_the_instance_tab(self):
-        from supervisor import kill
+        from supervisor import archive, kill
         ui, snap = top.UI(), _snap()
         self.keys(ui, snap, "D")                                     # not from the overview
         self.assertIsNone(ui.overlay)
         ui = top.UI(tab="instance")
-        with mock.patch.object(kill, "running", return_value=[]):
+        with mock.patch.object(kill, "running", return_value=[]), mock.patch.object(archive, "unsaved", return_value=[]):
             self.keys(ui, snap, "D", "s", "h", "a", "f", "enter")    # a typo
             self.assertIn("not deleted", ui.flash)
             self.assertEqual(self.ran, [])
@@ -408,6 +408,20 @@ class PanelKeys(unittest.TestCase):
         self.keys(ui, snap, "D")
         self.assertIsNone(ui.overlay)
         self.assertIn("kill it first", ui.flash)
+
+    def test_delete_reports_unsaved_documents_or_archive_refusal(self):
+        from supervisor import archive, kill
+        ui, snap = top.UI(tab="instance", inst=1), _snap(states=("idle", "idle"))
+        rows = [{"path": "draft.md", "why": "is not in the archive", "sha": "abc"}]
+        with mock.patch.object(kill, "running", return_value=[]), mock.patch.object(archive, "unsaved", return_value=rows) as unsaved:
+            self.keys(ui, snap, "D", *"wisp", "enter")
+            self.assertIn("1 document of wisp is not in the archive, or not up to date there", ui.flash)
+            self.assertIn("Run shaft delete wisp in a terminal to list them.", ui.flash)
+            unsaved.assert_called_once_with("wisp")
+            unsaved.side_effect = archive.Refused("Could not check the archive.")
+            self.keys(ui, snap, "D", *"wisp", "enter")
+            self.assertEqual(ui.flash, "Could not check the archive.")
+        self.assertEqual(self.ran, [])
 
     def test_sleep_when_idle_or_in_conversation(self):
         ui, snap = top.UI(inst=1), _snap()                           # wisp is in a cycle

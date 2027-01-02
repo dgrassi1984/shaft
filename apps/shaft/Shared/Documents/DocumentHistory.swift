@@ -4,8 +4,20 @@ import SwiftUI
 struct DocumentHistory: View {
     private enum Preview: Hashable { case document, changes }
 
-    let path: String
-    let docs: DocumentsStore
+    private enum Source {
+        case live(path: String, docs: DocumentsStore)
+        case archive(id: String, client: APIClient)
+    }
+
+    private let source: Source
+
+    init(path: String, docs: DocumentsStore) {
+        source = .live(path: path, docs: docs)
+    }
+
+    init(archiveID: String, client: APIClient) {
+        source = .archive(id: archiveID, client: client)
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var versions: [DocumentVersion]?
@@ -76,7 +88,7 @@ struct DocumentHistory: View {
                     }
                     .id(detail.version.id)
                     .readingTextSize()
-                    if versionsRead.confirmed, detail.version.id != versions?.first?.id {
+                    if case .live(_, let docs) = source, versionsRead.confirmed, detail.version.id != versions?.first?.id {
                         Button("Restore this version", role: .destructive) { confirming = true }
                             .disabled(restoring || docs.loading)
                     }
@@ -169,7 +181,11 @@ struct DocumentHistory: View {
 
     private func loadVersions() async {
         do {
-            let rows = try await docs.versions(path: path)
+            let rows: [DocumentVersion]
+            switch source {
+            case .live(let path, let docs): rows = try await docs.versions(path: path)
+            case .archive(let id, let client): rows = try await client.archiveVersions(id).versions
+            }
             guard !Task.isCancelled else { return }
             versions = rows
             selected = rows.first?.id
@@ -186,7 +202,7 @@ struct DocumentHistory: View {
         beforeProblem = nil
         guard let selected else { return }
         do {
-            let version = try await docs.version(path: path, id: selected)
+            let version = try await loadVersion(selected)
             guard !Task.isCancelled, self.selected == selected else { return }
             let before = version.first ? nil : await textBefore(selected)
             guard !Task.isCancelled, self.selected == selected else { return }
@@ -215,15 +231,22 @@ struct DocumentHistory: View {
             return nil
         }
         do {
-            return try await docs.version(path: path, id: versions[at + 1].id).text
+            return try await loadVersion(versions[at + 1].id).text
         } catch {
             if !Task.isCancelled, selected == id { beforeProblem = APIError.from(error)?.message }
             return nil
         }
     }
 
+    private func loadVersion(_ version: Int) async throws -> DocumentVersionDetail {
+        switch source {
+        case .live(let path, let docs): try await docs.version(path: path, id: version)
+        case .archive(let id, let client): try await client.archiveVersion(id, version: version)
+        }
+    }
+
     private func restore() {
-        guard !restoring, let current = versions?.first, let selected,
+        guard case .live(let path, let docs) = source, !restoring, let current = versions?.first, let selected,
               selected != current.id, detail?.version.id == selected else { return }
         restoring = true
         restoreProblem = nil

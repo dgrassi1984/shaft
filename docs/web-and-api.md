@@ -718,6 +718,11 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   "Actions may already have run. Send it again anyway?" and then sends a new message: the failed try stays in view
   and in the conversation, since what it ran may matter. Interjected and attachment-only requests have no one message
   to send again, so they get only the links.
+- **Archive** in the sidebar keeps documents with their versions and comments, even after the file or instance is
+  gone. In Documents, choose **Add to the archive** on an open document or keep the folder to add its documents
+  and have new ones enter by themselves. Read copies and their history in Archive. Edit the live file in Documents.
+  The archive shows its size and last good backup. You can take a document out of the trash or delete it for good.
+  Backups made before keep it until they expire, normally within four weeks.
 - **Documents**: a Markdown file an instance writes under its `notes/docs/` shows beside the chat, live, as it writes
   it; a reply's documents are cards under it. The drawer shows a vertical list with each entry's size (1.5 KB, exact
   bytes on hover), modified time (14:32 today, 4 Mar 14:32 this year, a date before), changed marks and comment
@@ -757,7 +762,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Select a version to read its Markdown. **Changes** shows its diff against the previous version. **Restore this
   version** asks before saving an older version as the current document. If the file changed since you opened the
   version, the restore is refused once: restore again to replace it, or go back to read the latest version.
-  The search index keeps a copy of the shown document text on this Mac in
+  Search also finds the documents only the archive still has, and opens them there. Deleting one for good takes its text
+  out of the index too. The search index keeps a copy of the shown document text on this Mac in
   `.supervisor/web/doc-search/index.sqlite3` and can be safely deleted when the server is stopped.
   On the Mac, documents, artifacts and meetings open in **tabs** of the main window; the first tab is always the chat.
   A click on a link, a card or a comment's chip opens a tab, or goes to the one already open on it; ⌘-click opens it
@@ -1033,7 +1039,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
 - **Kill** (last and apart from the other actions: in the ⋯ menu and on Summary; not on the overview's cards) pauses the instance and stops what it runs
   now, as `shaft kill`. **Delete…** is on its Summary page only, enabled once it runs nothing: you type its name to
   confirm (the server checks it again), it runs `shaft delete <name> --yes` with the archive, and the page goes back
-  to the overview (kill and delete).
+  to the overview (kill and delete). For an instance with archived documents it opens a page first, which lists the
+  documents that are not in the archive or not up to date there, with why; only its own button agrees to lose them.
 - Settings and Config saves update only the saved row, including its next save's comparison value. Use the default,
   Unset, Drive saves and removal, and Access switches update their control in place too. Other rows keep unsaved
   edits. Adding a Config key adds its editable row. A save still refuses a value changed by another writer.

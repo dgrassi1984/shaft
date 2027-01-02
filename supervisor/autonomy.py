@@ -918,6 +918,8 @@ def serve(poll_s: int = 30) -> int:
         delivery.tick(instance_names(), lambda n: not updating(n, children) and f"wake {n}" not in children
                       and not _awake(n))
         contacts.tick()
+        from . import archive
+        archive.tick(children, _start)
         if not (SUP_DIR / "paused").exists():
             st, now = _state(), datetime.now()
             _batteries(children, now, sleep_due(now, st))

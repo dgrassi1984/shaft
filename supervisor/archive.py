@@ -1,0 +1,1388 @@
+"""The document archive: documents the operator keeps, with every version and comment, whatever happens to the instance
+that wrote them. For the operator alone: no instance can read, list or count anything here.
+
+For now the instance's file decides and the archive follows it. doc_history already records every version of a document;
+the archive takes each one from there before history drops it. A document therefore outlives its file, its instance and
+the 100 versions history keeps.
+
+One SQLite file, .supervisor/archive/archive.db, which only this module opens. A document has an id of its own, never
+made from its name or path. Its `binding` says which file it follows: a path of one *generation* of an instance. Names can
+be used again after a delete, generations cannot (.supervisor/generations/<name>), so a new instance with an old name
+never touches the old one's documents.
+
+Every night the file is copied to archive/backups/, and a copy counts only after all of it was read back.
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import sqlite3
+import sys
+import time
+import zlib
+from contextlib import closing, contextmanager, suppress
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from . import core, docs
+
+SCHEMA = 1
+DAILY, WEEKLY = 7, 4               # backups kept: the last of each of 7 days, and of each of 4 weeks
+BACKUP_HOUR = 3
+STALE = timedelta(days=3)          # with no good backup for this long, the operator is told
+BIG_BYTES = 5 * 1024 ** 3          # past this size the operator is told; nothing is ever thinned out
+DETACHED = "deleting "             # before the id in .supervisor/generations/<name>: a delete has begun
+CALM_S = 120                       # a new file in a kept folder enters once it has been left alone this long
+
+_TABLES = (
+    "CREATE TABLE section (id TEXT PRIMARY KEY, title TEXT NOT NULL, instance TEXT NOT NULL, generation TEXT NOT NULL UNIQUE)",
+    """CREATE TABLE document (id TEXT PRIMARY KEY, section TEXT NOT NULL REFERENCES section(id), title TEXT NOT NULL,
+       added TEXT NOT NULL, trashed TEXT)""",
+    "CREATE TABLE blob (sha TEXT PRIMARY KEY, bytes INTEGER NOT NULL, data BLOB NOT NULL)",
+    # legacy: the version's id in doc_history, which comments point at; epoch: history began again at 1, or the file moved
+    """CREATE TABLE revision (id TEXT PRIMARY KEY, doc TEXT NOT NULL REFERENCES document(id), n INTEGER NOT NULL,
+       epoch INTEGER NOT NULL, legacy INTEGER NOT NULL, sha TEXT REFERENCES blob(sha), author TEXT NOT NULL,
+       at TEXT NOT NULL, added INTEGER NOT NULL, removed INTEGER NOT NULL, UNIQUE (doc, n), UNIQUE (doc, epoch, legacy))""",
+    "CREATE INDEX revision_sha ON revision(sha)",
+    """CREATE TABLE binding (doc TEXT PRIMARY KEY REFERENCES document(id), instance TEXT NOT NULL, generation TEXT NOT NULL,
+       path TEXT NOT NULL, epoch INTEGER NOT NULL DEFAULT 1, legacy INTEGER NOT NULL DEFAULT 0,
+       problem TEXT NOT NULL DEFAULT '', UNIQUE (generation, path))""",
+    """CREATE TABLE comment (doc TEXT NOT NULL REFERENCES document(id), tid TEXT NOT NULL, path TEXT NOT NULL,
+       body TEXT NOT NULL, PRIMARY KEY (doc, tid, path))""",
+    "CREATE TABLE folder (generation TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (generation, path))",
+    # deleted for good while its folder is kept: it must not come back by itself. A digest, so no name is left behind
+    "CREATE TABLE excluded (generation TEXT NOT NULL, path_sha TEXT NOT NULL, PRIMARY KEY (generation, path_sha))",
+    "CREATE TABLE tombstone (id TEXT PRIMARY KEY, at TEXT NOT NULL)",
+)
+
+
+class Refused(Exception):
+    pass
+
+
+class Missing(Refused):
+    pass
+
+
+class Unfit(Refused):
+    """This text never can enter: only another one."""
+
+
+class Unsaved(Refused):
+    """An instance cannot be deleted yet: `documents` would be lost, and the operator has not agreed to that list."""
+
+    def __init__(self, name: str, documents: list[dict]):
+        self.documents, self.token = documents, token(documents)
+        n = len(documents)
+        super().__init__(f"{n} document{'s' if n > 1 else ''} of {name} {'are' if n > 1 else 'is'} not in the archive, or not "
+                         "up to date there")
+
+
+class Unavailable(Refused):
+    """The archive itself cannot be opened or written."""
+
+
+class Busy(Unavailable):
+    """It can be again in a moment."""
+
+
+def _root() -> Path:
+    return core.SUP_DIR / "archive"
+
+
+def _path() -> Path:
+    return _root() / "archive.db"
+
+
+def _backups() -> Path:
+    return _root() / "backups"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _id(prefix: str) -> str:
+    """A UUIDv7: in the order they were made, and never to be guessed from what they name."""
+    value = (time.time_ns() // 1_000_000) << 80 | 7 << 76 | secrets.randbits(12) << 64 | 2 << 62 | secrets.randbits(62)
+    h = f"{value:032x}"
+    return f"{prefix}_{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
+
+
+def _log(message: str) -> None:
+    """Never in a line that begins with an instance's name: its `record` tool gives it those."""
+    with suppress(OSError):
+        core.log(message)
+
+
+# -- the file ---------------------------------------------------------------------------------------------------------
+@contextmanager
+def _locked(file: str, how: int, wait: float, busy: str):
+    """`wait`: for how many seconds at most, then Busy: a save or the scheduler never waits for long."""
+    _root().mkdir(mode=0o700, parents=True, exist_ok=True)
+    _root().chmod(0o700)
+    with (_root() / file).open("a") as f:
+        until = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(f, how | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise Busy(busy) from None
+                time.sleep(0.02)
+        yield
+
+
+def _held(how: int):
+    """Shared by everyone who has the file open, exclusive for replacing it with a backup."""
+    return _locked("lock", how, 600 if how == fcntl.LOCK_EX else 1,
+                   "a backup of the archive is being put back: try again in a moment")
+
+
+def _intake(wait: float = 5):
+    """Held from reading a document's file, history and comments until they are in the archive: what was read earlier never
+    lands on what was read later, nor after the document was trashed or its instance deleted. Taken after
+    doc_history.lock, never before it."""
+    return _locked("intake", fcntl.LOCK_EX, wait, "the archive is taking in other changes: try again in a moment")
+
+
+def _mark() -> Path:
+    """There once the archive holds something: a missing file is then a lost one, not a new one."""
+    return _root() / "started"
+
+
+def _set_mark() -> None:
+    if not _mark().exists():
+        _mark().touch(mode=0o600)
+        _sync_folder(_root())
+
+
+def _filled() -> bool:
+    return _path().exists() and _path().stat().st_size > 0
+
+
+def _started() -> bool:
+    return _mark().exists() or _filled()
+
+
+def _open(path: Path) -> sqlite3.Connection:
+    db = sqlite3.connect(path, timeout=10, isolation_level=None)
+    try:
+        for name, value, held in (("journal_mode", "DELETE", "delete"), ("synchronous", "EXTRA", 3), ("fullfsync", "ON", 1),
+                                  ("foreign_keys", "ON", 1), ("secure_delete", "ON", 1)):
+            db.execute(f"PRAGMA {name}={value}")
+            if (got := db.execute(f"PRAGMA {name}").fetchone()[0]) != held:
+                raise Unavailable(f"the archive could not be opened safely ({name} is {got})")
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+@contextmanager
+def _nothing():
+    with closing(sqlite3.connect(":memory:")) as db:
+        for table in _TABLES:
+            db.execute(table)
+        yield db
+
+
+@contextmanager
+def _db(write: bool = False):
+    """One transaction on the archive. Reading one that was never started finds it empty and makes nothing."""
+    path = _path()
+    if not write and not _started():
+        with _nothing() as db:
+            yield db
+        return
+    try:
+        with _held(fcntl.LOCK_SH):
+            empty = not _filled()
+            if empty and _mark().exists():    # never a fresh, empty archive in the place of a lost one
+                raise Unavailable("the archive's file is gone or empty: " + (
+                    "put a backup back (`shaft archive backups`)" if _kept() else
+                    "there is no backup; to begin a new archive, delete .supervisor/archive/started"))
+            if empty:
+                os.close(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600))
+            with closing(_open(path)) as db:
+                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                try:
+                    version, = db.execute("PRAGMA user_version").fetchone()
+                    fresh = version == 0 and not _mark().exists() and not db.execute("SELECT 1 FROM sqlite_master").fetchone()
+                    if fresh and not write:                      # its first write was stopped: it is still to begin
+                        with _nothing() as none:
+                            yield none
+                        db.execute("ROLLBACK")
+                        return
+                    if fresh:
+                        for table in _TABLES:
+                            db.execute(table)
+                        db.execute(f"PRAGMA user_version={SCHEMA}")
+                    elif version == 0 or version > SCHEMA and write:
+                        raise Unavailable("the archive was written by a newer SHAFT: this one only reads it" if version
+                                          else "the archive's file is damaged: see `shaft archive backups`")
+                    yield db
+                    db.execute("COMMIT")
+                    _set_mark()                                  # also when who made the archive was stopped before this
+                except BaseException:
+                    if db.in_transaction:
+                        db.execute("ROLLBACK")
+                    raise
+    except (sqlite3.Error, OSError) as e:
+        locked = getattr(e, "sqlite_errorcode", 0) & 255 == sqlite3.SQLITE_BUSY
+        raise (Busy if locked else Unavailable)(f"the archive cannot be used: {e}") from e
+
+
+# -- which instance ---------------------------------------------------------------------------------------------------
+def _generation_path(name: str) -> Path:
+    if not core.NAME_RE.match(name):
+        raise Refused(f"not an instance name: {name!r}")
+    return core.SUP_DIR / "generations" / name
+
+
+def generation(name: str) -> str:
+    """The id of the instance that has this name now, "" when it was given none (nothing of it was ever archived) or is
+    being deleted."""
+    found = _generation_file(name)
+    return "" if found.startswith(DETACHED) else found
+
+
+def _generation_file(name: str) -> str:
+    try:
+        return _generation_path(name).read_text().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def _attach(name: str) -> None:
+    """A delete that was stopped is begun again, or its instance goes on after all: its documents follow it again."""
+    if _generation_file(name).startswith(DETACHED):
+        with _intake():
+            if (found := _generation_file(name)).startswith(DETACHED):
+                _write_generation(name, found.removeprefix(DETACHED))
+
+
+def forget_generation(name: str) -> None:
+    """A new instance is about to be made: what the archive keeps under this name belongs to an earlier one."""
+    path = _generation_path(name)
+    if path.exists():
+        path.unlink()
+
+
+def _write_generation(name: str, value: str) -> str:
+    path = _generation_path(name)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_name(f".{name}.{secrets.token_hex(6)}")
+    try:
+        with tmp.open("x") as f:
+            f.write(value)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return value
+
+
+def _need_generation(name: str) -> str:
+    core.instance_root(name)
+    _attach(name)
+    with core.config_lock(_generation_path(name)):
+        return generation(name) or _write_generation(name, _id("gen"))
+
+
+# -- taking versions in -----------------------------------------------------------------------------------------------
+_taken: dict[str, tuple] = {}      # document -> what its history, comments and name looked like when last taken in
+_comments: dict[str, tuple] = {}   # instance -> (its comments file's stamp, what doc_comments.stored gave)
+_refused: dict[tuple, str] = {}    # a file of a kept folder that never can enter as it is -> its version
+_told: dict[tuple, str] = {}       # ... and why one did not this time: said once in the log, and tried again
+
+
+def _stamp(path: Path) -> tuple | None:
+    try:
+        st = path.stat()
+    except (FileNotFoundError, NotADirectoryError):              # any other error is not knowing: never "nothing there"
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_size
+
+
+def _looks(name: str, rel: str, title: str) -> tuple:
+    from . import doc_comments, doc_history
+    return (_stamp(_path())[:1] if _path().exists() else None, name, rel, title, _stamp(docs._path(name, rel)),
+            _stamp(doc_history._folder(name, rel) / "index.jsonl"), _stamp(doc_comments._path(name)))
+
+
+def _threads(name: str, rel: str) -> dict[str, str] | None:
+    """A document's threads as they are kept, packed, by id; None when the instance has no comments file."""
+    from . import doc_comments
+    stamp = _stamp(doc_comments._path(name))                     # before the read: a newer file is read again next time
+    if stamp is None:
+        return None
+    if (hit := _comments.get(name)) is None or hit[0] != stamp:
+        hit = _comments[name] = (stamp, doc_comments.stored(name))
+    if hit[1] is None:
+        return None
+    return {tid: json.dumps(t, ensure_ascii=False) for tid, t in hit[1][1].get(rel, {}).items()}
+
+
+def _posts(body: str) -> set[str]:
+    return {p["pid"] for p in json.loads(body)["posts"]}
+
+
+def _other_comments(name: str, kept: dict[str, str]) -> bool:
+    """Whether the comments file read last is not the one these threads came from: it was lost and began again at c1, so
+    its numbers are others'."""
+    following, by_doc, gone = _comments[name][1]
+    now = {tid: gone | {p["pid"] for p in t["posts"]} for threads in by_doc.values() for tid, t in threads.items()}
+    return any(int(tid[1:]) >= following or tid in now and not now[tid] & _posts(body) for tid, body in kept.items())
+
+
+def _versions(name: str, rel: str, epoch: int, last: int, seen: tuple | None) -> tuple[int, list[tuple], str]:
+    """The versions in doc_history after the one taken last, `seen` as (sha, when) (() when that is not to be checked):
+    (their epoch, [(row, (sha, size, its packed bytes) or None for a deletion)], what is wrong with them)."""
+    from . import doc_history
+    for attempt in range(3):
+        rows = doc_history.rows(name, rel)
+        if last and rows and seen != ():
+            same = next((r for r in rows if r["id"] == last), None)
+            if not (rows[0]["id"] > last or same and seen and same["at"] == seen[1] and seen[0] in (
+                    same["sha"], _blob_sha(name, rel, same["sha"]))):
+                epoch, last = epoch + 1, 0                       # history was forgotten and began again at 1
+        out, problem = [], ""
+        try:
+            for row in rows:
+                if row["id"] <= last:
+                    continue
+                data = None
+                if row["sha"] != "none":
+                    data = (doc_history._folder(name, rel) / "blobs" / row["sha"]).read_bytes()
+                    if docs.sha(data) != row["sha"]:             # before 2027 history replaced a byte that is no text
+                        try:
+                            now = docs.raw(name, rel)
+                        except core.TooBig:
+                            now = None
+                        if docs.sha(now) == row["sha"]:
+                            data = now
+                        else:                                    # all there is of it: never skipped, or it would be lost
+                            problem = f"The version of {row['at']} is kept as its history had it, not as it was written."
+                out.append((row, None if data is None else (docs.sha(data), len(data), zlib.compress(data))))
+            return epoch, out, problem
+        except FileNotFoundError:                                # dropped by history meanwhile: its index moved on too
+            if attempt == 2:
+                raise
+    raise AssertionError
+
+
+def _blob_sha(name: str, rel: str, sha: str) -> str | None:
+    from . import doc_history
+    with suppress(OSError):
+        return docs.sha((doc_history._folder(name, rel) / "blobs" / sha).read_bytes())
+
+
+def _put(db, doc: str, epoch: int, rows: list[tuple]) -> None:
+    n, = db.execute("SELECT COALESCE(MAX(n), 0) FROM revision WHERE doc=?", (doc,)).fetchone()
+    for row, data in rows:
+        n += 1
+        if data is not None:
+            db.execute("INSERT OR IGNORE INTO blob VALUES (?, ?, ?)", data)
+        db.execute("INSERT INTO revision VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (_id("rev"), doc, n, epoch, row["id"], data and data[0], row["by"], row["at"], row["added"], row["removed"]))
+
+
+def _deleted_comments(name: str, rel: str, kept: dict[str, str]) -> set[str]:
+    """Those of these threads that the operator deleted, as their file says: one it merely does not have may be from a
+    file that was lost."""
+    _, by_doc, gone = _comments[name][1]
+    return {tid for tid, body in kept.items() if tid not in by_doc.get(rel, {}) and gone & _posts(body)}
+
+
+def _put_comments(db, doc: str, rel: str, threads: dict[str, str] | None, deleted: set[str] = frozenset()) -> None:
+    """As they are now, without those the operator deleted."""
+    for tid, body in (threads or {}).items():
+        db.execute("INSERT INTO comment VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET body=excluded.body", (doc, tid, rel, body))
+    for tid in deleted:
+        db.execute("DELETE FROM comment WHERE doc=? AND tid=? AND path=?", (doc, tid, rel))
+
+
+def _take(name: str, gen: str, doc: str, rel: str, title: str | None = None, wait: float = 5) -> bool:
+    """Bring one document up to its file's history. All of it in one transaction: after a crash it is simply done again.
+    Whether the archive now has all that history has."""
+    with _intake(wait):
+        return _take_held(name, gen, doc, rel, title)
+
+
+def _take_held(name: str, gen: str, doc: str, rel: str, title: str | None = None) -> bool:
+    if generation(name) != gen:                                  # deleted, and perhaps another one has its name
+        return False
+    title = docs.shown_title(name, rel) if title is None else title
+    looks = _looks(name, rel, title)
+    if _taken.get(doc) == looks:
+        return True
+    with _db() as db:
+        row = db.execute("SELECT b.epoch, b.legacy, b.problem, d.title FROM binding b JOIN document d ON d.id=b.doc "
+                         "WHERE b.doc=? AND b.path=? AND d.trashed IS NULL", (doc, rel)).fetchone()
+        if row is None:
+            return False
+        cursor, had = row[:2], row[2:]
+        if title != had[1]:                                      # the caller's may be from before a later rename
+            title = docs.shown_title(name, rel)
+        seen = db.execute("SELECT COALESCE(sha, 'none'), at FROM revision WHERE doc=? AND epoch=? AND legacy=?", (doc, *cursor)).fetchone()
+        kept = dict(db.execute("SELECT tid, body FROM comment WHERE doc=? AND path=?", (doc, rel)).fetchall())
+    epoch, rows, problem = _versions(name, rel, *cursor, seen)
+    threads, now = _threads(name, rel), docs.digest(name, rel)
+    if other := threads is not None and _other_comments(name, kept):
+        kept = {}
+    there = now is not None
+    if now == "too-big":
+        problem = "Its file is over 256 KB now: this is the last version that was not."
+    elif not rows and had[0].startswith("The version of"):
+        problem = had[0]
+    has = (problem, title if there else had[1])
+    deleted = _deleted_comments(name, rel, kept) if threads is not None and there else set()
+    same = threads is None or threads.items() <= kept.items()
+    if rows or has != had or not same or other or deleted:       # a write is dear: never one document for another's comment
+        with _db(write=True) as db:
+            if db.execute("SELECT epoch, legacy FROM binding WHERE doc=? AND path=?", (doc, rel)).fetchone() != cursor:
+                return False                                     # a backup was put back meanwhile
+            _put(db, doc, epoch, rows)
+            if other:                                            # the earlier file's stay, out of the new one's way
+                db.execute("UPDATE comment SET path=? WHERE doc=? AND path=?", (f"{rel} {_id('before')}", doc, rel))
+            _put_comments(db, doc, rel, threads, deleted)
+            if rows:
+                db.execute("UPDATE binding SET epoch=?, legacy=? WHERE doc=?", (epoch, rows[-1][0]["id"], doc))
+            db.execute("UPDATE binding SET problem=? WHERE doc=?", (has[0], doc))
+            db.execute("UPDATE document SET title=? WHERE id=?", (has[1], doc))
+    _taken[doc] = looks
+    return True
+
+
+def may_drop(name: str, rel: str) -> bool:
+    """Before doc_history drops versions of a document: whether the archive has all it wants of them. Its caller holds
+    doc_history.lock. When the archive cannot be written the versions stay where they are."""
+    try:
+        if not _started() or not (gen := generation(name)):
+            return not _generation_file(name)                    # in a delete nothing is dropped: it may be stopped
+        with _db() as db:
+            row = db.execute("SELECT d.id, d.trashed FROM binding b JOIN document d ON d.id=b.doc "
+                             "WHERE b.generation=? AND b.path=?", (gen, rel)).fetchone()
+        return not row or bool(row[1]) or _take(name, gen, row[0], rel, wait=0.5)
+    except (Exception, SystemExit) as e:                         # noqa: BLE001: history goes on whatever happens here
+        _log(f"archive: versions of {name}/{docs.DIR}/{rel} wait for the archive: {type(e).__name__}: {e}")
+        return False
+
+
+def _in(folder: str, rel: str) -> bool:
+    return not folder or rel.startswith(folder + "/")
+
+
+def _path_sha(rel: str) -> str:
+    return hashlib.sha256(rel.encode()).hexdigest()
+
+
+def _missing(db, gen: str, listing: list[dict]) -> dict[str, str]:
+    """{a document whose file is gone: its last text}: a new file with that text was probably moved there."""
+    there = {d["path"] for d in listing}
+    return {doc: sha for doc, path, sha in db.execute(
+        "SELECT b.doc, b.path, (SELECT sha FROM revision WHERE doc=b.doc AND sha IS NOT NULL ORDER BY n DESC LIMIT 1) "
+        "FROM binding b JOIN document d ON d.id=b.doc WHERE b.generation=? AND d.trashed IS NULL", (gen,))
+        if path not in there and sha}
+
+
+def _moves(db, name: str, gen: str, listing: list[dict]) -> dict[str, str]:
+    """{document whose file is gone: where it probably is now}: a file that holds its last text, or did since then."""
+    from . import doc_history
+    if not (gone := _missing(db, gen, listing)):
+        return {}
+    bound = {p for p, in db.execute("SELECT path FROM binding WHERE generation=?", (gen,))}
+    taken = {d["sha"] for d in listing if d["path"] in bound}
+    free, out = [d for d in listing if d["path"] not in bound], {}
+    for doc, sha in gone.items():
+        if sha in taken:
+            continue
+        place = next((d["path"] for d in free if d["sha"] == sha and d["path"] not in out.values()), None)
+        if place is None:                                        # written again since it was moved
+            at = _head(db, doc)[3]
+            place = next((d["path"] for d in free if d["path"] not in out.values() and any(
+                r["sha"] == sha and r["at"] >= at for r in doc_history.rows(name, d["path"]))), None)
+        if place is not None:
+            out[doc] = place
+    return out
+
+
+def _enrol(name: str, gen: str, calm: float = CALM_S, failed: dict[str, str] | None = None) -> int:
+    """Take in the new files of the folders the operator keeps. `failed`: the instance is about to go, so nothing waits
+    for the operator to say where it came from, and it tells why a file could not enter."""
+    with _db() as db:
+        folders = [f for f, in db.execute("SELECT path FROM folder WHERE generation=?", (gen,))]
+        if not folders:
+            return 0
+        listing = docs.listing(name)
+        bound = {p for p, in db.execute("SELECT path FROM binding WHERE generation=?", (gen,))}
+        out = {p for p, in db.execute("SELECT path_sha FROM excluded WHERE generation=?", (gen,))}
+        moved = set(_moves(db, name, gen, listing).values()) if failed is None else set()
+    count = 0
+    for d in listing:
+        rel = d["path"]
+        if rel in bound or not any(_in(f, rel) for f in folders) or _path_sha(rel) in out or rel in moved \
+                or time.time() - d["mtime"] < calm or failed is None and _refused.get((gen, rel)) == d["sha"]:
+            continue
+        try:
+            count += bool(add(name, rel, _folder_of=gen))
+        except Unavailable:
+            raise
+        except (Exception, SystemExit) as e:                     # noqa: BLE001: one document never costs the others
+            if failed is not None:
+                failed[rel] = str(e).removeprefix(f"{docs.DIR}/{rel} ")
+                continue
+            if isinstance(e, Unfit):
+                _refused[gen, rel] = d["sha"]
+            elif _told.get((gen, rel)) == str(e):
+                continue
+            _told[gen, rel] = str(e)
+            _log(f"archive: {name}/{docs.DIR}/{rel} did not enter the archive: {e}")
+    return count
+
+
+def sync(name: str) -> None:
+    """Take in what this instance's archived documents have gained, and the new files of its kept folders."""
+    if not core.paused_alone(name):                              # a delete pauses it first, and resuming it ends one
+        _attach(name)
+    if not _started() or not (gen := generation(name)):
+        return
+    _enrol(name, gen)
+    with _db() as db:
+        rows = db.execute("SELECT b.doc, b.path FROM binding b JOIN document d ON d.id=b.doc "
+                          "WHERE b.generation=? AND d.trashed IS NULL", (gen,)).fetchall()
+    from . import display_names
+    names = display_names.names() if rows else {}
+    for doc, rel in rows:
+        try:
+            _take(name, gen, doc, rel, docs._shown_title(names, name, rel))
+        except Unavailable:
+            raise
+        except (Exception, SystemExit) as e:                     # noqa: BLE001: one document never costs the others
+            _problem(doc, f"Its latest changes could not be copied: {e}")
+            _log(f"archive: {name}/{docs.DIR}/{rel} was not copied to the archive: {type(e).__name__}: {e}")
+
+
+def _problem(doc: str, text: str) -> None:
+    with _db(write=True) as db:
+        db.execute("UPDATE binding SET problem=? WHERE doc=? AND problem<>?", (text, doc, text))
+
+
+def token(documents: list[dict]) -> str:
+    """Names one list of unsaved(): agreeing to it agrees to no other."""
+    return hashlib.sha256(json.dumps([[d[k] for k in ("path", "why", "sha")] for d in documents]).encode()).hexdigest()[:16]
+
+
+def unsaved(name: str) -> list[dict]:
+    """What deleting an instance now would lose, [{"path", "why", "sha"}]: the documents that are not in the archive, and
+    that the delete could not put there or bring up to date. Nothing for an instance of which the archive keeps nothing.
+    It only reads."""
+    gen = _generation_file(name).removeprefix(DETACHED)
+    if not _started() or not gen or not (core.INSTANCES / name).is_dir():
+        return []
+    why: dict[str, str] = {}
+    listing = docs._listing(name, unreadable=lambda rel, e: why.setdefault(rel, f"could not be read: {e}"))
+    with _db() as db:
+        bound = {rel: (doc, trashed, epoch, legacy, _head(db, doc)[1]) for doc, rel, trashed, epoch, legacy in db.execute(
+            "SELECT b.doc, b.path, d.trashed, b.epoch, b.legacy FROM binding b JOIN document d ON d.id=b.doc "
+            "WHERE b.generation=?", (gen,)).fetchall()}
+        kept = [f for f, in db.execute("SELECT path FROM folder WHERE generation=?", (gen,))]
+        out = {p for p, in db.execute("SELECT path_sha FROM excluded WHERE generation=?", (gen,))}
+        was = {doc: rel for rel, (doc, *_) in bound.items()}
+        origin = {place: was[doc] for doc, place in _moves(db, name, gen, listing).items()}
+    if not bound and not kept:
+        return []
+    shas = {d["path"]: d["sha"] for d in listing}
+    for rel in {*shas, *bound} - set(why):
+        doc, trashed, epoch, legacy, sha = bound.get(rel, (None, None, 1, 0, None))
+        if trashed:
+            if shas.get(rel, sha) != sha:
+                why[rel] = "is in the archive's trash, without its latest changes"
+        elif doc is None and (_path_sha(rel) in out or not any(_in(f, rel) for f in kept)):
+            why[rel] = (f"is not in the archive: it was probably moved from {origin[rel]}, which is" if rel in origin
+                        else "is not in the archive")
+        else:
+            try:                                                 # what the delete will do with it, short of writing
+                if rel in shas and (data := _fitting(name, rel)) is not None and doc is None:
+                    _valid(rel, data)
+                _versions(name, rel, epoch, legacy, ())
+                _threads(name, rel)
+            except (Exception, SystemExit) as e:                 # noqa: BLE001: told, and for the operator to decide
+                why[rel] = str(e).removeprefix(f"{docs.DIR}/{rel} ") if isinstance(e, Unfit) else \
+                    f"its latest changes cannot be copied: {e}"
+    return [{"path": rel, "why": why[rel], "sha": _mark_of(name, rel, shas.get(rel, ""))} for rel in sorted(why)]
+
+
+def _mark_of(name: str, rel: str, sha: str) -> str:
+    """Which version of a document an agreement is about: its digest, or its size and date when it is too big to read."""
+    with suppress(OSError, ValueError, docs.Refused):
+        try:
+            return docs.sha(docs.raw(name, rel))
+        except core.TooBig:
+            st = docs._path(name, rel).stat()
+            return f"{st.st_size} {st.st_mtime_ns}"
+    return sha
+
+
+def settle(name: str, agreed: str = "") -> set[str]:
+    """Before an instance is deleted: Unsaved, unless the operator agreed to lose just what it lists (`agreed`: its
+    token). The paths they agreed to. It only reads."""
+    left = unsaved(name)
+    if left and token(left) != agreed:
+        raise Unsaved(name, left)
+    return {d["path"] for d in left}
+
+
+def retire(name: str, agreed: str = "") -> None:
+    """The instance is being deleted, from its next step on: its documents are taken in as they are now, and from here
+    they follow nothing. What goes missing piece by piece is then never taken for the operator's own deletions."""
+    from . import doc_history
+    given_up = settle(name, agreed)
+    _attach(name)
+    if not (gen := generation(name)):
+        return
+    if (core.INSTANCES / name).is_dir():
+        failed: dict[str, str] = {}
+        _enrol(name, gen, 0, failed)
+        with _db() as db:
+            rows = db.execute("SELECT b.doc, b.path FROM binding b JOIN document d ON d.id=b.doc "
+                              "WHERE b.generation=? AND d.trashed IS NULL", (gen,)).fetchall()
+        for doc, rel in rows:
+            try:
+                sha = docs.digest(name, rel)
+                if sha not in (None, "too-big"):
+                    doc_history.observe(name, {rel: sha})
+                _take(name, gen, doc, rel)
+                with _db() as db:
+                    if sha not in (None, "too-big", _head(db, doc)[1]):
+                        failed[rel] = "its last text did not reach its history"
+            except Unavailable:
+                raise
+            except (Exception, SystemExit) as e:                 # noqa: BLE001: refused before anything of it goes
+                failed[rel] = str(e)
+        for rel, e in failed.items():
+            if rel not in given_up:
+                raise Refused(f"{docs.DIR}/{rel} could not be copied to the archive: {e}")
+        if more := [d for d in unsaved(name) if d["path"] not in given_up]:
+            raise Unsaved(name, more)
+    with _intake():
+        _write_generation(name, DETACHED + gen)
+
+
+# -- the operator's verbs ---------------------------------------------------------------------------------------------
+def _fitting(name: str, rel: str) -> bytes | None:
+    try:
+        data = docs.raw(name, rel)
+    except core.TooBig:
+        data = bytes(docs.MAX_BYTES + 1)
+    if data is not None and len(data) > docs.MAX_BYTES:
+        raise Unfit(f"{docs.DIR}/{rel} is over 256 KB: too big for the archive")
+    return data
+
+
+def _valid(rel: str, data: bytes) -> None:
+    try:
+        data.decode()
+    except UnicodeDecodeError:
+        raise Unfit(f"{docs.DIR}/{rel} is not valid UTF-8 text") from None
+
+
+def add(name: str, path: str, _folder_of: str = "") -> str:
+    """Put a document in the archive with all the versions and comments there are. Its id, also when it was in already.
+    `_folder_of`: by itself, from a kept folder of that generation; "" when that is no longer wanted."""
+    from . import doc_history
+    rel = docs._rel(path)
+    gen = _folder_of or _need_generation(name)
+    if (data := _fitting(name, rel)) is None:
+        raise Missing(f"{docs.DIR}/{rel} is not there (any more)")
+    _valid(rel, data)
+    doc_history.observe(name, {rel: docs.sha(data)})
+    with _intake():
+        epoch, rows, problem = _versions(name, rel, 1, 0, None)
+        last = rows[-1][1] if rows else None
+        if last is None or last[0] != docs.sha(docs.raw(name, rel)):      # never an older text in the place of this one
+            raise Refused(f"{docs.DIR}/{rel} could not be read into its history: try again")
+        threads, title = _threads(name, rel), docs.shown_title(name, rel)
+        with _db(write=True) as db:
+            if generation(name) != gen:
+                raise Refused(f"{name} was deleted meanwhile")
+            if _folder_of and (
+                    db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone()
+                    or db.execute("SELECT 1 FROM excluded WHERE generation=? AND path_sha=?", (gen, _path_sha(rel))).fetchone()
+                    or not any(_in(f, rel) for f, in db.execute("SELECT path FROM folder WHERE generation=?", (gen,)))):
+                return ""                                            # taken in, deleted for good or let go meanwhile
+            if row := db.execute("SELECT doc FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
+                db.execute("UPDATE document SET trashed=NULL WHERE id=?", row)
+                return row[0]
+            section = db.execute("SELECT id FROM section WHERE generation=?", (gen,)).fetchone()
+            if section is None:
+                section = (_id("sec"),)
+                db.execute("INSERT INTO section VALUES (?, ?, ?, ?)", (*section, name, name, gen))
+            doc = _id("doc")
+            db.execute("INSERT INTO document VALUES (?, ?, ?, ?, NULL)", (doc, *section, title, _now()))
+            db.execute("INSERT INTO binding VALUES (?, ?, ?, ?, ?, ?, ?)", (doc, name, gen, rel, epoch, rows[-1][0]["id"], problem))
+            db.execute("DELETE FROM excluded WHERE generation=? AND path_sha=?", (gen, _path_sha(rel)))
+            _put(db, doc, epoch, rows)
+            _put_comments(db, doc, rel, threads)
+    _log(f"archive: {name}/{docs.DIR}/{rel} is in the archive ({len(rows)} version(s), {len(threads or {})} comment(s))")
+    return doc
+
+
+def keep_folder(name: str, path: str, on: bool) -> int:
+    """Keep a folder ("" is all of notes/docs/): every document in it, and each new one by itself. How many entered now.
+    Turning it off leaves what is in."""
+    folder, gen = docs.folder(path), _need_generation(name)
+    with _db(write=True) as db:
+        if on:
+            db.execute("INSERT OR IGNORE INTO folder VALUES (?, ?)", (gen, folder))
+        else:
+            db.execute("DELETE FROM folder WHERE generation=? AND path=?", (gen, folder))
+    return _enrol(name, gen, calm=0) if on else 0
+
+
+def folders(name: str) -> list[str]:
+    with _db() as db:
+        return [p for p, in db.execute("SELECT path FROM folder WHERE generation=? ORDER BY path", (generation(name),))]
+
+
+def _there(db, doc: str) -> tuple:
+    row = db.execute("SELECT d.id, d.trashed, b.instance, b.generation, b.path FROM document d JOIN binding b ON b.doc=d.id "
+                     "WHERE d.id=?", (doc,)).fetchone()
+    if row is None:
+        raise Missing("there is no such document in the archive")
+    return row
+
+
+def trash(doc: str, on: bool = True) -> None:
+    """In the trash a document is kept but no longer follows its file; taken out, it catches up."""
+    with _db() as db:
+        _, trashed, name, gen, rel = _there(db, doc)
+    follows = on and not trashed and generation(name) == gen
+    if follows:
+        _seen(name, rel)
+    with _intake():
+        if follows:                                              # what it gained until now is its own
+            try:
+                _take_held(name, gen, doc, rel)
+            except Unavailable:
+                raise
+            except (Exception, SystemExit) as e:                 # noqa: BLE001: history would be free to drop it
+                raise Refused(f"its latest changes could not be copied first: {e}") from e
+        with _db(write=True) as db:
+            _there(db, doc)
+            db.execute("UPDATE document SET trashed=CASE WHEN ? THEN COALESCE(trashed, ?) END WHERE id=?", (on, _now(), doc))
+    _taken.pop(doc, None)
+
+
+def _seen(name: str, rel: str) -> None:
+    """What the file holds now goes into its history, from where it is taken."""
+    from . import doc_history
+    with suppress(docs.Refused, OSError, SystemExit):
+        if (now := docs.digest(name, rel)) is not None:
+            doc_history.observe(name, {rel: now})
+
+
+def purge(doc: str) -> None:
+    """Delete a document in the trash for good. Backups made before still have it until they expire, and putting one back
+    does not bring it back."""
+    with _db(write=True) as db:
+        _, trashed, _, gen, rel = _there(db, doc)
+        if not trashed:
+            raise Refused("move it to the trash first")
+        _erase(db, doc, gen, rel)
+        db.execute("INSERT INTO tombstone VALUES (?, ?)", (doc, _now()))
+    _taken.pop(doc, None)
+    try:
+        with _tombstones().open("a") as f:
+            f.write(f"{doc} {gen} {_path_sha(rel)}\n")
+            f.flush()
+            fcntl.fcntl(f.fileno(), fcntl.F_FULLFSYNC)
+    except OSError as e:                                         # the archive has it too: this is for a lost archive
+        _log(f"archive: could not note a deletion beside it: {e}")
+    from . import doc_search
+    try:
+        doc_search.forget()
+    except OSError as e:
+        raise Unavailable(f"it was deleted, but its text stays in {doc_search._path()} until the next search ({e})") from e
+
+
+def _tombstones() -> Path:
+    """What was deleted for good, a line each (id, generation, digest of its path): also known once the archive is lost."""
+    return _root() / "deleted"
+
+
+def _erase(db, doc: str, gen: str, rel: str) -> None:
+    section, = db.execute("SELECT section FROM document WHERE id=?", (doc,)).fetchone()
+    for table in ("revision", "comment", "binding"):
+        db.execute(f"DELETE FROM {table} WHERE doc=?", (doc,))
+    db.execute("DELETE FROM document WHERE id=?", (doc,))
+    db.execute("DELETE FROM blob WHERE sha NOT IN (SELECT sha FROM revision WHERE sha IS NOT NULL)")
+    db.execute("DELETE FROM section WHERE id=? AND NOT EXISTS (SELECT 1 FROM document WHERE section=?)", (section, section))
+    db.execute("INSERT OR IGNORE INTO excluded VALUES (?, ?)", (gen, _path_sha(rel)))
+
+
+def moved(doc: str, path: str) -> None:
+    """The document's file is this one now: the operator says the instance moved it."""
+    from . import doc_history
+    rel = docs._rel(path)
+    with _db() as db:
+        _, trashed, name, gen, old = _there(db, doc)
+    if trashed:
+        raise Refused("take it out of the trash first")
+    if generation(name) != gen:
+        raise Refused(f"the {name} that wrote it was deleted")
+    if docs.digest(name, old) is not None:
+        raise Refused(f"{docs.DIR}/{old} is still there")
+    if (now := docs.digest(name, rel)) is None:
+        raise Missing(f"{docs.DIR}/{rel} is not there (any more)")
+    doc_history.observe(name, {rel: now})
+    with doc_history.lock(name, old):                            # nothing is dropped between the last version and the switch
+        _move(name, gen, doc, old, rel)
+    _take(name, gen, doc, rel)
+
+
+def _move(name: str, gen: str, doc: str, old: str, rel: str) -> None:
+    """Of the new place's history only what came with the document: another one may have had that path before."""
+    from . import doc_history
+    with _intake():
+        if not _take_held(name, gen, doc, old):
+            raise Busy("its last versions are still being copied: try again in a moment")
+        with _db() as db:
+            _, sha, _, at, _ = _head(db, doc)
+            epoch, = db.execute("SELECT epoch FROM binding WHERE doc=?", (doc,)).fetchone()
+        same = [r for r in doc_history.rows(name, rel) if r["sha"] == sha]
+        first = next((r for r in same if r["at"] >= at), same[-1] if same else None)
+        if first is None:
+            raise Refused(f"{docs.DIR}/{rel} never had this document's last text: add it to the archive as one of its own")
+        epoch, rows, problem = _versions(name, rel, epoch + 1, first["id"] - 1, ())
+        with _db(write=True) as db:
+            if db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
+                raise Refused(f"{docs.DIR}/{rel} is already another document of the archive")
+            _put(db, doc, epoch, rows)
+            db.execute("UPDATE binding SET path=?, epoch=?, legacy=?, problem=? WHERE doc=? AND path=?",
+                       (rel, epoch, rows[-1][0]["id"], problem, doc, old))
+
+
+# -- reading ----------------------------------------------------------------------------------------------------------
+def _head(db, doc: str) -> tuple | None:
+    """The newest version with a text: (n, sha, author, at, bytes)."""
+    return db.execute("SELECT r.n, r.sha, r.author, r.at, b.bytes FROM revision r JOIN blob b ON b.sha=r.sha WHERE r.doc=? "
+                      "ORDER BY r.n DESC LIMIT 1", (doc,)).fetchone()
+
+
+def _blob(db, sha: str) -> bytes:
+    row = db.execute("SELECT data FROM blob WHERE sha=?", (sha,)).fetchone()
+    try:
+        data = row and zlib.decompress(row[0])
+    except zlib.error:
+        data = None
+    if docs.sha(data) != sha:
+        raise Unavailable("a version in the archive is damaged: see `shaft archive backups`")
+    return data
+
+
+def _document(row: tuple, head: tuple, listings: dict[str, list[dict] | None], moves: dict[str, str]) -> dict:
+    doc, section, title, added, trashed, name, gen, rel, problem, versions, comments = row
+    n, sha, author, at, size = head
+    listing = listings.get(gen)
+    file = "deleted" if listing is None else "there" if any(d["path"] == rel for d in listing) else "gone"
+    return {"id": doc, "section": section, "title": title, "instance": name, "path": rel, "file": file,
+            "moved_to": moves.get(doc), "problem": problem or None, "trashed": trashed, "added": added, "sha": sha, "bytes": size,
+            "at": at, "by": author, "versions": versions, "open_comments": comments}
+
+
+_ROWS = """SELECT d.id, d.section, d.title, d.added, d.trashed, b.instance, b.generation, b.path, b.problem,
+    (SELECT COUNT(*) FROM revision WHERE doc=d.id AND sha IS NOT NULL),
+    (SELECT COUNT(*) FROM comment WHERE doc=d.id AND json_extract(body, '$.state')='open')
+    FROM document d JOIN binding b ON b.doc=d.id"""
+
+
+def _shown(db, where: str = "", args: tuple = ()) -> list[dict]:
+    rows = db.execute(f"{_ROWS} {where}", args).fetchall()
+    listings: dict[str, list[dict] | None] = {}
+    moves: dict[str, str] = {}
+    for name, gen in {(r[5], r[6]) for r in rows}:
+        if generation(name) == gen and (core.INSTANCES / name).is_dir():
+            listings[gen] = docs.listing(name)
+            moves |= _moves(db, name, gen, listings[gen])
+    return [_document(r, _head(db, r[0]), listings, moves) for r in rows]
+
+
+def listing() -> dict:
+    """{"documents": the last changed first, the trash too, "sections", "folders": {instance: [...]}, "backup"}."""
+    with _db() as db:
+        found = sorted(_shown(db), key=lambda d: d["at"], reverse=True)
+        sections = [{"id": i, "title": t, "instance": n if generation(n) == g else None}
+                    for i, t, n, g in db.execute("SELECT id, title, instance, generation FROM section ORDER BY title, id")]
+        kept: dict[str, list[str]] = {}
+        for name in core.instance_names():
+            if (gen := generation(name)) and (rows := db.execute(
+                    "SELECT path FROM folder WHERE generation=? ORDER BY path", (gen,)).fetchall()):
+                kept[name] = [p for p, in rows]
+    return {"documents": found, "sections": sections, "folders": kept, "backup": backup_state()}
+
+
+def ids(name: str) -> dict[str, str]:
+    """{path: id} of this instance's documents in the archive, the trash aside."""
+    with _db() as db:
+        return dict(db.execute("SELECT b.path, b.doc FROM binding b JOIN document d ON d.id=b.doc "
+                               "WHERE b.generation=? AND d.trashed IS NULL", (generation(name),)).fetchall())
+
+
+def keeps(name: str) -> bool:
+    """Whether the archive keeps anything of this instance, the trash too, or a folder of it."""
+    gen = _generation_file(name).removeprefix(DETACHED)
+    with _db() as db:
+        return bool(gen and db.execute("SELECT 1 FROM binding WHERE generation=? UNION ALL SELECT 1 FROM folder WHERE generation=?",
+                                       (gen, gen)).fetchone())
+
+
+def count(name: str) -> int:
+    return len(ids(name))
+
+
+def lost() -> list[dict]:
+    """The documents only the archive still has, the trash aside: {id, instance, path, title, sha, at, file}, `file` as
+    listing() tells it. Not one whose last text is in another file now: it was moved there."""
+    with _db() as db:
+        rows = db.execute("SELECT d.id, b.instance, b.generation, b.path FROM document d JOIN binding b "
+                          "ON b.doc=d.id WHERE d.trashed IS NULL").fetchall()
+    found = []
+    for doc, name, gen, rel in rows:
+        file = "gone" if generation(name) == gen and (core.INSTANCES / name).is_dir() else "deleted"
+        if file == "gone":
+            try:
+                os.stat(docs._path(name, rel))
+                continue
+            except (docs.Refused, FileNotFoundError, NotADirectoryError):
+                pass
+            except (OSError, SystemExit):                        # there but not readable, or its instance just went
+                continue
+            try:                                                 # what it held last may not be in yet
+                _take(name, gen, doc, rel, wait=0.5)
+            except (Exception, SystemExit) as e:                 # noqa: BLE001: what the archive has is found anyway
+                _log(f"archive: {name}/{docs.DIR}/{rel} was not copied to the archive: {type(e).__name__}: {e}")
+        found.append((doc, name, gen, rel, file))
+    with _db() as db:
+        out, listings = [], {}
+        for doc, name, gen, rel, file in found:
+            if not (title := db.execute("SELECT title FROM document WHERE id=? AND trashed IS NULL", (doc,)).fetchone()):
+                continue
+            _, sha, _, at, _ = _head(db, doc)
+            if file == "gone":
+                if name not in listings:
+                    listing = docs.listing(name)
+                    listings[name] = {d["path"]: d["sha"] for d in listing}, _moves(db, name, gen, listing)
+                shas, moves = listings[name]
+                if shas.get(moves.get(doc)) == sha:
+                    continue
+            out.append({"id": doc, "instance": name, "path": rel, "title": title[0], "sha": sha, "at": at, "file": file})
+    return out
+
+
+def text(sha: str) -> str:
+    """The text of a version, by the digest lost() gives."""
+    with _db() as db:
+        return _blob(db, sha).decode(errors="replace")
+
+
+def _catch_up(doc: str) -> None:
+    """Before one document is shown: what its file holds now, when it still follows one."""
+    with _db() as db:
+        _, trashed, name, gen, rel = _there(db, doc)
+    if trashed or generation(name) != gen or not (core.INSTANCES / name).is_dir():
+        return
+    try:
+        _seen(name, rel)
+        _take(name, gen, doc, rel, wait=1)
+    except (Exception, SystemExit) as e:                         # noqa: BLE001: what the archive has is shown anyway
+        _log(f"archive: {name}/{docs.DIR}/{rel} was not copied to the archive: {type(e).__name__}: {e}")
+
+
+def read(doc: str) -> dict:
+    """One document as listing() tells it, with its `text` and `threads` (as doc_comments.threads gives them)."""
+    _catch_up(doc)
+    with _db() as db:
+        if not (found := _shown(db, "WHERE d.id=?", (doc,))):
+            raise Missing("there is no such document in the archive")
+        text = _blob(db, found[0]["sha"]).decode(errors="replace")
+        threads, seen = [], {}
+        for tid, body in db.execute("SELECT tid, body FROM comment WHERE doc=? ORDER BY path<>?, path, "
+                                    "CAST(SUBSTR(tid, 2) AS INTEGER)", (doc, found[0]["path"])):
+            seen[tid] = seen.get(tid, 0) + 1                     # an earlier comments file had numbers of its own
+            threads.append({"id": tid if seen[tid] == 1 else f"{tid}-{seen[tid]}",
+                            **{k: v for k, v in json.loads(body).items() if k != "source"}})
+    return {**found[0], "text": text, "threads": sorted(threads, key=lambda t: t["state"] != "open")}
+
+
+def versions(doc: str) -> list[dict]:
+    """Every version, the newest first, in the shape of doc_history.versions; `id` is its number in the archive."""
+    _catch_up(doc)
+    with _db() as db:
+        _there(db, doc)
+        rows = db.execute("SELECT r.n, r.sha, r.at, r.author, b.bytes, r.added, r.removed FROM revision r "
+                          "JOIN blob b ON b.sha=r.sha WHERE r.doc=? ORDER BY r.n DESC", (doc,)).fetchall()
+    return [dict(zip(("id", "sha", "at", "by", "bytes", "added", "removed"), r)) for r in rows]
+
+
+def version(doc: str, n: int) -> dict:
+    """One version, in the shape of doc_history.version."""
+    from . import doc_history
+    with _db() as db:
+        rel = _there(db, doc)[4]
+        row = db.execute("SELECT r.n, r.sha, r.at, r.author, b.bytes, r.added, r.removed FROM revision r "
+                         "JOIN blob b ON b.sha=r.sha WHERE r.doc=? AND r.n=?", (doc, n)).fetchone()
+        if row is None:
+            raise Missing("there is no such version")
+        before = db.execute("SELECT sha FROM revision WHERE doc=? AND n<? ORDER BY n DESC LIMIT 1", (doc, n)).fetchone()
+        text = _blob(db, row[1]).decode(errors="replace")
+        old = _blob(db, before[0]).decode(errors="replace") if before and before[0] else None
+    return {**dict(zip(("id", "sha", "at", "by", "bytes", "added", "removed"), row)), "path": rel, "text": text,
+            "changes": doc_history.changes(old, text), "first": old is None}
+
+
+# -- backups ----------------------------------------------------------------------------------------------------------
+def _kept() -> list[Path]:
+    """The good backups, the newest first."""
+    try:
+        return sorted(_backups().glob("archive-*.db"), reverse=True)
+    except OSError:
+        return []
+
+
+def _when(path: Path) -> datetime:
+    return datetime.strptime(path.stem, "archive-%Y%m%d-%H%M%S")
+
+
+def backup_state() -> dict:
+    kept = _kept()
+    at = _when(kept[0]) if kept else None
+    try:
+        size = _path().stat().st_size
+    except OSError:
+        size = 0
+    return {"at": at and at.astimezone(timezone.utc).isoformat(timespec="seconds"), "kept": len(kept), "bytes": size}
+
+
+def _readable(body: str) -> bool:
+    """Whether a thread has what the apps and the web need to show it."""
+    try:
+        t = json.loads(body)
+        for when in (t["created"], *(p["ts"] for p in t["posts"])):
+            datetime.fromisoformat(when)
+        return ((t["anchor"] is None or isinstance(t["anchor"], dict))
+                and all(isinstance(t[k], str) for k in ("doc", "by", "state", "sha"))
+                and all(isinstance(p[k], str) for p in t["posts"] for k in ("pid", "by", "text")))
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def verify(path: Path) -> dict:
+    """Read all of an archive file back: {"documents", "versions", "comments"}, or Refused with what is wrong."""
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            if (said := db.execute("PRAGMA integrity_check").fetchone()[0]) != "ok":
+                raise Refused(f"{path.name} is damaged: {said}")
+            version, = db.execute("PRAGMA user_version").fetchone()
+            if not 1 <= version <= SCHEMA:
+                raise Refused(f"{path.name} is not an archive this SHAFT can read")
+            with closing(sqlite3.connect(":memory:")) as fresh:
+                for table in _TABLES:
+                    fresh.execute(table)
+                made = "SELECT name, sql FROM sqlite_master ORDER BY name"
+                if db.execute(made).fetchall() != fresh.execute(made).fetchall():
+                    raise Refused(f"{path.name} is damaged: a part of it is missing")
+            if db.execute("PRAGMA foreign_key_check").fetchone():
+                raise Refused(f"{path.name} is damaged: some of its parts do not belong together")
+            for sha, size, data in db.execute("SELECT sha, bytes, data FROM blob"):
+                text = zlib.decompress(data)
+                if docs.sha(text) != sha or len(text) != size:
+                    raise Refused(f"{path.name} is damaged: a version does not read back as it was")
+            for doc, in db.execute("SELECT id FROM document").fetchall():
+                if _head(db, doc) is None or not db.execute("SELECT 1 FROM binding WHERE doc=?", (doc,)).fetchone():
+                    raise Refused(f"{path.name} is damaged: a document is not whole")
+            if not all(_readable(body) for body, in db.execute("SELECT body FROM comment")):
+                raise Refused(f"{path.name} is damaged: a comment does not read back")
+            return {k: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                    for k, t in (("documents", "document"), ("versions", "revision"), ("comments", "comment"))}
+    except (sqlite3.Error, zlib.error, OSError) as e:
+        raise Refused(f"{path.name} cannot be read: {e}") from e
+
+
+def _sync_file(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+    finally:
+        os.close(fd)
+
+
+def _sync_folder(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _copy_db(path: Path, to: Path) -> None:
+    os.close(os.open(to, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+    with closing(_open(path)) as db, closing(sqlite3.connect(to)) as out:
+        db.backup(out)
+
+
+def backup(now: datetime | None = None) -> Path:
+    """A copy of the archive as it is, which counts only once all of it was read back. Then the old ones go."""
+    if not _path().exists():
+        raise Refused("nothing is in the archive yet")
+    folder, now = _backups(), now or datetime.now()
+    folder.mkdir(mode=0o700, exist_ok=True)
+    final = folder / f"archive-{now:%Y%m%d-%H%M%S}.db"
+    with core.config_lock(folder):
+        for left in folder.glob(".part-*"):                      # by a backup that was killed
+            left.unlink(missing_ok=True)
+        part = folder / f".part-{secrets.token_hex(6)}"
+        try:
+            with _held(fcntl.LOCK_SH):
+                _clear_parts()
+                _copy_db(_path(), part)
+            counts = verify(part)
+            _sync_file(part)
+            os.replace(part, final)
+            _sync_folder(folder)
+        except (sqlite3.Error, OSError) as e:
+            raise Unavailable(f"the archive could not be backed up: {e}") from e
+        finally:
+            for suffix in ("", "-journal"):
+                part.with_name(part.name + suffix).unlink(missing_ok=True)
+        days, weeks = {}, {}
+        for path in _kept():
+            days.setdefault(_when(path).date(), path)
+            weeks.setdefault(_when(path).isocalendar()[:2], path)
+        keep = {*list(days.values())[:DAILY], *list(weeks.values())[:WEEKLY]}
+        for path in _kept():
+            if path not in keep:
+                path.unlink(missing_ok=True)
+        for aside in _before().glob("restore-*"):                # what a restore replaced expires as the backups do
+            with suppress(ValueError):
+                if now - datetime.strptime(aside.name[8:23], "%Y%m%d-%H%M%S") >= timedelta(weeks=WEEKLY):
+                    shutil.rmtree(aside)
+    _log(f"archive backed up and read back: {counts['documents']} document(s), {counts['versions']} version(s)")
+    return final
+
+
+def _before() -> Path:
+    return _root() / "before"
+
+
+def _clear_parts() -> None:
+    """Copies left by a restore that was killed. Its caller holds the archive, so none is being made."""
+    for left in _root().glob(".part-*"):
+        left.unlink(missing_ok=True)
+
+
+def _erased(path: Path) -> tuple[set[str], set[tuple[str, str]]]:
+    """What was deleted for good: (documents, (generation, digest of a path) that must not enter by itself)."""
+    try:
+        lines = [l.split() for l in _tombstones().read_text().splitlines()]
+    except FileNotFoundError:
+        lines = []
+    ids = {l[0] for l in lines if len(l) == 3}
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            return ids | {i for i, in db.execute("SELECT id FROM tombstone")}, set(
+                db.execute("SELECT generation, path_sha FROM excluded"))
+    except sqlite3.Error:                                        # lost or damaged: the lines are all there is
+        return ids, {(l[1], l[2]) for l in lines if len(l) == 3}
+
+
+def restore(source: Path) -> dict:
+    """Put a backup in the archive's place, without what was deleted for good since. What was there goes to
+    archive/before/, for as long as a backup is kept; the documents then take in again what their files' histories still
+    have."""
+    source = Path(source)
+    verify(source)
+    with _held(fcntl.LOCK_EX):
+        _clear_parts()
+        part = _root() / f".part-{secrets.token_hex(6)}"
+        try:
+            shutil.copyfile(source, part)
+            part.chmod(0o600)
+            path, journal = _path(), _path().with_name(_path().name + "-journal")
+            if path.exists():
+                _set_mark()
+                with suppress(sqlite3.Error, Unavailable), closing(_open(path)) as db:
+                    db.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()      # an interrupted write is undone first
+            ids, excluded = _erased(path)
+            with closing(_open(part)) as db:
+                db.execute("BEGIN IMMEDIATE")
+                for doc, gen, rel in db.execute("SELECT doc, generation, path FROM binding").fetchall():
+                    if doc in ids:
+                        _erase(db, doc, gen, rel)
+                db.executemany("INSERT OR IGNORE INTO tombstone VALUES (?, ?)", [(doc, _now()) for doc in sorted(ids)])
+                db.executemany("INSERT OR IGNORE INTO excluded VALUES (?, ?)", sorted(excluded))
+                db.execute("COMMIT")
+            counts = verify(part)
+            _sync_file(part)
+            if path.exists():
+                aside = _before() / f"restore-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
+                aside.mkdir(mode=0o700, parents=True)
+                if journal.exists():
+                    os.link(journal, aside / journal.name)
+                os.link(path, aside / path.name)
+                for folder in (aside, aside.parent, _root()):
+                    _sync_folder(folder)
+                # Stopped from here on, the archive is plainly missing: never the old file without its journal, nor
+                # the new one with it
+                path.unlink()
+                _sync_folder(_root())
+            journal.unlink(missing_ok=True)
+            _sync_folder(_root())
+            os.replace(part, path)
+            _mark().touch(mode=0o600)
+            _sync_folder(_root())
+        except sqlite3.Error as e:
+            raise Unavailable(f"the backup could not be prepared: {e}") from e
+        finally:
+            for suffix in ("", "-journal"):
+                part.with_name(part.name + suffix).unlink(missing_ok=True)
+    _taken.clear()
+    _comments.clear()
+    _log(f"archive put back from {source.name}")
+    return counts
+
+
+# -- the scheduler ----------------------------------------------------------------------------------------------------
+_retry = {"sync": 0.0, "backup": 0.0}
+
+
+def _warn(kind: str, title: str, text: str) -> None:
+    """Tell the operator, once a day for each kind."""
+    from .autonomy import _write_json
+    from .broker import notify_provider
+    path, today = _root() / "warned.json", datetime.now().date().isoformat()
+    try:
+        said = json.loads(path.read_text())
+    except (OSError, ValueError):
+        said = {}
+    if said.get(kind) != today:
+        _write_json(path, {**said, kind: today})
+        notify_provider(title, text, "archive", core.log)
+
+
+def backup_due(now: datetime) -> bool:
+    last = now.replace(hour=BACKUP_HOUR, minute=0, second=0, microsecond=0)
+    last -= timedelta(days=now < last)
+    kept = _kept()
+    return _path().exists() and (not kept or _when(kept[0]) < last)
+
+
+def tick(children: dict, start, now: datetime | None = None) -> None:
+    """Every turn of the scheduler: what changed, and the night's backup as a child of its own. Never raises."""
+    now = now or datetime.now()
+    try:
+        if not _started():
+            return
+        if time.monotonic() >= _retry["sync"]:
+            _retry["sync"] = time.monotonic() + 600              # until all of it went well
+            for name in core.instance_names():
+                sync(name)
+            _retry["sync"] = 0.0
+        if not _filled():
+            return
+        if backup_due(now) and "archive backup" not in children and time.monotonic() >= _retry["backup"]:
+            _retry["backup"] = time.monotonic() + 3600
+            children["archive backup"] = (start(["archive", "backup"]), time.monotonic())
+        kept = _kept()
+        since = _when(kept[0]) if kept else datetime.fromtimestamp(_path().stat().st_birthtime)
+        if now - since > STALE:
+            _warn("stale", "The document archive has no recent backup",
+                  f"The last good one is from {since:%d %B}. `shaft archive backup` says what is wrong.")
+        if _path().stat().st_size > BIG_BYTES:
+            _warn("big", "The document archive is over 5 GB", "Everything is still kept. Delete what you no longer need.")
+    except (Exception, SystemExit) as e:                         # noqa: BLE001: the scheduler's loop goes on
+        _log(f"archive: {type(e).__name__}: {e}")
+        if isinstance(e, Busy):
+            _retry["sync"] = min(_retry["sync"], time.monotonic() + 5)
+        elif isinstance(e, Unavailable):
+            with suppress(Exception):
+                _warn("closed", "The document archive cannot be used", str(e))
+
+
+# -- shaft archive ----------------------------------------------------------------------------------------------------
+def command(action: str | None, args: list[str], off: bool = False, yes: bool = False) -> int:
+    usage = {"add": (2, 2), "folder": (1, 2), "show": (1, 1), "versions": (1, 2), "trash": (1, 1), "untrash": (1, 1),
+             "delete": (1, 1), "moved": (2, 2), "restore": (1, 1)}
+    low, high = usage.get(action, (0, 0))
+    if not low <= len(args) <= high:
+        print("see `shaft archive --help`", file=sys.stderr)
+        return 2
+    try:
+        return _command(action or "list", args, off, yes)
+    except (Refused, docs.Refused) as e:
+        print(e, file=sys.stderr)
+        return 1
+
+
+def _command(action: str, args: list[str], off: bool, yes: bool) -> int:
+    if action == "list":
+        found = listing()
+        for d in found["documents"]:
+            state = "in the trash" if d["trashed"] else {"there": "", "gone": "its file is gone", "deleted":
+                                                         "its instance was deleted"}[d["file"]]
+            print(f"{d['id']}  {d['instance']}/{d['path']}  {d['versions']} version(s), last {d['at'][:10]}"
+                  + (f", {state}" if state else "") + (f"; the same text is at {d['moved_to']}" if d["moved_to"] else "")
+                  + (f"; {d['problem']}" if d["problem"] else ""))
+        for name, paths in found["folders"].items():
+            print(f"{name}: new documents enter by themselves from " + ", ".join(f"{docs.DIR}/{p}".rstrip("/") for p in paths))
+        if not found["documents"]:
+            print("the archive is empty")
+    elif action == "add":
+        print(add(*args))
+    elif action == "folder":
+        n = keep_folder(args[0], args[1] if len(args) > 1 else "", not off)
+        print("new documents there no longer enter by themselves" if off else f"{n} document(s) added; new ones enter by themselves")
+    elif action == "show":
+        sys.stdout.write(read(args[0])["text"])
+    elif action == "versions" and len(args) == 2:
+        if not args[1].isdecimal():
+            raise Refused("name a version by its number")
+        sys.stdout.write(version(args[0], int(args[1]))["text"])
+    elif action == "versions":
+        for v in versions(args[0]):
+            print(f"{v['id']:>5}  {v['at']}  {v['by']}  +{v['added']} -{v['removed']}")
+    elif action in ("trash", "untrash"):
+        trash(args[0], action == "trash")
+        print("in the trash" if action == "trash" else "out of the trash")
+    elif action == "delete":
+        if not yes:
+            raise Refused("this deletes the document and all its versions for good: add --yes")
+        purge(args[0])
+        print("deleted for good; backups made before still have it until they expire, and putting one back does not bring it back")
+    elif action == "moved":
+        moved(*args)
+        print("it follows that file now")
+    elif action == "backup":
+        print(backup())
+    elif action == "backups":
+        for path in _kept():
+            print(path)
+    elif action == "check":
+        with _held(fcntl.LOCK_SH):
+            counts = verify(_path())
+        print("everything reads back: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
+    elif action == "restore":
+        if not yes:
+            raise Refused("this puts a backup in the archive's place (what is there now is kept aside): add --yes")
+        counts = restore(Path(args[0]))
+        for name in core.instance_names():
+            sync(name)
+        print("restored: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
+    return 0

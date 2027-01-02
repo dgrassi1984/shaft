@@ -2,6 +2,10 @@
   "dir": "notes/docs",
   "max_bytes": 262144,
   "can_rename": true,
+  "archive": {
+    "docs": {},
+    "folders": []
+  },
   "docs": [
     {
       "path": "ledger.md",

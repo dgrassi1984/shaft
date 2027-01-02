@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 from urllib.parse import urlencode
 
-from supervisor import app_api, core, display_names, doc_search, docs, order, web
+from supervisor import app_api, archive, core, display_names, doc_search, docs, order, web
 
 URL = "/app/v1/search/docs"
 
@@ -316,6 +316,16 @@ class DocSearchTest(unittest.TestCase):
         self.assertEqual(self.search("clover", instance="example")["skipped"], 1)
         missing = self.request({"q": "clover", "instance": "nobody"})
         self.assertEqual((missing.status, json.loads(missing.body)["error"]["code"]), (404, "no_instance"))
+
+    def test_the_archive_is_searched_only_for_an_app_that_asks(self):
+        """A result that an older app opens by its path would be a page that is not there."""
+        self.doc("kept.md", "the needle")
+        doc = archive.add("example", "kept.md")
+        (self.roots / "example" / docs.DIR / "kept.md").unlink()
+        self.assertEqual(self.search("needle")["results"], [])
+        row, = self.search("needle", archive=1)["results"]
+        self.assertEqual((row["archive"], row["path"]), (doc, "kept.md"))
+        self.assertRegex(row["mtime"], r"^\d{4}-\d\d-\d\dT")
 
     def test_bad_requests_and_bearer(self):
         for params in ({}, {"q": " x "}, {"q": "x" * 201},
