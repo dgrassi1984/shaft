@@ -481,10 +481,12 @@ class InstanceTest(AccessTest):
         self.save("target\n\nsome passage here\n\nmore\n", "target.md")
         own = self.ok("link", id=self.id, to=self.target, kind="cites", quote="some passage", version=self.version(self.target))
         self.assertNotIn(cited, own)
+        about.unlink(cited)                                      # and taking that one away says nothing of this one
+        self.assertEqual(self.ok("link", id=self.id, to=self.target, kind="cites", quote="some passage",
+                                 version=self.version(self.target)), own)
         self.assertIn("gone", self.ok("link", id=self.id, remove=own.split()[1].rstrip(".")))
         about.change_labels(self.id, [], [("tag", "theirs"), ("tag", "mine")])
         about.unlink(link)
-        about.unlink(cited)
         self.assertEqual((archive.read(self.id)["labels"], archive.read(self.id)["links"]), ([], []))
 
     def test_what_the_operator_did_stays(self):

@@ -303,8 +303,8 @@ call. A grant covers one section or the whole archive, including later sections.
 Taking a grant back leaves what the instance has already read. Restoring the archive drops grants.
 
 A citation keeps the words it cites, and the version they were in. An instance that may read both documents sees those
-words also when the document no longer has them, and when it got access only afterwards. To make them go, take the
-citation away or delete the cited document for good.
+words also when the document no longer has them, and when it got access only afterwards. To make them go, take every
+citation of them away or delete the cited document for good.
 Labels and links give no access, and an instance is told nothing of a link to a document it may not read.
 See [Who sees what](architecture.md#who-sees-what).
 

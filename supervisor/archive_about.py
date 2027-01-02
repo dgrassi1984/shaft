@@ -180,10 +180,12 @@ def join(db, doc: str, target: str, kind: str, by: str, rev: str = "", given: di
     same = db.execute("SELECT id, off, rev, start, by FROM link WHERE kind=? AND exact=? AND (doc=? AND target=? OR kind='related' AND "
                       "doc=? AND target=?) ORDER BY off, rev IS NOT ?", (kind, words["exact"], doc, target, target, doc, rev or None)).fetchall()
     if by != OPERATOR:
+        if one := next((s for s in same if s[1:4] == (0, rev or None, words["start"])), None):
+            return one[0]
         if any(off for _, off, *_ in same):
             raise Kept("the operator took this link away")
         # Also its own of another version: doing it again adds nothing. In one version the same words elsewhere are another
-        if one := next((s for s in same if s[2:4] == (rev or None, words["start"]) or s[2] != (rev or None) and s[4] == by), None):
+        if one := next((s for s in same if s[2] != (rev or None) and s[4] == by), None):
             return one[0]
         if len(links(db, doc, seen)) >= 10 * MOST:
             raise archive.Refused("this document has too many links")
