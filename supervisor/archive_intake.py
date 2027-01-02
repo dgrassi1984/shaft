@@ -88,7 +88,7 @@ def _follow(name: str, gen: str, until: float) -> None:
         places = archive._moved_whole(db, name, gen, listing)
     calm = {d["path"] for d in listing if abs(time.time() - d["mtime"]) >= archive.CALM_S}
     for doc, rel in places.items():
-        if rel in calm and rules.why(rel):
+        if rel in calm and rules.enters(rel):
             try:
                 archive.moved(doc, rel)
             except archive.Unavailable:
@@ -142,7 +142,7 @@ def refillable(db) -> int:
 def _whole(db, doc: str, name: str, gen: str, rel: str) -> bool:
     """Whether the instance still has all of this document: its file, every version and every comment."""
     from . import doc_history, doc_lead
-    if archive.generation(name) != gen or not archive.Rules(db, gen, True).why(rel):
+    if archive.generation(name) != gen or not archive.Rules(db, gen, True).enters(rel):
         return False
     try:
         if docs.digest(name, rel) is None or rel in doc_lead.leading(name) or any(p["doc"] == doc for p in doc_lead.waiting(gen)):
@@ -194,7 +194,7 @@ def state() -> dict:
             bound = dict(db.execute("SELECT b.path, d.trashed FROM binding b JOIN document d ON d.id=b.doc WHERE b.generation=?", (gen,)))
             listing, told = docs.listing(name), notes.get(gen, {})
             trash = archive._from_trash(db, gen, listing)
-            one = {"instance": name, "documents": len(listing), "archived": 0, "waiting": 0, "enters": bool(rules.of("")), "out": []}
+            one = {"instance": name, "documents": len(listing), "archived": 0, "waiting": 0, "enters": rules.of(""), "out": []}
             for d in listing:
                 rel, why, text = d["path"], "", None
                 if rel in bound and not bound[rel]:
@@ -204,7 +204,7 @@ def state() -> dict:
                     why = "trash"
                 elif archive._path_sha(rel) in rules.gone:
                     why = "deleted"
-                elif not rules.why(rel):
+                elif not rules.enters(rel):
                     why = "left_out"
                 elif rel in trash:
                     why = "trash"

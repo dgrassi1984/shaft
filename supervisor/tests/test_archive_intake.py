@@ -342,6 +342,23 @@ class WhoSeesTest(Base):
         there = aa.create_section("House")
         self.assertEqual(aa.move_preview(doc, there)["gains"], [{"instance": "moth", "level": "read"}])
 
+    def test_a_folder_kept_before_shows_its_new_ones_to_nobody_either(self):
+        """The bug: they went on into the section of before, seen by who had it, while the access card named the private one."""
+        archive.keep_folder("wisp", "reports", True)
+        aa.change_access("moth", self.section, "read")
+        self.assertEqual([r["instance"] for r in aa.sees_new("wisp")], ["moth"])
+        self.doc("x\n", "other.md")
+        self.fill()
+        self.doc("secret\n", "reports/new.md")
+        self.doc("by hand\n", "hand.md")
+        by_hand = archive.add("wisp", "hand.md")
+        self.fill()
+        new = self.of("wisp")["reports/new.md"]
+        self.assertEqual((new["private"], self.of("wisp")["hand.md"]["private"]), (True, True))
+        self.assertFalse({new["id"], by_hand} & set(self.sees("moth")))
+        self.assertEqual(aa.sees_new("wisp"), [])
+        self.assertEqual({s["id"]: s["keeps"] for s in aa.access("moth")["sections"]}[self.section], [])
+
     def test_one_section_given_by_name_says_that_new_ones_enter_it(self):
         self.doc("x\n", "new.md")
         self.fill()

@@ -595,19 +595,19 @@ class Rules:
         self.out = {p for kind, p in out if kind == "document"}
         self.gone = {p for p, in db.execute("SELECT path_sha FROM excluded WHERE generation=?", (gen,))}
 
-    def of(self, folder: str) -> str:
-        """"kept": a folder the operator keeps; "auto": by itself; "" when its new documents do not enter."""
+    def of(self, folder: str) -> bool:
+        """Whether new documents of this folder enter."""
         while folder not in self.folders and folder:
             folder = folder.rpartition("/")[0]
-        return {True: "kept", False: "", None: "auto" if self.auto else ""}[self.folders.get(folder)]
+        return self.folders.get(folder, self.auto)
 
-    def why(self, rel: str) -> str:
-        """As of(), for a document: also "" when it was left out or deleted for good."""
-        return "" if rel in self.out or _path_sha(rel) in self.gone else self.of(rel.rpartition("/")[0])
+    def enters(self, rel: str) -> bool:
+        """As of(), for a document: not one that was left out or deleted for good."""
+        return rel not in self.out and _path_sha(rel) not in self.gone and self.of(rel.rpartition("/")[0])
 
     @property
     def any(self) -> bool:
-        return bool(self.of("")) or any(self.folders.values())
+        return self.of("") or any(self.folders.values())
 
 
 def _new(name: str, gen: str, calm: float, leaving: bool, auto: bool | None = False) -> list[dict]:
@@ -622,7 +622,7 @@ def _new(name: str, gen: str, calm: float, leaving: bool, auto: bool | None = Fa
         held = _from_trash(db, gen, listing)
         if not leaving:
             held |= {*(_moved_whole if auto else _moves)(db, name, gen, listing).values()}
-    new = [d for d in listing if d["path"] not in bound and d["path"] not in held and rules.why(d["path"])
+    new = [d for d in listing if d["path"] not in bound and d["path"] not in held and rules.enters(d["path"])
            and abs(time.time() - d["mtime"]) >= calm and (leaving or _refused.get((gen, d["path"])) != d["sha"])]
     return sorted(new, key=lambda d: (gen, d["path"]) in _told)    # one that failed before keeps no other waiting
 
@@ -739,7 +739,7 @@ def unsaved(name: str) -> list[dict]:
         if trashed:
             if shas.get(rel, sha) != sha:
                 why[rel] = "is in the archive's trash, without its latest changes"
-        elif doc is None and not rules.why(rel):
+        elif doc is None and not rules.enters(rel):
             why[rel] = (f"is not in the archive: it was probably moved from {origin[rel]}, which is" if rel in origin
                         else "is not in the archive")
         else:
@@ -873,17 +873,16 @@ def add(name: str, path: str, _folder_of: str = "") -> str:
             if generation(name) != gen:
                 raise Refused(f"{name} was deleted meanwhile")
             rules = Rules(db, gen)
-            if _folder_of and (not rules.why(rel)
+            if _folder_of and (not rules.enters(rel)
                                or db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone()):
                 return ""                                            # taken in, deleted for good or left out meanwhile
             db.execute("DELETE FROM left_out WHERE generation=? AND kind='document' AND path=?", (gen, rel))
             if row := db.execute("SELECT doc FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
                 db.execute("UPDATE document SET trashed=NULL WHERE id=?", row)
                 return row[0]
-            section = db.execute("SELECT id FROM section WHERE generation=?", (gen,)).fetchone()
-            if rules.auto and (section is None or _folder_of and rules.why(rel) == "auto"):
+            if rules.auto:                                           # never the one of before, which others may see
                 section = (archive_intake.section(db, name, gen),)
-            elif section is None:
+            elif (section := db.execute("SELECT id FROM section WHERE generation=?", (gen,)).fetchone()) is None:
                 section = (_id("sec"),)
                 db.execute("INSERT INTO section VALUES (?, ?, ?, ?)", (*section, _own_title(db, name), name, gen))
             doc = _id("doc")
@@ -943,7 +942,7 @@ def rules(name: str) -> dict:
 def enters(name: str, folder: str) -> bool:
     """Whether new documents of this folder enter by themselves."""
     with _db() as db:
-        return bool(Rules(db, generation(name)).of(docs.folder(folder)))
+        return Rules(db, generation(name)).of(docs.folder(folder))
 
 
 def _there(db, doc: str) -> tuple:

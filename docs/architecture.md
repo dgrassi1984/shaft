@@ -462,7 +462,8 @@ big or not valid text stays out, and `state` says which and why. A document whos
 makes that certain. Nothing leads because it entered: the file still decides.
 
 Entering never widens who sees a document. Each instance has a private section for what enters by itself (`intake`), which no
-grant made before covers, not even one of the whole archive. The archive goes to version 3 when the first document enters,
+grant made before covers, not even one of the whole archive. So does one the operator puts in by hand, or of a folder
+they kept before. The archive goes to version 3 when the first document enters,
 and an older SHAFT then only reads it.
 
 Deleting an instance first takes in what had not entered yet, unless the operator left it out.

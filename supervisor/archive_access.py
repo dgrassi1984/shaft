@@ -138,8 +138,9 @@ def access(name: str) -> dict:
     the folders whose new documents enter it by themselves, and are seen at once by whoever sees it."""
     held, keeps = rights(name), {}
     with archive._db() as db:
-        for ident, path in db.execute("SELECT s.id, f.path FROM section s JOIN folder f ON f.generation=s.generation ORDER BY f.path"):
-            keeps.setdefault(ident, []).append(path)
+        if not archive.Rules(db, "").auto:
+            for ident, path in db.execute("SELECT s.id, f.path FROM section s JOIN folder f ON f.generation=s.generation ORDER BY f.path"):
+                keeps.setdefault(ident, []).append(path)
         private = dict(db.execute("SELECT section, generation FROM intake"))
         for ident, gen in private.items():
             keeps[ident] = archive._kept_folders(db, gen)
@@ -155,17 +156,11 @@ def access(name: str) -> dict:
 def sees_new(name: str) -> list[dict]:
     """Which other instances see what enters by itself from this one's folders, as readers()."""
     gen = archive.generation(name)
-    held, seen = everyone(), {}
     with archive._db() as db:
-        rules = archive.Rules(db, gen)
-        ways = {rules.of(f) for f in ("", *rules.folders)} - {""} or {"auto" if rules.auto else "kept"}
-        for private in {way == "auto" for way in ways}:
-            own = db.execute("SELECT section FROM intake WHERE generation=?" if private else
-                             "SELECT id FROM section WHERE generation=?", (gen,)).fetchone()
-            for r in readers(held, own[0] if own else "", private or own is None and rules.auto):
-                if r["instance"] not in seen or LEVELS.index(r["level"]) > LEVELS.index(seen[r["instance"]]["level"]):
-                    seen[r["instance"]] = r
-    return [r for r in seen.values() if r["instance"] != name]
+        private = archive.Rules(db, gen).auto
+        own = db.execute("SELECT section FROM intake WHERE generation=?" if private else
+                         "SELECT id FROM section WHERE generation=?", (gen,)).fetchone()
+    return [r for r in readers(everyone(), own[0] if own else "", private) if r["instance"] != name]
 
 
 # -- sections ---------------------------------------------------------------------------------------------------------
