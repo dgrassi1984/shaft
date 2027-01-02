@@ -311,6 +311,9 @@ class PaceTest(Base):
         self.fill()
         self.now = time.time()
         self.enter(mock.patch.object(sort.time, "time", lambda: self.now))
+        self.enter(mock.patch.object(sort, "MANY", 1000))            # no first filling, but where a test makes one
+        self.busy = set()
+        self.enter(mock.patch("supervisor.runner.is_busy", lambda name: name in self.busy))
 
         self.real_ask = ASK
 
@@ -327,6 +330,57 @@ class PaceTest(Base):
             self.now += sort.PAUSE_S
         self.assertEqual([n for n, _ in self.asked], ["moth", "wisp", "moth"])
         self.assertEqual(sort.state()["held"], [])
+
+    def test_a_first_filling_goes_faster_only_while_it_takes_nothing_from_the_instances(self):
+        """Both ways: each reason slows it down, and it goes fast again once that is over."""
+        self.models.update(wisp="codex/x", moth="codex/x")
+        window = {"expired": False, "used_percent": 20, "elapsed_percent": 40}
+        self.enter(mock.patch.object(sort, "MANY", 10))
+        self.enter(mock.patch.object(sort.usage, "plan_allowance", lambda plan: {"windows": [window]}))
+        sort.run()
+        self.now += sort.PAUSE_FIRST_S - 1
+        self.assertEqual(sort._ready(), [])
+        self.now += 1
+        fast = sort._ready
+        self.assertTrue(fast())
+        for slow in ({"used_percent": 50, "elapsed_percent": 90}, {"used_percent": 41}, {"elapsed_percent": None}, {"expired": True}):
+            with self.subTest(slow), mock.patch.dict(window, slow):
+                self.assertEqual(fast(), [])
+            self.assertTrue(fast())
+        self.busy = {"moth"}                                         # a cycle, or an answer to the operator
+        self.assertEqual(fast(), [])
+        self.now += sort.PAUSE_S - sort.PAUSE_FIRST_S
+        self.assertTrue(fast())                                      # as always then
+        self.busy = set()
+        sort.run()
+        self.assertEqual(len(self.asked), 2)
+        self.now += sort.PAUSE_FIRST_S
+        sort.run()
+        self.assertEqual(len(self.asked), 3)                         # a pause is never added to another
+
+    def test_the_last_of_a_first_filling_and_changed_ones_take_their_time(self):
+        self.models["moth"] = ""
+        self.enter(mock.patch.object(sort, "MANY", 10))
+        sort.run()                                                   # 12 of 20 are left
+        self.now += sort.PAUSE_FIRST_S
+        sort.run()                                                   # and now 4
+        self.assertEqual(len(self.asked), 2)
+        self.now += sort.PAUSE_FIRST_S
+        self.assertEqual(sort._ready(), [])
+        with archive._db(write=True) as db:
+            db.execute("UPDATE sorting SET rules=0")                 # 20 are due, and 16 of them have been looked at
+        self.assertEqual(sort._ready(), [])
+        self.now += sort.PAUSE_S - sort.PAUSE_FIRST_S
+        self.assertEqual(sort._ready(), ["wisp"])
+
+    def test_the_days_dollars_hold_a_fast_filling_too(self):
+        self.enter(mock.patch.object(sort, "MANY", 10))
+        sort.run()
+        self.now += sort.PAUSE_FIRST_S
+        self.assertTrue(sort._ready())
+        with mock.patch.object(sort.ledger, "spend", lambda *_: [(datetime.now().isoformat(), sort.DAILY_USD)]), \
+                mock.patch.object(type(sort.cloudllm.USAGE), "exists", lambda _: True):
+            self.assertEqual(sort._ready(), [])
 
     def test_providers_do_not_wait_for_each_other_and_a_call_that_ends_badly_counts(self):
         self.models["moth"] = "claude-x"
