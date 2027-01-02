@@ -49,10 +49,10 @@ def section(db, name: str, gen: str) -> str:
     return ident
 
 
-def fill(budget: float = BUDGET_S) -> None:
-    """Take in what is due, for about this many seconds."""
+def fill(budget: float | None = None) -> None:
+    """Take in what is due, for about this many seconds (BUDGET_S)."""
     global _last
-    until = time.monotonic() + budget
+    until = time.monotonic() + (BUDGET_S if budget is None else budget)
     names = core.instance_names()
     after = [n for n in names if n > _last]
     for name in after + [n for n in names if n <= _last]:

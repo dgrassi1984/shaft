@@ -19,8 +19,9 @@ class Base(test_archive.Base):
         super().setUp()
         intake._last = ""
         archive._told.clear()
+        self.enterContext(mock.patch.object(intake, "BUDGET_S", 30))           # however loaded this Mac is
 
-    def fill(self, budget=30):
+    def fill(self, budget=None):
         intake._next.clear()
         intake.fill(budget)
 
