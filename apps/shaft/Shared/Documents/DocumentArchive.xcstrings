@@ -2880,6 +2880,16 @@
           }
         }
       }
+    },
+    "Some wait for their instance’s model. “What Enters the Archive”, in the menu, says why. You can already search and read all of them.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alcuni aspettano il modello della loro istanza. Il perché è in «Cosa entra nell’archivio», nel menu. Puoi già cercarli e leggerli tutti."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

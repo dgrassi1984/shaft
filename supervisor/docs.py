@@ -384,7 +384,7 @@ def misnamed(name: str) -> list[str]:
         try:
             _rel(rel.as_posix())
         except Refused:
-            if not any(x.startswith(".") for x in rel.parts) and not any((base / x).is_symlink() for x in (rel, *rel.parents)):
+            if p.is_file() and not any(x.startswith(".") for x in rel.parts) and not any((base / x).is_symlink() for x in (rel, *rel.parents)):
                 found.append(rel.as_posix())
     return sorted(found)
 

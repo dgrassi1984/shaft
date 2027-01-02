@@ -90,6 +90,7 @@ public struct ArchiveIntake: Decodable, Sendable, Equatable {
             public var why: String
         }
 
+        public var documents: Int?
         public var waiting: Int
         /// About how long the rest takes, where the server can tell.
         public var minutes: Int?
@@ -109,13 +110,11 @@ public struct ArchiveIntake: Decodable, Sendable, Equatable {
     public var filling: Filling? {
         let archived = instances.reduce(0) { $0 + $1.archived }
         let entering = instances.reduce(0) { $0 + $1.waiting }
-        let sorting = self.sorting?.waiting ?? 0
-        let total = archived + entering
         if entering > 20 || (archived == 0 && entering > 0) {
-            return Filling(step: .entering, done: archived, total: total, minutes: nil)
+            return Filling(step: .entering, done: archived, total: archived + entering, minutes: nil)
         }
-        guard sorting > 20, sorting <= total else { return nil }
-        return Filling(step: .sorting, done: total - sorting, total: total, minutes: self.sorting?.minutes)
+        guard let sorting, let total = sorting.documents, sorting.waiting > 20, sorting.waiting <= total else { return nil }
+        return Filling(step: .sorting, done: total - sorting.waiting, total: total, minutes: sorting.minutes)
     }
 
     public var sorting: Sorting?

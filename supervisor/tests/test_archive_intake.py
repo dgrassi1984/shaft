@@ -127,6 +127,7 @@ class FillTest(Base):
         for rel in ("attività.md", "a/b/c/d/deep.md", ".hidden/x.md"):
             (base / rel).parent.mkdir(parents=True, exist_ok=True)
             (base / rel).write_text("text\n")
+        (base / "caffè.md").mkdir()
         (base / "link.md").symlink_to(base / "attività.md")
         self.fill()
         self.assertEqual({unicodedata.normalize("NFC", p): w for p, w in self.why().items()}, {"attività.md": "name", "a/b/c/d/deep.md": "name"})

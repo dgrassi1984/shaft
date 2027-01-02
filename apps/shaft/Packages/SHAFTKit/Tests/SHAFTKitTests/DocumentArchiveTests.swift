@@ -815,12 +815,12 @@ struct DocumentArchiveTests {
         func filling(archived: Int, entering: Int, sorting: Int, minutes: String = "90") throws -> ArchiveIntake.Filling? {
             try decode(ArchiveIntake.self, """
                 {"on":true,"instances":[{"instance":"wisp","documents":2000,"archived":\(archived),"waiting":\(entering),
-                 "enters":true,"out":[],"left_out":[]}],"sorting":{"waiting":\(sorting),"minutes":\(minutes),"held":[]}}
+                 "enters":true,"out":[],"left_out":[]}],"sorting":{"documents":\(archived),"waiting":\(sorting),"minutes":\(minutes),"held":[]}}
                 """).filling
         }
         #expect(try filling(archived: 0, entering: 3, sorting: 0) == .init(step: .entering, done: 0, total: 3, minutes: nil))
         #expect(try filling(archived: 200, entering: 800, sorting: 200) == .init(step: .entering, done: 200, total: 1000, minutes: nil))
-        #expect(try filling(archived: 1000, entering: 1, sorting: 700) == .init(step: .sorting, done: 301, total: 1001, minutes: 90))
+        #expect(try filling(archived: 1000, entering: 1, sorting: 700) == .init(step: .sorting, done: 300, total: 1000, minutes: 90))
         #expect(try filling(archived: 1000, entering: 0, sorting: 700, minutes: "null")?.minutes == nil)
         #expect(try filling(archived: 1000, entering: 2, sorting: 20) == nil)
     }
@@ -843,7 +843,7 @@ struct DocumentArchiveTests {
         #expect(instance.leftOut.first?.kind == .folder)
         #expect(instance.out.map(\.why) == [.unknown, .failed, .doubt, .doubt, .name])
         #expect(instance.out[1].text == "Could not read the file.")
-        #expect(instance.out.suffix(2).map(\.of) == [.trash, .moved])
+        #expect(instance.out.filter { $0.why == .doubt }.map(\.of) == [.trash, .moved])
         #expect(intake.lowSpace == true)
     }
 

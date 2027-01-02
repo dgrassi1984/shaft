@@ -62,7 +62,8 @@ struct ArchiveHome: View {
         }
         .onChange(of: pass) { if failedFind { retry += 1 } }
         .task(id: active ? pass : -1) {
-            guard active, archive?.canLeaveOut == true, let fresh = try? await client.archiveIntake(), !Task.isCancelled else { return }
+            guard active, archive?.canLeaveOut == true,
+                  intake == nil || intake?.filling != nil || (browser?.waiting ?? 0) > 0, let fresh = try? await client.archiveIntake(), !Task.isCancelled else { return }
             intake = fresh
         }
         .onChange(of: searchFocus) { searching = true }
@@ -101,7 +102,8 @@ struct ArchiveHome: View {
 
     @ViewBuilder
     private func overview(_ browser: ArchiveBrowser) -> some View {
-        if let filling = intake?.filling { ArchiveFillingCard(filling: filling, lowSpace: intake?.lowSpace == true) }
+        if let filling = intake?.filling { ArchiveFillingCard(filling: filling, lowSpace: intake?.lowSpace == true,
+                                                                  held: intake?.sorting?.held.isEmpty == false) }
         if browser.recent.isEmpty && browser.workingCount == 0 {
             if intake?.filling == nil { Text("No documents in the archive yet.", tableName: "DocumentArchive").foregroundStyle(Color.textSecondary) }
         } else {
@@ -243,6 +245,7 @@ struct ArchiveHome: View {
 private struct ArchiveFillingCard: View {
     let filling: ArchiveIntake.Filling
     let lowSpace: Bool
+    let held: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
@@ -280,6 +283,10 @@ private struct ArchiveFillingCard: View {
     private var note: Text {
         if lowSpace {
             return Text("Less than 10 GB is free on the server’s disk. New documents wait until there is more room.",
+                        tableName: "DocumentArchive")
+        }
+        if held && filling.step == .sorting && filling.minutes == nil {
+            return Text("Some wait for their instance’s model. “What Enters the Archive”, in the menu, says why. You can already search and read all of them.",
                         tableName: "DocumentArchive")
         }
         return Text("It goes on by itself, a little at a time, and there is nothing for you to do. You can already search and read what is here.",

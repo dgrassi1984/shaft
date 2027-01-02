@@ -2185,8 +2185,8 @@ how far the documents that enter by themselves are. `documents` is how many file
 `failed`, and `text` then says what went wrong, or `doubt`: under a new name it may be a document that is out, and `of` says
 how that one is (`left_out`, `deleted` or `trash`; `moved`: it is in the archive, outside the instance's own section, and its file is gone).
 The operator decides: letting that `document` in with `"out": false`
-ends the doubt, and leaving it out keeps it out. Beside `instances`, `"sorting": {"waiting": int, "minutes": int|null, "held": [{instance, why}]}`:
-how many documents have no topic yet, about how long they take (null where nobody can tell), and the instances whose model cannot be asked now, with the reason as readable text. `left_out`: `[{kind, path}]`, what the operator left out. `on` is false until
+ends the doubt, and leaving it out keeps it out. Beside `instances`, `"sorting": {"documents": int, "waiting": int, "minutes": int|null, "held": [{instance, why}]}`:
+how many documents there are, how many of them have no topic yet, about how long they take (null where nobody can tell), and the instances whose model cannot be asked now, with the reason as readable text. `left_out`: `[{kind, path}]`, what the operator left out. `on` is false until
 the first one enters.
 **`POST /app/v1/archive/intake`** `{"instance", "kind": "folder" or "document", "path", "out": bool, "trash": bool}` → the same with
 `trashed`: int. Leave a folder (`""` is the whole instance) or a document out, or let it in again. What is in stays there, or

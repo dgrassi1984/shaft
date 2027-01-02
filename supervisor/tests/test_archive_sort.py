@@ -68,7 +68,7 @@ class SortTest(Base):
                                                          ("person", "Ada", "@auto"), ("date", "2026-05", "@auto")})
         self.assertTrue(self.of("wisp")["log.md"]["working"])
         self.assertIsNone(self.topic("log.md"))
-        self.assertEqual(sort.state(), {"waiting": 0, "minutes": None, "held": []})
+        self.assertEqual(sort.state(), {"documents": 2, "waiting": 0, "minutes": None, "held": []})
         sort.run()
         self.assertEqual(len(self.asked), 1)                       # and none of it twice
 
@@ -427,11 +427,15 @@ class PaceTest(Base):
     def test_it_says_about_how_long_the_rest_takes(self):
         self.enter(mock.patch.object(sort.cloudllm, "USAGE", self.base / "usage.jsonl"))
         self.refusing("none", None)
-        calls = -(-len(self.due("wisp")) // sort.BATCH)
-        self.assertEqual(sort.state()["minutes"], calls * sort.PAUSE_S // 60)
-        sort.cloudllm._record("wisp@archive", "openrouter/a", 1, 1, 0.5, 0.0, "stop", None)       # two such calls a day
-        self.assertEqual(sort.state()["minutes"], calls * 12 * 60)
-        with mock.patch.object(core, "paused", return_value=True):
+        self.models["moth"] = self.models["wisp"]
+        self.assertTrue(self.due("moth"))
+        calls = {name: -(-len(self.due(name)) // sort.BATCH) for name in ("wisp", "moth")}
+        self.assertEqual(sort.state()["minutes"], sum(calls.values()) * sort.PAUSE_S // 60)       # they take turns at a provider
+        for name in calls:
+            sort.cloudllm._record(f"{name}@archive", "openrouter/a", 1, 1, 0.5, 0.0, "stop", None)            # two such calls a day
+        self.assertEqual(sort.state()["minutes"], max(calls.values()) * 12 * 60)                  # each has a day's share of its own
+        self.assertEqual(sort.state()["documents"], len(self.of("wisp")) + len(self.of("moth")))
+        with mock.patch.object(core, "paused", lambda name: name == "moth"):                      # nobody knows until when
             self.assertIsNone(sort.state()["minutes"])
 
     def test_another_text_begins_its_tries_anew(self):
