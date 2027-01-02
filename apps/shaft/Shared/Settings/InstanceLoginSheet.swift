@@ -52,35 +52,45 @@ struct InstanceLoginSheet: View {
                 }
 
                 Section {
-                    if form.login.needs.contains("username") {
-                        labelled("User name") {
-                            TextField("User name", text: $form.username,
-                                      prompt: Text(form.hasStoredUsername ? form.address ?? "" : "User name"))
-                                .textContentType(.username)
-                                .autocorrectionDisabled()
-                                #if os(iOS)
-                                .textInputAutocapitalization(.never)
-                                #endif
+                    if let account = form.login.account, !account.isEmpty {
+                        Text("Uses the login saved as \(account)")
+                    } else {
+                        if form.login.needs.contains("username") {
+                            labelled("User name") {
+                                TextField("User name", text: $form.username,
+                                          prompt: Text(form.hasStoredUsername ? form.address ?? "" : "User name"))
+                                    .textContentType(.username)
+                                    .autocorrectionDisabled()
+                                    #if os(iOS)
+                                    .textInputAutocapitalization(.never)
+                                    #endif
+                            }
+                            .disabled(store.saving || form.hasWarning)
                         }
-                        .disabled(store.saving || form.hasWarning)
-                    }
-                    if form.login.needs.contains("password") {
-                        labelled("Password") {
-                            SecureField("Password", text: $form.password,
-                                        prompt: Text(form.hasStoredPassword ? "Unchanged" : "Password"))
-                                .textContentType(.password)
+                        if form.login.needs.contains("password") {
+                            labelled("Password") {
+                                SecureField("Password", text: $form.password,
+                                            prompt: Text(form.hasStoredPassword ? "Unchanged" : "Password"))
+                                    .textContentType(.password)
+                            }
+                            .disabled(store.saving || form.hasWarning)
                         }
-                        .disabled(store.saving || form.hasWarning)
                     }
                     if let message = form.message {
                         Text(message).foregroundStyle(Color.warning)
                     }
                 } footer: {
                     let privateValues = form.login.cloud == nil ? "the password or the session" : "the password, session or device keys"
-                    Text("SHAFT signs in for \(store.instance) and sends your sign-in details only to the sign-in hosts above. "
+                    let actionNote = form.usesAccount
+                        ? "Approve only if you recognize the service."
+                        : "Fill it in only if you recognize the service."
+                    let codeNote = form.login.code?.sends == true
+                        ? (form.usesAccount ? " Approving asks the service to send you a code."
+                           : " Saving asks the service to send you a code.")
+                        : ""
+                    Text("SHAFT signs in for \(store.instance) and sends \(form.usesAccount ? "the" : "your") sign-in details only to the sign-in hosts above. "
                          + "\(store.instance) never sees \(privateValues). "
-                         + "Fill it in only if you recognize the service."
-                         + (form.login.code?.sends == true ? " Saving asks the service to send you a code." : ""))
+                         + actionNote + codeNote)
                         .foregroundStyle(Color.textSecondary)
                 }
                 .listRowBackground(Color.elevated)
@@ -103,7 +113,7 @@ struct InstanceLoginSheet: View {
                 }
                 if !form.hasWarning {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") {
+                        Button(form.usesAccount ? LocalizedStringKey("Approve") : LocalizedStringKey("Save")) {
                             Task {
                                 if await form.submit(to: store), !form.choosingDevices { dismiss() }
                             }

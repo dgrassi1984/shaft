@@ -1,4 +1,4 @@
-import { actRules, actionDigest, canonicalJSON, cutFacts, inspectPage, localPatterns, pressKeys, sellsSomething, sensitiveField } from "./core.mjs";
+import { actRules, actionDigest, canonicalJSON, conceal, concealValue, cutFacts, inspectPage, localPatterns, ownSubmitAllowed, passwordAllowed, pressKeys, scopeSecrets, sellsSomething, sensitiveField } from "./core.mjs";
 import { changeGuard, changeSubmit, clearSubmitRules, refuseDuringAction } from "./rules.mjs";
 
 export class TabError extends Error {
@@ -49,6 +49,22 @@ export async function restoreStopped(runs) {
 
 function fail(code, message) {
   throw new TabError(code, message);
+}
+
+function concealResult(state, result) {
+  const secret = state.args?.secret;
+  if (!result || typeof result !== "object" || typeof secret !== "string" || secret === "") return result;
+  const { digest, ...rest } = result;
+  const hidden = concealValue(rest, secret);
+  return digest === undefined ? hidden : { ...hidden, digest };
+}
+
+function bury(state, error) {
+  if (error instanceof Error && typeof error.message === "string") {
+    const message = conceal(error.message, state.args?.secret);
+    if (message !== error.message) error.message = message;
+  }
+  return error;
 }
 
 function check(state, initial = false) {
@@ -237,13 +253,13 @@ async function world(state) {
   return { doc: frame.loaderId, context: executionContextId, frame: frame.id };
 }
 
-const inspection = `function(mode, arg) { return (${inspectPage.toString()}).call(this, mode, arg, ${sensitiveField.toString()}, ${sellsSomething.toString()}, ${canonicalJSON.toString()}); }`;
+const inspection = `function(mode, arg) { return (${inspectPage.toString()}).call(this, mode, arg, ${sensitiveField.toString()}, ${sellsSomething.toString()}, ${canonicalJSON.toString()}, ${scopeSecrets.toString()}, ${conceal.toString()}, ${concealValue.toString()}); }`;
 
 async function evaluate(state, page, expression, returnByValue = false) {
   const { result, exceptionDetails } = await command(state, "Runtime.evaluate", {
     expression, contextId: page.context, returnByValue,
   });
-  if (exceptionDetails) fail("failed", `The page check failed: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
+  if (exceptionDetails) fail("failed", conceal(`The page check failed: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`, state.args.secret));
   return result;
 }
 
@@ -251,7 +267,7 @@ async function call(state, objectId, fn, args, returnByValue = true, userGesture
   const { result, exceptionDetails } = await command(state, "Runtime.callFunctionOn", {
     objectId, functionDeclaration: fn, arguments: args, returnByValue, userGesture,
   });
-  if (exceptionDetails) fail("failed", `The page check failed: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
+  if (exceptionDetails) fail("failed", conceal(`The page check failed: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`, state.args.secret));
   return result;
 }
 
@@ -273,7 +289,10 @@ async function resolve(state, page, ref) {
 
 async function look(state, page) {
   refs.delete(state.target.tabId);
-  const object = await evaluate(state, page, `(${inspection}).call(document, "look", {})`);
+  const root = await evaluate(state, page, "document");
+  const object = await call(state, root.objectId, inspection, [
+    { value: "look" }, { value: { secret: typeof state.args.secret === "string" ? state.args.secret : "" } },
+  ], false);
   const data = (await call(state, object.objectId,
     "function() { const {nodes, ...data} = this; return data; }", [])).value;
   const nodes = await call(state, object.objectId, "function() { return this.nodes; }", [], false);
@@ -296,11 +315,12 @@ async function look(state, page) {
   return { ...data, doc: page.doc };
 }
 
-const withRef = new Set(["click", "type", "press", "select"]);
+const withRef = new Set(["click", "type", "press", "select", "password"]);
 function validateAction(args) {
   if (!withRef.has(args.action) && !["scroll", "back", "show"].includes(args.action)) fail("not-allowed");
   if (args.action === "press" && !Object.hasOwn(pressKeys, args.key)) fail("not-allowed");
   if (args.action === "type" && typeof args.text !== "string") fail("not-allowed");
+  if (args.action === "password" && (typeof args.secret !== "string" || args.secret === "")) fail("not-allowed");
   if (args.action === "select" && typeof args.option !== "string") fail("not-allowed");
 }
 
@@ -326,15 +346,23 @@ async function facts(state, page, object) {
 
 function allowed(state, data) {
   const { facts } = data;
-  if (facts.disabled || facts.sensitive || facts.type === "file" || facts.download ||
-      (facts.submits || state.args.action === "press" && state.args.key === "Enter") && facts.form?.files ||
-      ((facts.submits || state.args.action === "press" && state.args.key === "Enter") && facts.form?.sensitive) ||
+  const { args } = state;
+  const submits = facts.submits || args.action === "press" && args.key === "Enter";
+  const typing = args.action === "password" && passwordAllowed(facts);
+  const ownSubmit = ownSubmitAllowed(facts, args);
+  // Enter in the password field submits it. Every other action on a sensitive field stays refused; a card or a code always does.
+  const onSensitive = facts.sensitive && !typing &&
+    !(ownSubmit && args.action === "press" && args.key === "Enter" && facts.sensitive === "password");
+  if (facts.disabled || onSensitive || facts.type === "file" || facts.download ||
+      submits && facts.form?.files ||
+      submits && facts.form?.sensitive && !ownSubmit ||
       facts.href && (!/^https?:/i.test(facts.href) || localPatterns.some(pattern => new RegExp(pattern, "i").test(facts.href)))) {
     fail("not-allowed");
   }
-  if (state.args.action === "type" && !facts.editable) fail("not-allowed");
+  if (args.action === "type" && !facts.editable) fail("not-allowed");
+  if (args.action === "password" && !typing) fail("not-allowed");
   // Such a key changes the choice in these, which only the browser's own keyboard does: select is there for lists.
-  if (state.args.action === "press" && /^(Arrow|Page|Home|End)/.test(state.args.key) && (facts.tag === "select" ||
+  if (args.action === "press" && /^(Arrow|Page|Home|End)/.test(args.key) && (facts.tag === "select" ||
       facts.tag === "input" && !["text", "search", "tel", "url", "email", ""].includes(facts.type))) fail("not-allowed");
 }
 
@@ -432,10 +460,12 @@ async function act(state, page, object) {
       await perform(state, object, "click", { point }, data);
       break;
     }
+    case "password":
     case "type": {
       if (!(await call(state, object, inspection, [{ value: "selectAll" }, { value: null }])).value ||
           !(await call(state, object, inspection, [{ value: "active" }, { value: null }])).value) fail("changed");
-      const text = data.facts.tag === "input" ? args.text.replace(/[\r\n]/g, "") : args.text;
+      const entered = args.action === "password" ? args.secret : args.text;
+      const text = data.facts.tag === "input" ? entered.replace(/[\r\n]/g, "") : entered;
       await perform(state, object, "insert", { text }, data);
       state.differs = !(await call(state, object, inspection, [{ value: "holds" }, { value: text }])).value;
       break;
@@ -479,7 +509,8 @@ async function act(state, page, object) {
   // The action is done: a page that cannot show the strip, such as an error page, does not undo it.
   if (/^https?:/i.test(tab.url)) await signal(state, tab).catch(() => {});
   check(state);
-  return { done: true, url: tab.url, ...(state.dialog !== undefined ? { dialog: state.dialog } : {}),
+  const secret = args.secret;
+  return { done: true, url: conceal(tab.url, secret), ...(state.dialog !== undefined ? { dialog: conceal(state.dialog, secret) } : {}),
     ...(state.blocked ? { blocked: true } : {}),
     ...(state.differs ? { differs: true } : {}), ...(state.downloaded ? { downloaded: true } : {}), ...(state.opened.length ? { opened: state.opened } : {}) };
 }
@@ -564,11 +595,15 @@ export function browserOperation(op, args, getTab) {
       check(state);
       if (state.detachFailed) fail(state.dispatched ? "unknown" : "failed", "The browser did not let go of the tab.");
       if (state.nextRefs) refs.set(state.target.tabId, state.nextRefs);
-      return result;
+      return concealResult(state, result);
     } catch (error) {
-      check(state);
+      try {
+        check(state);
+      } catch (later) {
+        throw bury(state, later);
+      }
       if (state.dispatched) fail("unknown");
-      throw error;
+      throw bury(state, error);
     } finally {
       waiting.delete(state);
     }

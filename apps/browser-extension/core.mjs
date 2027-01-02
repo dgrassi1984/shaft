@@ -49,7 +49,7 @@ export function isHTML(contentType, text) {
 
 // The version of the code that is running, sent to SHAFT. The manifest's own can be newer: after an app update the
 // browser may show the new manifest and still run the old worker. Keep it equal to the manifest's (a test checks).
-export const codeVersion = "0.4.0";
+export const codeVersion = "0.5.0";
 
 // Local, private and tailnet addresses, by spelling. The supervisor also checks what names resolve to.
 // One pattern each: Chromium refuses a rule whose regex compiles to more than 2 KB, as all of them in one did.
@@ -118,6 +118,56 @@ export function sensitiveField(type, autocomplete, name, label) {
   return "";
 }
 
+// Copied into the page as source, so each one stands alone: no calls out to this module.
+export function conceal(text, secret) {
+  const value = String(text ?? "");
+  if (typeof secret !== "string" || secret === "" || !value.includes(secret)) return value;
+  return value.split(secret).join("(hidden)");
+}
+
+export function concealValue(value, secret) {
+  if (typeof value === "string") {
+    if (typeof secret !== "string" || secret === "" || !value.includes(secret)) return value;
+    return value.split(secret).join("(hidden)");
+  }
+  if (Array.isArray(value)) return value.map(item => concealValue(item, secret));
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, concealValue(item, secret)]));
+  }
+  return value;
+}
+
+// Rows are the form's controls, or the same wider set a form-less element is judged on. `own` is true only when a
+// secret was given and every sensitive control is a password field holding that exact value. A card or a code, an
+// empty password, or a different one makes it false.
+export function scopeSecrets(rows, secret) {
+  const given = typeof secret === "string" && secret !== "";
+  const marked = rows.filter(row => row.sensitive);
+  return {
+    own: given && marked.length > 0 && marked.every(row =>
+      row.type === "password" && row.sensitive === "password" && row.value === secret),
+    passwords: rows.filter(row => row.type === "password").length,
+    new_password: rows.some(row => /(?:^|\s)new-password(?:\s|$)/i.test(String(row.autocomplete ?? ""))),
+  };
+}
+
+function securePage(url) {
+  return /^https:/i.test(String(url ?? ""));
+}
+
+export function passwordAllowed(facts) {
+  return !!facts && facts.tag === "input" && facts.type === "password" && facts.sensitive === "password" &&
+    facts.editable === true && facts.disabled !== true && securePage(facts.url);
+}
+
+export function ownSubmitAllowed(facts, args) {
+  const form = facts?.form;
+  const submits = facts?.submits === true || args?.action === "press" && args?.key === "Enter";
+  return !!submits && typeof args?.secret === "string" && args.secret !== "" &&
+    typeof args?.account === "string" && args.account !== "" && form?.own === true &&
+    securePage(facts?.url) && securePage(form?.action);
+}
+
 export function canonicalJSON(value) {
   if (Array.isArray(value)) return "[" + value.map(canonicalJSON).join(",") + "]";
   if (value !== null && typeof value === "object") {
@@ -127,12 +177,17 @@ export function canonicalJSON(value) {
 }
 
 // `kept` is part of what is approved but never leaves the extension, such as the values of hidden fields.
-export async function actionDigest(facts, args, kept) {
+// The account secret is not one of these keys: it must not be an input to the digest.
+export function digestInput(facts, args, kept) {
   const action = { action: args.action };
   for (const key of ["ref", "text", "key", "option"]) {
     if (args[key] !== undefined) action[key] = args[key];
   }
-  const bytes = new TextEncoder().encode(canonicalJSON({ facts, kept, ...action }));
+  return { facts, kept, ...action };
+}
+
+export async function actionDigest(facts, args, kept) {
+  const bytes = new TextEncoder().encode(canonicalJSON(digestInput(facts, args, kept)));
   const hash = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -154,7 +209,7 @@ export function sellsSomething(address, text) {
 }
 
 // This function runs in a CDP isolated world. Values are masked before crossing that boundary.
-export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonicalJSON) {
+export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonicalJSON, scopeSecrets, conceal, concealValue) {
   const interactiveRoles = new Set(["button", "link", "textbox", "searchbox", "checkbox", "radio",
     "switch", "combobox", "listbox", "option", "tab", "menuitem", "menuitemcheckbox", "menuitemradio",
     "slider", "spinbutton", "treeitem"]);
@@ -279,6 +334,11 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
     const matches = arg.action === "select" && tag(el) === "select" ?
       Array.from(el.options).filter(option => option.label === arg.option) : [];
     const selected = matches.length === 1 ? matches[0] : null;
+    const raw = field => field.isContentEditable ? String(field.innerText ?? "") : String(field.value ?? "");
+    // own is one of the approved facts, so the check immediately before a submit sees a password that no longer matches.
+    const scope = scopeSecrets(candidates.map(field => ({
+      type: type(field), sensitive: sensitive(field), value: raw(field), autocomplete: attr(field, "autocomplete"),
+    })), arg.secret);
     const facts = {
       url: location.href, doc: arg.doc, frame_url: location.href, title: document.title,
       tag: tag(el), type: kind, role: role(el), label: label(el),
@@ -288,9 +348,10 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
       submits, toggle: toggle(el), popup: !!el && (el.hasAttribute("aria-haspopup") || el.hasAttribute("aria-expanded")),
       search: kind === "search" || role(el) === "searchbox" || form && method === "get" &&
         !!form.closest('[role="search"]') || false,
-      sensitive: sensitive(el), in_form: !!form,
+      sensitive: sensitive(el), in_form: !!form, own: scope.own, passwords: scope.passwords, new_password: scope.new_password,
       form: form ? { method, action: destination, sensitive: candidates.some(field => !!sensitive(field)),
-        files: candidates.some(field => type(field) === "file" && field.files.length > 0) } : null,
+        files: candidates.some(field => type(field) === "file" && field.files.length > 0),
+        own: scope.own, passwords: scope.passwords, new_password: scope.new_password } : null,
       fields, fields_more: fields.length > 40,
       hidden_fields: candidates.filter(field => type(field) === "hidden").length,
       shop: sellsSomething(`${location.pathname} ${location.search} ${document.title}`,
@@ -300,7 +361,9 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
     };
     const kept = form ? [submitter ? [submitter.name, submitter.value] : null,
       ...Array.from(formProperty("elements"), field => [field.name, String(field.value ?? ""), !!field.checked])] : null;
-    return { facts, kept, submitter, selectValid: !!selected && !selected.disabled && !selected.parentElement?.disabled };
+    const secret = arg.secret;
+    return { facts: concealValue(facts, secret), kept: concealValue(kept, secret), submitter,
+      selectValid: !!selected && !selected.disabled && !selected.parentElement?.disabled };
   };
   // The page's own code runs at every event: what was approved must still be there at the next step.
   const same = () => { const { facts, kept } = gather(arg.args); return canonicalJSON(JSON.parse(JSON.stringify([facts, kept]))) === arg.expected; };
@@ -425,6 +488,7 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
   if (mode === "look") {
     const outline = [], nodes = [];
     let size = 0, truncated = false;
+    const secret = arg?.secret;
     function add(row, el) {
       const length = JSON.stringify(row).length + 24;
       if (size + length > 199_000) {
@@ -442,7 +506,7 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
       if (truncated) return;
       if (node.nodeType === Node.TEXT_NODE) {
         const text = clean(node.nodeValue);
-        if (text) add({ text });
+        if (text) add({ text: conceal(text, secret) });
         return;
       }
       if (node.nodeType !== Node.ELEMENT_NODE || !visible(node) ||
@@ -451,14 +515,14 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
       if (["iframe", "frame"].includes(tag(node))) {
         let host = "unknown";
         try { host = new URL(node.src, location.href).host || "unknown"; } catch {}
-        add({ text: `[frame from ${host}: not reachable]` });
+        add({ text: conceal(`[frame from ${host}: not reachable]`, secret) });
         return;
       }
       if (interactive(node)) {
-        const row = { role: role(node) || "button", name: label(node) };
+        const row = { role: role(node) || "button", name: conceal(label(node), secret) };
         if (tag(node) === "select" && !sensitive(node)) {
-          row.value = Array.from(node.selectedOptions, option => option.label).join(", ");
-        } else if (editable(node) || sensitive(node)) row.value = value(node);
+          row.value = conceal(Array.from(node.selectedOptions, option => option.label).join(", "), secret);
+        } else if (editable(node) || sensitive(node)) row.value = conceal(value(node), secret);
         if (toggle(node)) row.checked = checked(node);
         if (node.hasAttribute("aria-expanded")) row.expanded = attr(node, "aria-expanded") === "true";
         if (disabled(node)) row.disabled = true;
@@ -466,7 +530,7 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
         if (tag(node) === "select" && !sensitive(node)) {
           for (const option of node.options) {
             if (truncated) break;
-            add({ text: option.label });
+            add({ text: conceal(option.label, secret) });
           }
         }
         return;
@@ -476,7 +540,7 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
     }
     if (document.body) walk(document.body);
     else if (document.documentElement) walk(document.documentElement);
-    return { url: location.href, title: document.title, outline, nodes, truncated };
+    return { url: conceal(location.href, secret), title: conceal(document.title, secret), outline, nodes, truncated };
   }
 
   const { submitter: _, ...found } = gather(arg);

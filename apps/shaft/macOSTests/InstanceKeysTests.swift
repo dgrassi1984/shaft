@@ -611,4 +611,178 @@ struct InstanceKeysTests {
         #expect(store.keys == initial)
         #expect(store.deleteError == "Store is unreadable.")
     }
+
+    private nonisolated static func accountJSON(state: String = "used",
+                                                username: String = "operator@example.com") -> String {
+        """
+        {"keys":[{"name":"sitter","kind":"account","hosts":["sitter.example"],
+          "address":"\(username)","created":"2026-12-28T16:20:00","account":{"state":"\(state)"}}]}
+        """
+    }
+
+    private func makeAccountForm(state: String = "used",
+                                 username: String = "operator@example.com") throws -> InstanceAccountForm {
+        let keys = try SHAFTJSON.decoder().decode(
+            InstanceKeys.self, from: Data(Self.accountJSON(state: state, username: username).utf8)
+        )
+        return InstanceAccountForm(key: try #require(keys.keys.first))
+    }
+
+    @Test func accountFormRevealsCopiesAndClearsSecretsOnHideDisappearCancelAndLateReply() async throws {
+        let secret = "Ex4mple-S1tter!9876"
+        let server = SetupStub()
+        server.answer { _ in
+            .init(200, #"{"name":"sitter","username":"operator@example.com","password":"\#(secret)"}"#)
+        }
+        let store = makeStore(server)
+        let form = try makeAccountForm()
+        #expect(form.revealedPassword == nil)
+        #expect(!form.canSave(saving: false))
+        #expect(InstanceAccountForm.statusLine(for: "new") == "Not used on the site yet")
+        #expect(InstanceAccountForm.statusLine(for: "used") == "Typed on the site, not confirmed yet")
+        #expect(InstanceAccountForm.statusLine(for: "registered") == "Registered")
+
+        // Reveal holds password only on the form; hide clears it.
+        #expect(await form.reveal(from: store))
+        #expect(form.revealedPassword == secret)
+        #expect(store.keys == nil)
+        form.hide()
+        #expect(form.revealedPassword == nil)
+
+        // Copy while hidden fetches on demand and never leaves the password revealed in the form.
+        var copied: String?
+        #expect(await form.copyPassword(from: store) { value in copied = value; return true })
+        #expect(copied == secret)
+        #expect(form.revealedPassword == nil)
+
+        // Disappear (clearSecret) clears both revealedPassword and typed newPassword.
+        #expect(await form.reveal(from: store))
+        form.newPassword = "typed-replacement"
+        form.clearSecret()
+        #expect(form.revealedPassword == nil)
+        #expect(form.newPassword.isEmpty)
+
+        // Cancel clears secrets, username input and error.
+        #expect(await form.reveal(from: store))
+        form.username = "other@sitter.example"
+        form.newPassword = "typed-replacement"
+        form.cancel()
+        #expect(form.revealedPassword == nil)
+        #expect(form.newPassword.isEmpty)
+        #expect(form.username.isEmpty)
+
+        // Hiding while a reveal is in flight discards the late response.
+        let gate = Gate()
+        server.answer { _ in
+            .init(200, #"{"name":"sitter","username":"operator@example.com","password":"\#(secret)"}"#,
+                  hold: { await gate.wait() })
+        }
+        let pending = Task { await form.reveal(from: store) }
+        while !form.revealing { await Task.yield() }
+        form.hide()
+        gate.open()
+        #expect(await pending.value == false)
+        #expect(form.revealedPassword == nil)
+        #expect(!form.revealing)
+    }
+
+    @Test func accountFormBlankKeepsOmitsBlankFieldsAndRedactsErrors() async throws {
+        let server = SetupStub()
+        let store = makeStore(server)
+        let form = try makeAccountForm(state: "used", username: "operator@example.com")
+
+        // Both blank: cannot save and sends nothing.
+        form.username = "   "
+        form.newPassword = ""
+        #expect(!form.canSave(saving: false))
+        #expect(await form.submit(to: store) == false)
+        #expect(server.requests.isEmpty)
+
+        // Username only: omits password and transitions state to registered.
+        server.answer { _ in .init(200, Self.accountJSON(state: "registered", username: "renamed@sitter.example")) }
+        form.username = "  renamed@sitter.example  "
+        #expect(form.canSave(saving: false))
+        #expect(await form.submit(to: store))
+        #expect(form.currentUsername == "renamed@sitter.example")
+        #expect(form.state == "registered")
+        #expect(form.username.isEmpty)
+        #expect(form.revealedPassword == nil)
+        let first = try #require(server.requests.last)
+        #expect((first.method, first.path) == ("POST", "/app/v1/keys/wisp/account"))
+        #expect(first.json as? [String: String] == ["name": "sitter", "username": "renamed@sitter.example"])
+
+        // Password only: omits username, clears newPassword after save.
+        let rotated = "R0tated-S1tter!4321"
+        form.newPassword = rotated
+        #expect(form.canSave(saving: false))
+        #expect(await form.submit(to: store))
+        #expect(form.newPassword.isEmpty)
+        let second = try #require(server.requests.last)
+        #expect(second.json as? [String: String] == ["name": "sitter", "password": rotated])
+
+        // Error echoing submitted password is redacted.
+        let typedSecret = "secret-never-shown-in-error"
+        server.answer { _ in .init(400, #"{"error":{"code":"bad_request","message":"Invalid: \#(typedSecret)"}}"#) }
+        form.newPassword = typedSecret
+        #expect(await form.submit(to: store) == false)
+        #expect(form.saveError == "Couldn't save the account.")
+        #expect(form.saveError?.contains(typedSecret) == false)
+    }
+
+    @Test func accountStore404DistinguishesMissingRouteFromMissingAccount() async {
+        let server = SetupStub()
+        let store = makeStore(server)
+
+        // Older server without the route ("Nothing at ..."): newerServerMessage.
+        server.answer { _ in
+            .init(404, #"{"error":{"code":"not_found","message":"Nothing at /app/v1/keys/wisp/reveal."}}"#)
+        }
+        #expect(await store.revealAccount(name: "sitter") == .failed(InstanceKeysStore.newerServerMessage))
+        #expect(await store.changeAccount(name: "sitter", username: "a@sitter.example", password: nil)
+                == .failed(InstanceKeysStore.newerServerMessage))
+
+        // Non-JSON HTTP 404: newerServerMessage.
+        server.answer { _ in .init(404, "Not Found") }
+        #expect(await store.revealAccount(name: "sitter") == .failed(InstanceKeysStore.newerServerMessage))
+        #expect(await store.changeAccount(name: "sitter", username: "a@sitter.example", password: nil)
+                == .failed(InstanceKeysStore.newerServerMessage))
+
+        // Current server with not_found and a real server message: keeps the server message.
+        server.answer { _ in
+            .init(404, #"{"error":{"code":"not_found","message":"No account named sitter."}}"#)
+        }
+        #expect(await store.revealAccount(name: "sitter") == .failed("No account named sitter."))
+        #expect(await store.changeAccount(name: "sitter", username: "a@sitter.example", password: nil)
+                == .failed("No account named sitter."))
+    }
+
+    @Test func loginWithAccountApprovesWithBlankFields() async throws {
+        let payload = #"""
+        {"keys":[{"name":"sitter-api","kind":"login","address":null,"login":{
+          "state":"waiting","needs":[],"uses":["user name, as typed","password, as typed"],
+          "digest":"original","hosts":["api.sitter.example"],"account":"sitter"
+        }}]}
+        """#
+        let readyPayload = #"""
+        {"keys":[{"name":"sitter-api","kind":"login","address":"operator@example.com","login":{
+          "state":"ready","needs":[],"uses":["user name, as typed","password, as typed"],
+          "digest":"original","hosts":["api.sitter.example"],"account":"sitter"
+        }}]}
+        """#
+        let row = try #require(SHAFTJSON.decoder().decode(InstanceKeys.self, from: Data(payload.utf8)).keys.first)
+        let form = InstanceLoginForm(key: row, login: try #require(row.login))
+        #expect(form.usesAccount)
+        #expect(!form.hasStoredPassword)
+        #expect(form.canSave(saving: false))
+
+        let server = SetupStub()
+        server.answer { _ in .init(200, readyPayload) }
+        let store = makeStore(server)
+        #expect(await form.submit(to: store))
+        let request = try #require(server.requests.first)
+        #expect((request.method, request.path) == ("POST", "/app/v1/keys/wisp/login"))
+        #expect(request.json as? [String: String] == [
+            "name": "sitter-api", "username": "", "password": "", "digest": "original",
+        ])
+    }
 }

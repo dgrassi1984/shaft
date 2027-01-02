@@ -22,6 +22,16 @@ final class InstanceKeysStore {
         case failed(String)
     }
 
+    enum AccountOutcome: Equatable {
+        case saved
+        case failed(String)
+    }
+
+    enum RevealOutcome: Equatable {
+        case revealed(InstanceAccountSecret)
+        case failed(String)
+    }
+
     static let newerServerMessage = "This needs a newer SHAFT server."
     private static let changedLoginMessage = "What this login asks for has changed."
 
@@ -213,6 +223,52 @@ final class InstanceKeysStore {
         }
     }
 
+    /// Fetch an instance-created account's user name and password on demand. Returned to the caller and never stored.
+    func revealAccount(name: String) async -> RevealOutcome {
+        do {
+            let secret = try await client.revealInstanceAccount(instance, name: name)
+            return .revealed(secret)
+        } catch {
+            guard !APIError.isCancellation(error) else { return .failed("Cancelled.") }
+            let failure = APIError.from(error)
+            if Self.isMissingRoute(failure) {
+                return .failed(Self.newerServerMessage)
+            }
+            return .failed(failure?.message ?? error.localizedDescription)
+        }
+    }
+
+    /// Change an instance-created account's user name and/or password. Nil fields keep their stored values.
+    @discardableResult
+    func changeAccount(name: String, username: String?, password: String?) async -> AccountOutcome {
+        guard !saving, deleting == nil else { return .failed("Another change is already running.") }
+        saving = true
+        defer { saving = false }
+        let secret = password ?? ""
+        do {
+            var answer = try await client.changeInstanceAccount(instance, name: name,
+                                                                username: username, password: password)
+            answer.keys = redactingProblems(in: answer.keys, secret: secret)
+            show(answer)
+            return .saved
+        } catch {
+            guard !APIError.isCancellation(error) else { return .failed("Cancelled.") }
+            let failure = APIError.from(error)
+            if Self.isMissingRoute(failure) {
+                return .failed(Self.newerServerMessage)
+            }
+            let detail = failure?.message ?? error.localizedDescription
+            return .failed(message(detail, fallback: "Couldn't save the account.", redacting: secret))
+        }
+    }
+
+    private static func isMissingRoute(_ failure: APIError?) -> Bool {
+        guard let failure, failure.status == 404 else { return false }
+        guard failure.code == "not_found" else { return true }
+        let text = failure.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty || text.hasPrefix("Nothing at ")
+    }
+
     @discardableResult
     func delete(name: String) async -> Bool {
         guard deleting == nil, !saving else { return false }
@@ -268,8 +324,9 @@ final class InstanceLoginForm {
         if showsCode || login.state == "failed" { message = login.problem }
     }
 
+    var usesAccount: Bool { login.account?.isEmpty == false }
     var hasStoredUsername: Bool { address?.isEmpty == false }
-    var hasStoredPassword: Bool { login.needs.contains("password") && login.state != "waiting" }
+    var hasStoredPassword: Bool { !usesAccount && login.needs.contains("password") && login.state != "waiting" }
 
     private var trimmedUsername: String {
         username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -305,6 +362,7 @@ final class InstanceLoginForm {
         // No digest: what the server holds is damaged, and only Delete helps.
         guard !showsCode, !saving, !needsReload, !hasWarning, !login.digest.isEmpty else { return false }
         guard login.state == "waiting" else { return true }
+        if usesAccount { return true }
         return (!login.needs.contains("username") || !trimmedUsername.isEmpty)
             && (!login.needs.contains("password") || !password.isEmpty)
     }
@@ -322,7 +380,9 @@ final class InstanceLoginForm {
     func submit(to store: InstanceKeysStore) async -> Bool {
         guard canSave(saving: store.saving) else { return false }
         message = nil
-        let result = await store.fillLogin(name: name, username: trimmedUsername, password: password,
+        let sentUsername = usesAccount ? "" : trimmedUsername
+        let sentPassword = usesAccount ? "" : password
+        let result = await store.fillLogin(name: name, username: sentUsername, password: sentPassword,
                                            digest: login.digest, cloud: login.cloud != nil)
         switch result {
         case .saved:
@@ -628,5 +688,153 @@ final class InstanceKeyForm {
             }
         }
         return raw
+    }
+}
+
+/// Form state for the instance-created account sheet. Holds any revealed password on demand only and clears it on hide,
+/// disappear, background, cancel and save.
+@MainActor
+@Observable
+final class InstanceAccountForm {
+    let name: String
+    private(set) var hosts: [String]
+    private(set) var currentUsername: String
+    private(set) var state: String
+    private(set) var created: String?
+    private(set) var revealedPassword: String?
+    private(set) var revealing = false
+    private(set) var revealError: String?
+    var username = ""
+    var newPassword = ""
+    private(set) var saveError: String?
+    @ObservationIgnored private var revealGeneration = 0
+
+    init(key: InstanceKey) {
+        name = key.name
+        hosts = key.hosts
+        currentUsername = key.address ?? ""
+        state = key.account?.state ?? ""
+        created = key.created
+    }
+
+    var trimmedUsername: String {
+        username.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var hasUnsavedInput: Bool {
+        !trimmedUsername.isEmpty || !newPassword.isEmpty
+    }
+
+    func canSave(saving: Bool) -> Bool {
+        !saving && hasUnsavedInput
+    }
+
+    @discardableResult
+    func reveal(from store: InstanceKeysStore) async -> Bool {
+        if revealedPassword != nil { return true }
+        guard !revealing else { return false }
+        revealGeneration += 1
+        let generation = revealGeneration
+        revealing = true
+        revealError = nil
+        defer { if generation == revealGeneration { revealing = false } }
+        let result = await store.revealAccount(name: name)
+        guard generation == revealGeneration, !Task.isCancelled else { return false }
+        switch result {
+        case .revealed(let secret):
+            currentUsername = secret.username
+            revealedPassword = secret.password
+            return true
+        case .failed(let message):
+            revealError = message
+            return false
+        }
+    }
+
+    /// Copy the password to the clipboard, fetching it on demand without exposing it in the form when still hidden.
+    @discardableResult
+    func copyPassword(from store: InstanceKeysStore, write: @MainActor (String) -> Bool) async -> Bool {
+        revealError = nil
+        if let password = revealedPassword {
+            guard write(password) else {
+                revealError = "Couldn't copy the password."
+                return false
+            }
+            return true
+        }
+        guard !revealing else { return false }
+        revealGeneration += 1
+        let generation = revealGeneration
+        revealing = true
+        defer { if generation == revealGeneration { revealing = false } }
+        let result = await store.revealAccount(name: name)
+        guard generation == revealGeneration, !Task.isCancelled else { return false }
+        switch result {
+        case .revealed(let secret):
+            currentUsername = secret.username
+            guard write(secret.password) else {
+                revealError = "Couldn't copy the password."
+                return false
+            }
+            return true
+        case .failed(let message):
+            revealError = message
+            return false
+        }
+    }
+
+    func hide() {
+        revealGeneration += 1
+        revealing = false
+        revealedPassword = nil
+        revealError = nil
+    }
+
+    func clearSecret() {
+        hide()
+        newPassword = ""
+    }
+
+    func cancel() {
+        clearSecret()
+        username = ""
+        saveError = nil
+    }
+
+    @discardableResult
+    func submit(to store: InstanceKeysStore) async -> Bool {
+        guard canSave(saving: store.saving) else { return false }
+        saveError = nil
+        let sentUsername = trimmedUsername.isEmpty ? nil : trimmedUsername
+        let sentPassword = newPassword.isEmpty ? nil : newPassword
+        let result = await store.changeAccount(name: name, username: sentUsername, password: sentPassword)
+        switch result {
+        case .saved:
+            clearSecret()
+            username = ""
+            update(from: store)
+            return true
+        case .failed(let message):
+            saveError = message
+            return false
+        }
+    }
+
+    private func update(from store: InstanceKeysStore) {
+        guard let key = store.keys?.first(where: { $0.name == name }) else { return }
+        hosts = key.hosts
+        currentUsername = key.address ?? currentUsername
+        state = key.account?.state ?? state
+        created = key.created
+    }
+
+    static func statusLine(for state: String?) -> String {
+        switch state {
+        case "new": "Not used on the site yet"
+        case "used": "Typed on the site, not confirmed yet"
+        case "registered": "Registered"
+        case let other? where !other.isEmpty: other
+        default: "Saved account"
+        }
     }
 }

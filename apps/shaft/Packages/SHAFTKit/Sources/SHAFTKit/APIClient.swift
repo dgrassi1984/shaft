@@ -1576,6 +1576,36 @@ public final class APIClient: Sendable {
                               json: Body(name: name, digest: digest, devices: devices, commands: commands))
     }
 
+    /// Reveal the stored user name and password of one instance-created account. Never cached or queued.
+    public func revealInstanceAccount(_ instance: String, name: String) async throws -> InstanceAccountSecret {
+        let path = "/app/v1/keys/\(instance)/reveal"
+        var request = makeRequest("POST", path)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try Self.encode(["name": name], path: path)
+        let (data, _) = try await send(request, path: path)
+        return try Self.decode(data, path: path)
+    }
+
+    /// Change the user name and/or password of one instance-created account. Omitted fields keep their stored values.
+    public func changeInstanceAccount(_ instance: String, name: String, username: String? = nil,
+                                      password: String? = nil) async throws -> InstanceKeys {
+        struct Body: Encodable {
+            let name: String
+            let username: String?
+            let password: String?
+        }
+        let path = "/app/v1/keys/\(instance)/account"
+        var request = makeRequest("POST", path)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try Self.encode(Body(name: name, username: username, password: password), path: path)
+        let (data, _) = try await send(request, path: path)
+        return try Self.decode(data, path: path)
+    }
+
     /// Delete one stored key of an instance by name.
     public func deleteInstanceKey(_ instance: String, name: String) async throws -> InstanceKeys {
         try await post("/app/v1/keys/\(instance)/delete", json: ["name": name])
