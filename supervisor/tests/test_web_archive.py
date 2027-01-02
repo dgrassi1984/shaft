@@ -42,6 +42,19 @@ class DocumentArchiveTest(ChatRoutesCase):
         archive_access.change_access("wisp", "*", "read")
         self.assertIn("Who else can see it: wisp (read)", self.get("/archive"))
 
+    def test_labels_and_links_are_shown_and_a_citation_opens_its_version(self):
+        from supervisor import archive_about
+        a, b = self.add("plan.md", "one\n"), self.add("house.md", "the <roof> is red\n")
+        archive_about.change_labels(a, [("tag", "<home>")], [])
+        archive_about.link(a, b, "cites", archive.read(b)["sha"], {"exact": "is red"})
+        self.assertIn("tag: &lt;home&gt;", self.get("/archive"))
+        page = self.get(f"/archive?doc={a}")
+        self.assertIn("<blockquote>is red</blockquote>", page)
+        url = f"/archive?doc={b}&amp;history=1"
+        self.assertIn(url, page)
+        self.assertIn("is red", self.get(url.replace("&amp;", "&")))
+        self.assertIn("Cited in", self.get(f"/archive?doc={b}"))
+
     def test_delete_review_and_token(self):
         url = "/archive/unsaved?instance=wisp"
         rows = [{"path": "<draft>.md", "why": "could not read <draft>", "sha": "abc"},

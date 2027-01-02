@@ -5,7 +5,8 @@ extension SidebarPlace {
     /// The sections that can have a tab, by the name kept for them.
     private static let named: [(name: String, place: SidebarPlace)] = [
         ("unread", .unread), ("work", .work), ("approvals", .approvals), ("contacts", .contacts),
-        ("calendar", .calendar), ("artifacts", .artifacts), ("reminders", .reminders), ("meetings", .meetings),
+        ("calendar", .calendar), ("artifacts", .artifacts), ("archive", .archive),
+        ("reminders", .reminders), ("meetings", .meetings),
     ]
 
     init?(tabName: String) {
@@ -30,6 +31,7 @@ extension SidebarPlace {
         case .unread: String(localized: "Unread")
         case .calendar: String(localized: "Calendar")
         case .artifacts: String(localized: "Artifacts")
+        case .archive: String(localized: "Archive", table: "DocumentArchive")
         }
     }
 
@@ -45,6 +47,7 @@ extension SidebarPlace {
         case .unread: "tray"
         case .calendar: "calendar"
         case .artifacts: "square.on.square"
+        case .archive: "archivebox"
         }
     }
 }
@@ -74,6 +77,19 @@ extension MacState {
     /// Whether a section is in sight, in the first tab, a tab of its own or beside the chat.
     func onScreen(_ section: SidebarPlace) -> Bool {
         (tabs.model.homeVisible && place == section) || section.content.map { tabs.model.visible.contains($0.id) } == true
+    }
+
+    /// A section that is no longer there: the first tab goes back to its chat, whatever tab is in front, and its own closes,
+    /// not to be opened again.
+    func leave(_ section: SidebarPlace) {
+        if place == section {
+            let selected = tabs.model.selected
+            place = .chat                                    // which also goes to the first tab
+            tabs.model.select(selected)
+        }
+        guard let content = section.content else { return }
+        if tabs.model.tabs.contains(where: { $0.id == content.id }) { tabs.close(content.id) }
+        tabs.model.forget(content.id)
     }
 
     /// A sidebar row's click: with Command held, a tab behind.

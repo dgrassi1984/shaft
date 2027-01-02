@@ -36,6 +36,19 @@ enum CommentHighlight {
             guard thread.state == "open", let place = Anchoring.locate(thread, in: rendered) else { return nil }
             return Passage(id: thread.id, range: place.range, loose: place.loose)
         }
+        return marking(source, rendered: rendered, passages: passages, plain: plain)
+    }
+
+    static func marked(_ source: String, citation: CommentAnchor) -> String {
+        let source = AgentMarkdown.normalized(source)
+        let rendered = RenderedText.plain(source)
+        guard let range = Anchoring.locate(citation, in: rendered) else { return source }
+        return marking(source, rendered: rendered, passages: [Passage(id: "citation", range: range, loose: false)],
+                       plain: RenderedText.plain)
+    }
+
+    private static func marking(_ source: String, rendered: String, passages: [Passage],
+                                plain: (String) -> String) -> String {
         guard !passages.isEmpty else { return source }
         let map = SourceMap(source: source, rendered: rendered)
         let all = map.marking(passages)

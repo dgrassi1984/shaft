@@ -23,6 +23,8 @@ struct ArtifactsRow: View {
 struct ArtifactsScreen: View {
     let client: APIClient
     let open: (SidebarPin) -> Void
+    /// Show the document archive, a page of its own.
+    let archive: () -> Void
     @Environment(InstancesStore.self) private var instances
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.pageChrome) private var pageChrome
@@ -34,13 +36,13 @@ struct ArtifactsScreen: View {
     @State private var filter: ArtifactsLibraryFilter = .all
     @State private var selectedInstance: String?
     @State private var query = ""
-    @State private var archiveSupported: Bool?
     @State private var archivePresentation: ArchivePresentation?
     @State private var documentToOpen: SidebarPin?
 
-    init(client: APIClient, open: @escaping (SidebarPin) -> Void) {
+    init(client: APIClient, open: @escaping (SidebarPin) -> Void, archive: @escaping () -> Void) {
         self.client = client
         self.open = open
+        self.archive = archive
         _library = State(initialValue: ArtifactsLibraryStore(client: client))
         _documentSearch = State(initialValue: DocumentSearchStore(client: client))
     }
@@ -52,8 +54,8 @@ struct ArtifactsScreen: View {
     }
 
     private struct ArchivePresentation: Identifiable {
-        let documentID: String?
-        var id: String? { documentID }
+        let documentID: String
+        var id: String { documentID }
     }
 
     private var instanceNames: [String] { instances.instances.map(\.name) }
@@ -122,7 +124,7 @@ struct ArtifactsScreen: View {
         #if os(macOS)
         .navigationTitle(windowTitle ?? String(localized: "Artifacts"))
         .pageActions(title: String(localized: "Artifacts")) {
-            if archiveSupported == true { archiveButton }
+            if instances.hasArchive { archiveButton }
             refreshButton
         }
         .modifier(ToolbarSearch(active: pageChrome == .window, query: searchField))
@@ -131,7 +133,7 @@ struct ArtifactsScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .uxSearchable(text: searchField, prompt: Text("Search artifacts and documents"))
         .toolbar {
-            if archiveSupported == true {
+            if instances.hasArchive {
                 ToolbarItem(placement: .primaryAction) { archiveButton }
             }
             if !failures.isEmpty {
@@ -148,27 +150,16 @@ struct ArtifactsScreen: View {
             }
         }) { presentation in
             DocumentArchiveScreen(client: client, initialDocumentID: presentation.documentID, open: { pin in
-                if presentation.documentID != nil {
-                    instances.documentSearchReturn = .init(query: query, instance: activeInstance, filter: filter)
-                }
+                instances.documentSearchReturn = .init(query: query, instance: activeInstance, filter: filter)
                 documentToOpen = pin
                 archivePresentation = nil
-            }, unavailable: { archiveSupported = false })
+            })
         }
         .onChange(of: ObjectIdentifier(client)) {
             library = ArtifactsLibraryStore(client: client)
             documentSearch = DocumentSearchStore(client: client)
             documentSearch.update(textQuery, instance: activeInstance)
-            archiveSupported = nil
             archivePresentation = nil
-        }
-        .task(id: pageChrome == .hidden ? nil : ObjectIdentifier(client)) {
-            guard pageChrome != .hidden else { return }
-            while archiveSupported == nil, !Task.isCancelled {
-                await probeArchive()
-                if archiveSupported != nil { break }
-                do { try await Task.sleep(for: .seconds(30)) } catch { break }
-            }
         }
         .onAppear {
             if query.isEmpty, pageChrome != .hidden, let last = instances.takeDocumentSearchReturn() {
@@ -202,22 +193,8 @@ struct ArtifactsScreen: View {
     }
 
     private var archiveButton: some View {
-        Button { archivePresentation = ArchivePresentation(documentID: nil) } label: {
+        Button(action: archive) {
             Label { Text("Archive", tableName: "DocumentArchive") } icon: { Image(systemName: "archivebox") }
-        }
-    }
-
-    private func probeArchive() async {
-        do {
-            _ = try await client.archive()
-            if !Task.isCancelled { archiveSupported = true }
-        } catch {
-            guard !Task.isCancelled, let error = APIError.from(error) else { return }
-            if error.status == 404 {
-                archiveSupported = false
-            } else if error.code == "archive_unavailable" {
-                archiveSupported = true
-            }
         }
     }
 

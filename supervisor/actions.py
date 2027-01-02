@@ -63,6 +63,7 @@ OPERATOR_TOOLS = {
     'map_show': 'reversible', 'map_usual': 'reversible',
     'archive_find': 'read', 'archive_read': 'read',
     'archive_save': 'reversible',   # every version stays in the archive
+    'archive_label': 'reversible', 'archive_link': 'reversible',
     'drive_search': 'read', 'drive_read': 'read', 'drive_download': 'read',
     'gchat_search': 'read', 'gchat_read': 'read', 'gchat_download': 'read',
     'browser_tabs': 'read', 'browser_read': 'read', 'browser_image': 'read', 'screen_look': 'read', 'screen_point': 'read',

@@ -48,5 +48,6 @@
   "waiting": {
     "count": 0,
     "by_instance": {}
-  }
+  },
+  "archive": true
 }
