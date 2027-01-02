@@ -516,6 +516,15 @@ def _core_is_empty(text: str) -> bool:
     return not text.strip()
 
 
+def _no_secrets(root: Path, text: str) -> str:
+    from . import redact
+    try:
+        return redact.scrub(text, redact.secret_values(root))[0]
+    except Exception as e:                       # the journal is still put back
+        log(f"{root.name}: secrets NOT looked for in its journal as it was — {type(e).__name__}: {e}")
+        return text
+
+
 def enforce_journal(root: Path, before: str) -> str | None:
     """The journal is append-only. Returns a note if it had to be repaired. A journal swapped for a link (or a folder,
     a pipe) is never read: it is moved aside as it is and the journal restored — reading through it copied the file it
@@ -528,11 +537,15 @@ def enforce_journal(root: Path, before: str) -> str | None:
             after = ""
         except UnsafePath:
             moved = set_aside(root, JOURNAL, f"journal.rejected-{stamp}")
-            safe_write(root, JOURNAL, before)
+            safe_write(root, JOURNAL, _no_secrets(root, before))
             return (f"My journal was replaced during this run by something that is not a file (a link, a folder), "
                     f"so the supervisor restored it without reading what was there, and moved that, unread, to "
                     f"{moved}.")
         if after.startswith(before):
+            return None
+        # A reply that ended beside this run may have taken a secret out of it since: no rewrite, and never put back.
+        before = _no_secrets(root, before)
+        if _no_secrets(root, after).startswith(before):
             return None
         rejected = f"memory/journal.rejected-{stamp}.md"
         safe_write(root, rejected, after)
@@ -649,7 +662,7 @@ def _run_sleep(name: str, root: Path, run) -> int:
                      f"My sleep and its retry both ended before finishing{again}, exit {code}. In my next sleep, "
                      "start with the sleep steps these two did not finish: my files and tonight's sleep episodes "
                      "show what was done (they record tool calls, so check before skipping a step).")
-        commit_state(name, "sleep retry failed", [], root=root)
+        commit_state(name, "sleep retry failed", [], root=root, last_look=_scrub_mind(name, root, {}))
     return code
 
 
@@ -1100,11 +1113,16 @@ def _snapshot(root: Path, code=_READ) -> dict:
 
 
 def _scrub_mind(name: str, root: Path, before: dict):
-    """Secret values and credential fields out of what the run wrote to its mind, before it is committed (#104), and
-    out of what replies left to this commit. A failure is logged, never the run's end. Returns the last look
+    """Secret values and credential fields out of what the run wrote to its mind, before it is committed (#104), out of
+    what replies left to this commit, and out of all that no commit holds yet: a run that crashed left it. A failure is logged, never the run's end. Returns the last look
     commit_state takes with the mind's write lock held, at what changed since: another run may be writing too."""
-    from . import redact
+    from . import mind, redact
     since, marks = before.get("started") or datetime.now(), before.get("marks")
+    try:
+        at, sizes = mind.committed(name, [JOURNAL, "memory/episodes"]) or (datetime(2000, 1, 1), {})
+        since, marks = min(since, at), {p: min(n, (marks or {}).get(p, n)) for p, n in sizes.items()}
+    except Exception as e:
+        log(f"{name}: what its mind's last commit holds could not be read — {type(e).__name__}: {e}")
     beside = alongside.elsewhere(name)           # before the records are listed: it may be writing its own now
     if (cycle := alongside.baseline(name)) is not None:      # what the cycle beside it wrote is committed with this
         since = min(since, cycle[0])

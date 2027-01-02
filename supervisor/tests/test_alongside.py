@@ -554,6 +554,7 @@ class SettleBesideTest(unittest.TestCase):
                 self.assertLess(time.monotonic() - t0, 0.5)
             now.assert_not_called()
             later = datetime.now() + timedelta(minutes=5)         # the next commit looks for secrets in it too
+            self.enterContext(mock.patch("supervisor.mind.committed", return_value=(later, {"memory/journal.md": 10 ** 6})))
             for cycle in (True, False):                # a cycle beside it may be about to say where it began: all stays
                 if not cycle:
                     beside.close()
@@ -627,6 +628,68 @@ class SettleBesideTest(unittest.TestCase):
                 turn.end()
                 self.assertNotIn("hunter2", journal.read_text())
                 self.assertEqual(alongside.unscrubbed("kiln"), [])           # once
+
+    def a_crashed_run_left_a_secret(self) -> Path:
+        """In the journal, uncommitted, and far enough back that the next run's own scan does not reach it."""
+        from supervisor import mind
+        journal = self.root / "memory/journal.md"
+        journal.parent.mkdir(exist_ok=True)
+        journal.write_text("old\n")
+        core.commit_state("kiln", "live", [])
+        with journal.open("a") as f:
+            f.write("the value is hunter2-hunter2\n" + "and then a long day of work\n" * 40)
+        self.enterContext(mock.patch("supervisor.redact.secret_values", return_value={"hunter2-hunter2": "KEY"}))
+        self.committed = lambda: mind.show("kiln", "HEAD", "memory/journal.md")
+        return journal
+
+    def test_a_commit_outside_a_settle_looks_for_secrets_too(self):
+        """Bug guarded (Codex review): the note of a skipped sleep, of an update or of a failed sleep retry was committed
+        with all of the mind, and nothing looked for secrets in what a crashed run had left there."""
+        from supervisor import __main__ as cli
+
+        def skipped():
+            with mock.patch.object(cli, "instance_names", return_value=["kiln"]), \
+                    mock.patch.object(cli, "paused", return_value=True), mock.patch.object(cli.autonomy, "record"):
+                cli.run_many("sleep", [], every=True)
+
+        def updated():
+            with mock.patch.object(cli, "git_wt", return_value=mock.Mock(stdout="abc a change\n")):
+                cli._note_update("kiln", self.root, "abc")
+
+        def retried():
+            row = {"ended_by": "repeating", "repeated": {}}
+            with mock.patch.object(runner, "_sleep_attempt", return_value=(1, row, 1.0)), \
+                    mock.patch.object(runner, "_sleep_repeat", return_value="a call"):
+                runner._run_sleep("kiln", self.root, lambda: 1)
+        def any_run():
+            core.journal_note(self.root, "A run", "after the crash")
+            runner._settle("kiln", self.root, "live", runner._snapshot(self.root), [], [])
+        for what, title in ((skipped, "no sleep tonight"), (updated, "My code was updated"), (retried, "sleep retry failed"),
+                            (any_run, "after the crash")):
+            with self.subTest(what.__name__):
+                self.a_crashed_run_left_a_secret()
+                what()
+                self.assertIn(title, self.committed())
+                self.assertNotIn("hunter2", self.committed())
+
+    def test_a_journal_put_back_brings_no_secret_back(self):
+        """Bug guarded (Codex review): of two replies at once, the first to end took the secret out; the last took that for
+        a rewritten journal and put back what the first had started from, secret included, and committed it."""
+        for rewritten in (False, True, "a link"):
+            with self.subTest(rewritten=rewritten):
+                journal = self.a_crashed_run_left_a_secret()
+                before = runner._snapshot(self.root)
+                runner._scrub_mind("kiln", self.root, {**before, "marks": {}})             # the first reply's settle
+                self.assertNotIn("hunter2", journal.read_text())
+                if rewritten == "a link":
+                    journal.unlink()
+                    journal.symlink_to("/etc/hosts")
+                elif rewritten:
+                    journal.write_text("nothing of what was there\n")
+                self.assertTrue(runner._settle("kiln", self.root, "api", before, [], []))  # the last one's
+                self.assertIn("a long day of work", self.committed())
+                self.assertNotIn("hunter2", self.committed())
+                self.assertEqual("restored it" in self.committed(), bool(rewritten))
 
     def test_a_full_disk_as_a_cycle_says_where_it_began_does_not_end_it(self):
         """Bug guarded (Codex review): beside a conversation already open, the cycle ended before it was launched."""

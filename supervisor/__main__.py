@@ -325,7 +325,7 @@ def _note_update(name: str, root, before: str) -> None:
                  "The operator merged these template changes into my code:\n\n"
                  + "\n".join(f"- {s}" for s in subjects)
                  + "\n\nWhat I believe about my own code (self-model, notes) may now be out of date.")
-    commit_state(name, "update", [], root=root)
+    commit_state(name, "update", [], root=root, last_look=runner._scrub_mind(name, root, {}))
 
 
 def cmd_update(names: list[str]) -> int:
@@ -2451,7 +2451,7 @@ def run_many(kind: str, names: list[str], every: bool) -> int:
                 with run_lock(name, wait=True, kind="sleep"):
                     journal_note(instance_root(name), "Supervisor: no sleep tonight",
                                  "My nightly sleep cycle did not run: the operator had paused me.")
-                    commit_state(name, "sleep skipped", [])
+                    commit_state(name, "sleep skipped", [], last_look=runner._scrub_mind(name, instance_root(name), {}))
             worst = max(worst, 3)
             continue
         worst = max(worst, run_agent(name, kind, [kind], interactive=False))
