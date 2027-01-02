@@ -5,7 +5,9 @@
   "archive": {
     "docs": {},
     "folders": [],
-    "readers": []
+    "readers": [],
+    "by_itself": false,
+    "left_out": []
   },
   "docs": [
     {
