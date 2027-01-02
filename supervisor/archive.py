@@ -272,10 +272,12 @@ def _attach(name: str) -> None:
 
 
 def forget_generation(name: str) -> None:
-    """A new instance is about to be made: what the archive keeps under this name belongs to an earlier one."""
-    path = _generation_path(name)
-    if path.exists():
-        path.unlink()
+    """A delete is done, or a new instance is about to be made: what the archive keeps under this name belongs to an
+    earlier one. Only now what the operator agreed to lose goes: a delete that was stopped may not go on."""
+    if (found := _generation_file(name)).startswith(DETACHED):
+        from . import doc_lead
+        doc_lead.ended(found.removeprefix(DETACHED))
+    _generation_path(name).unlink(missing_ok=True)
 
 
 def _write_generation(name: str, value: str) -> str:
@@ -616,10 +618,13 @@ def unsaved(name: str) -> list[dict]:
         out = {p for p, in db.execute("SELECT path_sha FROM excluded WHERE generation=?", (gen,))}
         was = {doc: rel for rel, (doc, *_) in bound.items()}
         origin = {place: was[doc] for doc, place in _moves(db, name, gen, listing).items()}
+    waits = _waiting(gen, {doc: rel for rel, (doc, *_) in bound.items()})
     if not bound and not kept:
-        return []
+        if not waits:
+            return []
+        why.clear()                                              # the archive keeps nothing of it, but these would go
     shas = {d["path"]: d["sha"] for d in listing}
-    for rel in {*shas, *bound} - set(why):
+    for rel in {*shas, *bound} - set(why) if bound or kept else ():
         doc, trashed, epoch, legacy, sha = bound.get(rel, (None, None, 1, 0, None))
         if trashed:
             if shas.get(rel, sha) != sha:
@@ -636,10 +641,18 @@ def unsaved(name: str) -> list[dict]:
             except (Exception, SystemExit) as e:                 # noqa: BLE001: told, and for the operator to decide
                 why[rel] = str(e).removeprefix(f"{docs.DIR}/{rel} ") if isinstance(e, Unfit) else \
                     f"its latest changes cannot be copied: {e}"
-    from . import doc_lead
-    for p in doc_lead.waiting(gen):
-        why[p["path"]] = "; ".join(filter(None, [why.get(p["path"]), f"a text {name} wrote waits for your decision ({p['id']})"]))
+    for rel, ids in waits.items():
+        why[rel] = "; ".join(filter(None, [why.get(rel), *(f"a text {name} wrote waits for your decision ({i})" for i in ids)]))
     return [{"path": rel, "why": why[rel], "sha": _mark_of(name, rel, shas.get(rel, ""))} for rel in sorted(why)]
+
+
+def _waiting(gen: str, paths: dict[str, str]) -> dict[str, list[str]]:
+    """{path: ids} of the texts that wait for the operator. `paths`: {document: where it is now}."""
+    from . import doc_lead
+    found: dict[str, list[str]] = {}
+    for p in doc_lead.waiting(gen):
+        found.setdefault(paths.get(p["doc"], p["path"]), []).append(p["id"])
+    return found
 
 
 def _mark_of(name: str, rel: str, sha: str) -> str:
@@ -672,6 +685,7 @@ def retire(name: str, agreed: str = "") -> None:
         return
     if (core.INSTANCES / name).is_dir():
         from . import doc_lead
+        waited = _waiting(gen, bound(gen))
         doc_lead.end_all(name)
         failed: dict[str, str] = {}
         _enrol(name, gen, 0, failed)
@@ -694,12 +708,13 @@ def retire(name: str, agreed: str = "") -> None:
         for rel, e in failed.items():
             if rel not in given_up:
                 raise Refused(f"{docs.DIR}/{rel} could not be copied to the archive: {e}")
-        if more := [d for d in unsaved(name) if d["path"] not in given_up]:
-            raise Unsaved(name, more)
-    from . import doc_lead
+        # A text found just now was in no list, also where its document was
+        new = {rel for rel, ids in _waiting(gen, bound(gen)).items() if set(ids) - set(waited.get(rel, ()))}
+        left = unsaved(name)
+        if any(d["path"] not in given_up or d["path"] in new for d in left):
+            raise Unsaved(name, left)
     with _intake():
-        _write_generation(name, DETACHED + gen)
-    doc_lead.ended(gen)                                          # only now: refused above, its documents still lead
+        _write_generation(name, DETACHED + gen)                  # nothing of it leads from here (generation)
 
 
 # -- the operator's verbs ---------------------------------------------------------------------------------------------
@@ -757,6 +772,8 @@ def add(name: str, path: str, _folder_of: str = "") -> str:
             db.execute("DELETE FROM excluded WHERE generation=? AND path_sha=?", (gen, _path_sha(rel)))
             _put(db, doc, epoch, rows)
             _put_comments(db, doc, rel, threads)
+    from . import doc_lead
+    doc_lead.adopt(name, gen, rel, doc)
     _log(f"archive: {name}/{docs.DIR}/{rel} is in the archive ({len(rows)} version(s), {len(threads or {})} comment(s))")
     return doc
 
@@ -841,6 +858,11 @@ def purge(doc: str) -> None:
         _erase(db, doc, gen, rel)
         db.execute("INSERT INTO tombstone VALUES (?, ?)", (doc, _now()))
     _taken.pop(doc, None)
+    from . import doc_lead
+    try:
+        doc_lead.purged(gen, doc)
+    except OSError as e:
+        raise Unavailable(f"it was deleted, but a text of it that waited stays in {_root()} ({e})") from e
     try:
         _note_erased([f"{doc} {gen} {_path_sha(rel)}"])
     except OSError as e:                                         # the archive has it too: this is for a lost archive
@@ -1041,8 +1063,35 @@ def lost() -> list[dict]:
 
 def text(sha: str) -> str:
     """The text of a version, by the digest lost() gives."""
+    return blob(sha).decode(errors="replace")
+
+
+def blob(sha: str) -> bytes:
+    """What a version holds, by its digest. Missing when the archive never had it."""
     with _db() as db:
-        return _blob(db, sha).decode(errors="replace")
+        if not db.execute("SELECT 1 FROM revision WHERE sha=?", (sha,)).fetchone():
+            raise Missing("the archive has no such version")
+        return _blob(db, sha)
+
+
+def had(doc: str, sha: str) -> bool:
+    """Whether this document ever had this version."""
+    with _db() as db:
+        return bool(db.execute("SELECT 1 FROM revision WHERE doc=? AND sha=?", (doc, sha)).fetchone())
+
+
+def erased(ids: set[str]) -> set[str]:
+    """Those of these documents that were deleted for good."""
+    if not ids:
+        return set()
+    with _db() as db:
+        return ids & {i for i, in db.execute("SELECT id FROM tombstone")}
+
+
+def bound(gen: str) -> dict[str, str]:
+    """{id: path} of the documents of this generation, the trash too."""
+    with _db() as db:
+        return dict(db.execute("SELECT doc, path FROM binding WHERE generation=?", (gen,)).fetchall())
 
 
 def _catch_up(doc: str) -> None:

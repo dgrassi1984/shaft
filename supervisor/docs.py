@@ -479,12 +479,12 @@ def _write_held(name: str, path: str, text: str, expect_sha: str) -> dict:
         old = None if before is None else before.decode(errors="replace")
         if now != expect_sha:
             raise Refused(f"{DIR}/{rel} changed since you looked" if expect_sha != "none" else f"{DIR}/{rel} exists already")
+        if before is not None:                        # what they replace, if it was never seen: first, or a kill loses it
+            doc_history.record_best_effort(name, rel, before, now, name)
         try:
             safe_write_bytes(instance_root(name), f"{DIR}/{rel}", data)
         except (UnsafePath, OSError) as e:
             raise Refused(f"{DIR}/{rel}: {e}") from None
-        if before is not None:                        # what they replace, if it was never seen
-            doc_history.record_best_effort(name, rel, before, now, name)
         doc_history.record_best_effort(name, rel, data.decode(), sha(data), "operator")
     doc_history.follow_comments(name, rel)
     log(f"{name}: {DIR}/{rel} {'created' if old is None else 'edited'} by the operator")

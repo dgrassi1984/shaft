@@ -401,14 +401,6 @@ def run(name: str, plugin: str) -> int:
 
 
 def _run(name: str, root: Path, job: dict) -> int:
-    from . import doc_lead
-    with doc_lead.writing(name) as writer:             # also of what it publishes into the documents
-        code = _run_writing(name, root, job, writer)
-        writer.end(code == 0)
-    return code
-
-
-def _run_writing(name: str, root: Path, job: dict, writer) -> int:
     from . import core, pyenv, sandbox
     from .broker import Broker
     from .core import secrets_env
@@ -498,9 +490,7 @@ def _run_writing(name: str, root: Path, job: dict, writer) -> int:
     check_intermittent = False
     if ok:
         message, wake, note, files = _outcome(out, job)
-        last = before.get("published") if isinstance(before.get("published"), dict) else {}
         published = _publish(name, root, job)
-        writer.sources = {t.removeprefix("notes/docs/"): last.get(t, "") for t in published if t.startswith("notes/docs/")}
         outcome = _deliver_job(name, plugin, message, note, files)
         duplicate = outcome == "duplicate"
         delivered = outcome is True
@@ -701,6 +691,7 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
         return []
     e = entry(name, plugin)
     last = e.get("published") if isinstance(e.get("published"), dict) else {}
+    from . import archive, docs
     now, done, problems = {}, [], []
     for target, source in job["publishes"].items():
         if target in last:
@@ -719,8 +710,8 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
         if last.get(target) == digest:
             continue
         try:
-            _replace_beneath(root, target, data)
-        except (OSError, UnsafePath) as err:
+            _put_document(name, root, target, data, plugin, last.get(target, ""))
+        except (OSError, UnsafePath, docs.Refused, archive.Refused) as err:
             problems.append(f"{target}: not written ({err})")
             continue
         now[target], done = digest, done + [target]
@@ -732,12 +723,76 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
     return done
 
 
-def _replace_beneath(root: Path, rel: str, data: bytes) -> None:
+def _put_document(name: str, root: Path, target: str, data: bytes, plugin: str, before: str) -> None:
+    """The target's new text. One that the archive leads gets it there (doc_lead.publish). In any other document what
+    stands there, perhaps a cycle's draft, is a version first."""
+    from . import doc_history, doc_lead, docs
+    try:
+        rel = docs._rel(target) if target.startswith(docs.DIR + "/") else ""
+    except docs.Refused:                               # not a document: a file like any other
+        rel = ""
+    if rel:
+        _pick_up(name, root, target, lambda sha: doc_history.holds(name, rel, sha))
+    if rel and doc_lead.publish(name, rel, data, plugin, before):
+        return
+    if rel:
+        with contextlib.suppress(docs.Refused):        # a link or a folder there: the replacement says what is wrong
+            if (sha := docs.digest(name, rel)) is not None:
+                doc_history.observe(name, {rel: sha})
+        # What it replaces goes only when it is a version, or the job's own text: a draft too big for history, one that
+        # was written just now, stay beside it
+        known = lambda sha: sha == before or doc_history.holds(name, rel, sha)
+        if kept := _replace_beneath(root, target, data, known):
+            log(f"{name}: {plugin} published {target}; what stood there was no version yet: it is {kept} now")
+        with contextlib.suppress(docs.Refused):
+            doc_history.observe(name, {rel: hashlib.sha256(data).hexdigest()})
+    else:
+        _replace_beneath(root, target, data)
+
+
+PUBLISH = ".shaft-publish-"
+
+
+def _pick_up(name: str, root: Path, rel: str, known) -> None:
+    """A publisher killed just after the two files changed places left what stood at rel under its own temporary name. It
+    may be the only copy: out in the open, unless it is known."""
+    from . import doc_lead
+    parts = Path(rel).parts
+    try:
+        fd = dir_beneath(root, parts[:-1])
+    except (OSError, UnsafePath):                      # no folder yet
+        return
+    try:
+        for left in os.listdir(fd):
+            if not left.startswith(mine := f".{parts[-1]}{PUBLISH}"):
+                continue
+            try:
+                age = time.time() - os.stat(left, dir_fd=fd, follow_symlinks=False).st_ctime
+                if age > (-60 if _gone(left.removeprefix(mine).partition("-")[0]) else 3600):
+                    if kept := doc_lead.keep_unknown(fd, left, rel, known):
+                        log(f"{name}: a publication of {rel} was cut short; what stood there is {kept} now")
+            except OSError as e:                       # never in the way of the next publication
+                log(f"{name}: {left}, beside {rel}, could not be looked at: {e}")
+    finally:
+        os.close(fd)
+
+
+def _gone(pid: str) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except (ValueError, OverflowError, ProcessLookupError):
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def _replace_beneath(root: Path, rel: str, data: bytes, known=None) -> str | None:
     """root/rel replaced by `data` in one rename, through its folder's descriptor (made if missing, no link followed on
-    the way; a link at rel is replaced itself, never followed)."""
+    the way; a link at rel is replaced itself, never followed). `known`: as doc_lead.put_in_place, and its answer."""
     parts = Path(rel).parts
     fd = dir_beneath(root, parts[:-1], make=True)
-    tmp = f".{parts[-1]}.shaft-publish-{os.getpid()}-{os.urandom(4).hex()}"
+    tmp = f".{parts[-1]}{PUBLISH}{os.getpid()}-{os.urandom(4).hex()}"
     try:
         try:
             if stat.S_ISDIR(os.stat(parts[-1], dir_fd=fd, follow_symlinks=False).st_mode):
@@ -748,11 +803,16 @@ def _replace_beneath(root: Path, rel: str, data: bytes) -> None:
         try:
             with os.fdopen(out, "wb") as f:
                 f.write(data)
-            os.rename(tmp, parts[-1], src_dir_fd=fd, dst_dir_fd=fd)
+            if not known:
+                os.rename(tmp, parts[-1], src_dir_fd=fd, dst_dir_fd=fd)
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(tmp, dir_fd=fd)
             raise
+        if known:
+            from . import doc_lead
+            return doc_lead.put_in_place(fd, tmp, rel, known)
+        return None
     finally:
         os.close(fd)
 

@@ -74,14 +74,18 @@ def record(name: str, rel: str, text: str | bytes | None, sha: str, by: str) -> 
     record_all(name, rel, [(text, sha, by)])
 
 
-def record_all(name: str, rel: str, new: list[tuple[str | bytes | None, str, str]]) -> None:
-    """Add these versions, (text, sha, by), in one write of the index: all of them or none."""
+def record_all(name: str, rel: str, new: list[tuple[str | bytes | None, str, str]], apart: bool | tuple = False) -> None:
+    """Add these versions, (text, sha, by), in one write of the index: all of them or none. `apart`, of all or of each: it
+    did not come from the instance's copy of a leading document (doc_lead)."""
     folder = _folder(name, rel)
     if len(new) == 1 and _last_sha(folder) == new[0][1]:
         return
     rows, same = _index(folder), True
-    before = _text(folder, rows[-1] if rows else None)
-    for text, sha, by in new:
+    try:
+        before = _text(folder, rows[-1] if rows else None)
+    except FileNotFoundError:                         # lost: that costs its line counts, never the version after it
+        before = None
+    for (text, sha, by), beside in zip(new, apart if isinstance(apart, tuple) else (apart,) * len(new)):
         data = text.encode() if isinstance(text, str) else text  # an instance's file may hold bytes that are no text
         text = None if data is None else data.decode(errors="replace")
         if sha == (rows[-1]["sha"] if rows else "none"):
@@ -92,7 +96,7 @@ def record_all(name: str, rel: str, new: list[tuple[str | bytes | None, str, str
             _write(folder / "blobs" / sha, data)
         rows.append({"id": rows[-1]["id"] + 1 if rows else 1, "sha": sha, "path": rel, "by": by,
                      "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                     "bytes": len(data or b""), "added": added, "removed": removed})
+                     "bytes": len(data or b""), "added": added, "removed": removed, **({"apart": True} if beside else {})})
         before = text
     if same:
         return
@@ -156,6 +160,19 @@ def text(name: str, rel: str, sha: str) -> str:
 
 def blob(name: str, rel: str, sha: str) -> bytes:
     return (_folder(name, rel) / "blobs" / sha).read_bytes()
+
+
+def mend(name: str, rel: str, sha: str, data: bytes) -> None:
+    """Put back what a version holds, which was lost or damaged here."""
+    _write(_folder(name, rel) / "blobs" / sha, data)
+
+
+def holds(name: str, rel: str, sha: str) -> bool:
+    """Whether this text is a version that can be read here."""
+    try:
+        return any(r["sha"] == sha for r in rows(name, rel)) and docs.sha(blob(name, rel, sha)) == sha
+    except OSError:
+        return False
 
 
 def record_best_effort(name: str, rel: str, text: str | bytes | None, sha: str, by: str) -> None:

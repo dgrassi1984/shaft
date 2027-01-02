@@ -2485,9 +2485,11 @@ def _doc_version(req: Request, n: str) -> Response:
 
 @contextlib.contextmanager
 def _archive_refusals():
-    from . import archive, docs
+    from . import archive, doc_lead, docs
     try:
         yield
+    except doc_lead.Changed as e:
+        raise Refusal(409, "changed", str(e)) from None
     except archive.Unavailable as e:
         raise Refusal(503, "archive_unavailable", str(e)) from None
     except archive.Missing as e:
@@ -2521,12 +2523,18 @@ def _archive_waiting(req: Request) -> Response:
     pid = req.query.get("waiting", "")
     with _archive_refusals():
         name, rel = doc_lead.place(req.query.get("id", ""))
-        one = next((p for p in doc_lead.proposals(name) if p["id"] == pid and p["path"] == rel), None)
+        one = next((p for p in doc_lead.proposals(name) if p["id"] == pid and p["doc"] == req.query["id"]), None)
         if one is None:
             raise Refusal(404, "not_found", "That text no longer waits for you.")
         text, sha = docs.read(name, rel)
-        return _json(200, {"id": pid, "at": stamp(one["at"]), "why": one["why"],
-                           "text": doc_lead.proposal_text(name, pid).decode(errors="replace"), "now": text or "", "sha": sha})
+        data = doc_lead.proposal_text(name, pid)
+        merged = None if doc_lead._unfit(data) else doc_lead.taken(name, one, data.decode(), text)[0]
+        if merged is not None and doc_lead._unfit(merged.encode()):      # the two together are too long, say
+            merged = None
+        return _json(200, {"id": pid, "at": stamp(one["at"]), "why": one["why"], "reason": one["reason"],
+                           "text": data[:docs.MAX_BYTES].decode(errors="replace"), "cut": len(data) > docs.MAX_BYTES,
+                           "can_accept": merged is not None, "now": text or "",
+                           "sha": doc_lead.seen(sha, merged or ""), "taken": merged})
 
 
 def _archive_zip_pieces(resources, file):
@@ -2604,6 +2612,14 @@ def _archive_folder(req: Request) -> Response:
         return _json(200, {"added": added, "folders": archive.folders(n)})
 
 
+def _seen_sha(data: dict) -> str:
+    """The version the operator had before them: what they decide is about that one."""
+    sha = _str(data, "sha", "")
+    if not re.fullmatch(r"[0-9a-f]{64}|none", sha):
+        raise Refusal(400, "bad_request", "sha is the version you were looking at.")
+    return sha
+
+
 def _archive_change(req: Request) -> Response:
     from . import archive, doc_lead
     data = _body(req)
@@ -2612,7 +2628,7 @@ def _archive_change(req: Request) -> Response:
         if action in ("lead", "release"):
             name, rel = doc_lead.place(doc)
             if action == "lead":
-                doc_lead.lead(name, rel, doc)
+                doc_lead.lead(name, rel, doc, _seen_sha(data))
             else:
                 doc_lead.release(name, rel)
             return _said("This version counts now. The instance works on a copy." if action == "lead"
@@ -2620,12 +2636,12 @@ def _archive_change(req: Request) -> Response:
         if action in ("accept", "discard"):
             name, rel = doc_lead.place(doc)
             pid = _str(data, "waiting", "")
-            if not any(p["id"] == pid and p["path"] == rel for p in doc_lead.proposals(name)):
+            if not any(p["id"] == pid and p["doc"] == doc for p in doc_lead.proposals(name)):
                 raise Refusal(404, "not_found", "That text no longer waits for you.")
             if action == "discard":
                 doc_lead.discard(name, pid)
                 return _said("Discarded.")
-            n = doc_lead.accept(name, pid)
+            n = doc_lead.accept(name, pid, _seen_sha(data))
             return _said("It is the document's last version now." + (
                 f" It replaced {n} passage{'s' if n > 1 else ''} written since; the version before has them." if n else ""))
         if action in ("trash", "untrash"):

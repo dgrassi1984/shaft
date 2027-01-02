@@ -214,13 +214,13 @@ struct ArchivedDocumentView: View {
     @State private var read = ReadState()
     @State private var history = false
     @State private var confirmingDelete = false
-    @State private var confirmingLead = false
+    @State private var leadSHA: String?
     @State private var confirmingRelease = false
     @State private var waiting: ArchivedWaitingText?
     @State private var opening = false
     @State private var writing = false
     @State private var writeProblem: String?
-    @State private var said: String?
+    @State private var resultMessage: String?
     @State private var generation = 0
 
     var body: some View {
@@ -259,8 +259,11 @@ struct ArchivedDocumentView: View {
         }
         .sheet(isPresented: $history) { DocumentHistory(archiveID: id, client: client) }
         .sheet(item: $waiting) { selected in
-            ArchiveWaitingPreview(id: id, waiting: selected.id, client: client, writing: $writing,
-                                  writeProblem: $writeProblem, change: change)
+            ArchiveWaitingPreview(
+                id: id, waiting: selected.id, client: client, writing: $writing, writeProblem: $writeProblem,
+                accept: { sha, reload in change(.accept(waiting: selected.id), sha: sha, reload: reload) },
+                discard: { change(.discard(waiting: selected.id)) }
+            )
         }
         .confirmationDialog(Text("Delete for Good?", tableName: "DocumentArchive"),
                             isPresented: $confirmingDelete, titleVisibility: .visible) {
@@ -271,9 +274,10 @@ struct ArchivedDocumentView: View {
             Text("Every version will be deleted. Backups made before keep it until they expire, normally within four weeks.", tableName: "DocumentArchive")
         }
         .confirmationDialog(Text("Make This Version Count?", tableName: "DocumentArchive"),
-                            isPresented: $confirmingLead, titleVisibility: .visible) {
-            Button { change(.lead) } label: { Text("Make This Version Count", tableName: "DocumentArchive") }
-        } message: {
+                            isPresented: Binding(get: { leadSHA != nil }, set: { if !$0 { leadSHA = nil } }),
+                            titleVisibility: .visible, presenting: leadSHA) { sha in
+            Button { change(.lead, sha: sha) } label: { Text("Make This Version Count", tableName: "DocumentArchive") }
+        } message: { _ in
             Text("The instance will work on a copy. Its changes become versions when it finishes. Where you both changed the same words, yours stay.", tableName: "DocumentArchive")
         }
         .confirmationDialog(Text("Follow the Instance's File Again?", tableName: "DocumentArchive"),
@@ -283,12 +287,12 @@ struct ArchivedDocumentView: View {
             Text("The instance’s file gets the current version. The archive will follow that file again.", tableName: "DocumentArchive")
         }
         .safeAreaBar(edge: .bottom) {
-            if let said { DocumentStatus(text: said, color: Color.textSecondary) }
+            if let resultMessage { DocumentStatus(text: resultMessage, color: Color.textSecondary) }
         }
-        .task(id: said) {
-            guard said != nil else { return }
+        .task(id: resultMessage) {
+            guard resultMessage != nil else { return }
             try? await Task.sleep(for: .seconds(6))
-            if !Task.isCancelled { said = nil }
+            if !Task.isCancelled { resultMessage = nil }
         }
         .interactiveDismissDisabled(writing)
     }
@@ -354,6 +358,9 @@ struct ArchivedDocumentView: View {
     private func waitingTexts(_ texts: [ArchivedWaitingText]) -> some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             Text("Waiting Texts", tableName: "DocumentArchive").font(.headline)
+            Text("Backups and the downloaded archive leave out waiting texts.", tableName: "DocumentArchive")
+                .font(.footnote)
+                .foregroundStyle(Color.textSecondary)
             ForEach(texts) { text in
                 Button {
                     writeProblem = nil
@@ -362,7 +369,7 @@ struct ArchivedDocumentView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: Design.Space.s4) {
                             Text(text.at, format: .dateTime.day().month().year().hour().minute())
-                            Text(text.why).foregroundStyle(Color.textSecondary)
+                            Text(waitingReason(text.reason, fallback: text.why)).foregroundStyle(Color.textSecondary)
                         }
                         Spacer()
                         Image(systemName: "chevron.forward").accessibilityHidden(true)
@@ -394,7 +401,7 @@ struct ArchivedDocumentView: View {
                             Text("Follow the Instance's File Again", tableName: "DocumentArchive")
                         }
                     } else {
-                        Button { confirmingLead = true } label: {
+                        Button { leadSHA = doc.sha } label: {
                             Text("Make This Version Count", tableName: "DocumentArchive")
                         }
                     }
@@ -437,15 +444,15 @@ struct ArchivedDocumentView: View {
         }
     }
 
-    private func change(_ action: ArchiveChange) {
+    private func change(_ action: ArchiveChange, sha: String? = nil, reload: (@MainActor () async -> Void)? = nil) {
         guard !writing else { return }
         writing = true
         writeProblem = nil
-        said = nil
+        resultMessage = nil
         Task {
             defer { writing = false }
             do {
-                let result = try await client.changeArchiveDoc(id, action: action)
+                _ = try await client.changeArchiveDoc(id, action: action, sha: sha)
                 waiting = nil
                 generation += 1
                 if action == .delete {
@@ -456,10 +463,28 @@ struct ArchivedDocumentView: View {
                     read.reset()
                     await load()
                     await changed()
-                    said = result.said
+                    resultMessage = archiveChangeMessage(action)
+                }
+            } catch APIError.server(409, let refusal) where refusal.code == "changed" {
+                writeProblem = String(localized: "The document changed in the meantime. Look at it again.", table: "DocumentArchive")
+                if let reload {
+                    await reload()
+                    await load()
+                } else {
+                    detail = nil
+                    read.reset()
+                    await load()
                 }
             } catch {
-                writeProblem = APIError.from(error)?.message
+                let problem = APIError.from(error)
+                writeProblem = problem?.message
+                if problem?.status == 404, waiting != nil {     // a newer text took its place, or it was answered elsewhere
+                    waiting = nil
+                    generation += 1
+                    detail = nil
+                    read.reset()
+                    await load()
+                }
             }
         }
     }
@@ -471,25 +496,41 @@ private struct ArchiveWaitingPreview: View {
     let client: APIClient
     @Binding var writing: Bool
     @Binding var writeProblem: String?
-    let change: (ArchiveChange) -> Void
+    let accept: (String, @escaping @MainActor () async -> Void) -> Void
+    let discard: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var diff: String?
+    @State private var comparison: (detail: ArchivedWaitingTextDetail, diff: String)?
     @State private var read = ReadState()
+    @State private var confirmingAccept = false
     @State private var confirmingDiscard = false
 
     var body: some View {
         NavigationStack {
             VStack(spacing: Design.Space.s8) {
                 LoadWarnings(read.failure) { await load() }
-                if let diff {
+                if let comparison {
+                    Text(waitingReason(comparison.detail.reason, fallback: comparison.detail.why))
+                        .foregroundStyle(Color.textSecondary)
+                        .padding(.horizontal, Design.Space.gutter)
+                    if comparison.detail.cut {
+                        Text("Only the beginning of the waiting text is shown.", tableName: "DocumentArchive")
+                            .foregroundStyle(Color.textSecondary)
+                            .padding(.horizontal, Design.Space.gutter)
+                    }
+                    if !comparison.detail.canAccept {
+                        Text("You can only read or discard this text.", tableName: "DocumentArchive")
+                            .foregroundStyle(Color.textSecondary)
+                            .padding(.horizontal, Design.Space.gutter)
+                    }
                     ScrollView {
-                        Group {
-                            if diff.isEmpty {
+                        VStack(alignment: .leading, spacing: Design.Space.s8) {
+                            if comparison.diff.isEmpty {
                                 Text("No line differences.", tableName: "DocumentArchive")
                                     .foregroundStyle(Color.textSecondary)
+                                Text(verbatim: comparison.detail.now).textSelection(.enabled)
                             } else {
-                                DocumentDiff(text: diff)
+                                DocumentDiff(text: comparison.diff)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -498,11 +539,25 @@ private struct ArchiveWaitingPreview: View {
                     }
                     .readingTextSize()
                     HStack {
-                        Button { change(.accept(waiting: waiting)) } label: {
-                            Text("Take This Text", tableName: "DocumentArchive")
+                        if comparison.detail.canAccept {
+                            Button { confirmingAccept = true } label: {
+                                Text("Take This Text", tableName: "DocumentArchive")
+                            }
+                            .confirmationDialog(Text("Take This Text?", tableName: "DocumentArchive"),
+                                                isPresented: $confirmingAccept, titleVisibility: .visible, presenting: comparison.detail.sha) { sha in
+                                Button { accept(sha, load) } label: { Text("Take This Text", tableName: "DocumentArchive") }
+                            } message: { _ in
+                                Text("The document will become as the comparison shows.", tableName: "DocumentArchive")
+                            }
                         }
                         Button(role: .destructive) { confirmingDiscard = true } label: {
                             Text("Discard", tableName: "DocumentArchive")
+                        }
+                        .confirmationDialog(Text("Discard This Text?", tableName: "DocumentArchive"),
+                                            isPresented: $confirmingDiscard, titleVisibility: .visible) {
+                            Button(role: .destructive, action: discard) {
+                                Text("Discard", tableName: "DocumentArchive")
+                            }
                         }
                     }
                     .buttonStyle(.bordered)
@@ -513,10 +568,10 @@ private struct ArchiveWaitingPreview: View {
                     Spacer()
                 }
                 if let writeProblem {
-                    Text(writeProblem).foregroundStyle(Color.warning)
+                    Text(writeProblem).foregroundStyle(Color.warning).padding(.horizontal, Design.Space.gutter)
                 }
             }
-            .padding(.bottom, Design.Space.s8)
+            .padding(.vertical, Design.Space.s8)
             .background(Color.canvas)
             .navigationTitle(Text("Waiting Text", tableName: "DocumentArchive"))
             .toolbar {
@@ -528,27 +583,55 @@ private struct ArchiveWaitingPreview: View {
         }
         .sheetFrame(minWidth: 620, minHeight: 640)
         .interactiveDismissDisabled(writing)
-        .confirmationDialog(Text("Discard This Text?", tableName: "DocumentArchive"),
-                            isPresented: $confirmingDiscard, titleVisibility: .visible) {
-            Button(role: .destructive) { change(.discard(waiting: waiting)) } label: {
-                Text("Discard", tableName: "DocumentArchive")
-            }
-        }
         .task { await load() }
     }
 
     private func load() async {
+        comparison = nil
+        read.reset()
         do {
             let result = try await client.archiveWaiting(id, waiting: waiting)
-            let comparison = await Task.detached(priority: .userInitiated) {
-                DocumentChanges.lineDiff(before: result.now, after: result.text)
+            let diff = await Task.detached(priority: .userInitiated) {
+                DocumentChanges.lineDiff(before: result.now, after: result.taken ?? result.text)
             }.value
             guard !Task.isCancelled else { return }
-            diff = comparison
+            comparison = (result, diff)
             read.succeed()
         } catch {
             if !Task.isCancelled { read.fail(error) }
         }
+    }
+}
+
+private func archiveChangeMessage(_ action: ArchiveChange) -> String? {
+    switch action {
+    case .lead: String(localized: "This version counts now. The instance works on a copy.", table: "DocumentArchive")
+    case .release: String(localized: "The archive follows the instance’s file again.", table: "DocumentArchive")
+    case .accept: String(localized: "This is now the latest version of the document. Anything it replaced is in the previous version.", table: "DocumentArchive")
+    case .discard: String(localized: "Waiting text discarded.", table: "DocumentArchive")
+    case .trash: String(localized: "Document moved to the trash.", table: "DocumentArchive")
+    case .untrash: String(localized: "Document taken out of the trash.", table: "DocumentArchive")
+    case .moved: String(localized: "The archive now follows the file at its new location.", table: "DocumentArchive")
+    case .delete: nil
+    }
+}
+
+private func waitingReason(_ reason: String, fallback: String) -> String {
+    switch reason {
+    case "conflict": String(localized: "This text and another edit made in the meantime changed the same words.", table: "DocumentArchive")
+    case "long": String(localized: "This text is larger than 256 KB.", table: "DocumentArchive")
+    case "long_together": String(localized: "Combining this text with the edits made in the meantime would exceed 256 KB.", table: "DocumentArchive")
+    case "empty": String(localized: "This text is empty.", table: "DocumentArchive")
+    case "not_text": String(localized: "The file does not contain valid UTF-8 text.", table: "DocumentArchive")
+    case "older": String(localized: "This is an older version of the document.", table: "DocumentArchive")
+    case "alone": String(localized: "The text changed while the instance was idle.", table: "DocumentArchive")
+    case "stopped": String(localized: "The task writing this text stopped before it finished.", table: "DocumentArchive")
+    case "late": String(localized: "This text was written just as the copy was replaced.", table: "DocumentArchive")
+    case "deleted": String(localized: "You deleted the document in the meantime.", table: "DocumentArchive")
+    case "restored": String(localized: "A backup was restored while this text was still waiting.", table: "DocumentArchive")
+    case "unwritten": String(localized: "Restoring a backup failed to write the file. This was the last version of that file.", table: "DocumentArchive")
+    case "first": String(localized: "A scheduled task wrote this text without the current document. What it wrote before is unknown.", table: "DocumentArchive")
+    default: fallback
     }
 }
 

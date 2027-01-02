@@ -1,10 +1,11 @@
 """A leading document (doc_lead.py) through what really writes it: a job's publication and a reply, done or cut short."""
 from __future__ import annotations
 
+import os
 import unittest
 from unittest import mock
 
-from supervisor import archive, core, doc_lead, docs, jobs, runner
+from supervisor import archive, core, doc_history, doc_lead, docs, jobs, runner
 from supervisor.tests.test_jobs import JobCase
 from supervisor.tests.test_voice_session import WarmFixture
 
@@ -50,7 +51,77 @@ class JobTest(Led, JobCase):
         for done in ("!", "!!"):                  # the second time the version that joined the two is the instance's
             self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
             self.assertEqual((self.now(), self.waiting()), ((f"ONE\n\ntwo\n\nthree{done}\n",) * 2, []))
-        self.assertEqual(list(doc_lead._folder("writers", archive.generation("wisp")).iterdir()), [])
+
+    def test_what_stands_where_a_job_publishes_is_a_version_first(self):
+        """Bug guarded: a job's text took the place of a cycle's draft, which was then nowhere. Also of a document that
+        does not lead."""
+        self.plugin("report", """
+            import os
+            def run():
+                os.makedirs(".jobs/report", exist_ok=True)
+                open(".jobs/report/plan.md", "w").write("the job's\\n")
+                return ""
+            """, schedule={"every_minutes": 60, "publishes": {"notes/docs/plan.md": "plan.md"}})
+        file = self.root / "notes/docs/plan.md"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("a draft\n")
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        self.assertEqual(file.read_text(), "the job's\n")
+        self.assertEqual([doc_history.version("wisp", "plan.md", v["id"])["text"] for v in doc_history.versions("wisp", "plan.md")],
+                         ["the job's\n", "a draft\n"])
+
+    def test_a_draft_that_cannot_be_a_version_stays_beside_what_a_job_publishes(self):
+        file = self.root / "notes/docs/plan.md"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        put = lambda text: jobs._put_document("wisp", self.root, "notes/docs/plan.md", text.encode(), "report", "")
+        kept = lambda: sorted(p.read_text()[:9] for p in file.parent.glob("set-aside-*"))
+        file.write_text("too big" * 50000)
+        put("one\n")
+        self.assertEqual((file.read_text(), kept()), ("one\n", ["too bigto"]))
+        file.write_text("draft 1")
+        with mock.patch.object(doc_history, "observe"):            # it could not be written, or the draft changed after
+            put("two\n")
+        self.assertEqual((file.read_text(), kept()), ("two\n", ["draft 1", "too bigto"]))
+        doc_history.observe("wisp", {"plan.md": docs.sha(b"two\n")})
+        put("three\n")
+        self.assertEqual((file.read_text(), len(kept()), [p.name for p in file.parent.glob(".*")]), ("three\n", 2, []))
+        file.write_text("draft 2")
+        with mock.patch.object(doc_history, "observe"), mock.patch.object(doc_lead, "keep_unknown", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):              # killed between the two renames
+            put("four\n")
+        put("five\n")                                          # its publisher is this live process: it may not be done
+        self.assertEqual((kept(), len(list(file.parent.glob(".*")))), (["draft 1", "too bigto"], 1))
+        with mock.patch.object(jobs, "_gone", return_value=True):
+            put("six\n")
+        self.assertEqual((file.read_text(), kept(), [p.name for p in file.parent.glob(".*")]),
+                         ("six\n", ["draft 1", "draft 2", "too bigto"], []))
+
+    def test_a_file_that_appears_while_a_job_publishes_is_kept(self):
+        file = self.root / "notes/docs/new.md"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        real = doc_lead._renamed
+
+        def renamed(source, fd, base, how, *rest):
+            done = real(source, fd, base, how, *rest)
+            if not done and not file.exists():                   # right after the look that found nothing there
+                file.write_text("just written")
+            return done
+
+        with mock.patch.object(doc_lead, "_renamed", renamed):
+            jobs._put_document("wisp", self.root, "notes/docs/new.md", b"the job's", "report", "")
+        self.assertEqual((file.read_text(), [p.read_text() for p in file.parent.glob("set-aside-*")]),
+                         ("the job's", ["just written"]))
+
+    def test_two_texts_set_aside_at_once_get_two_names(self):
+        folder = self.root / "notes/docs"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "a").write_text("first")
+        (folder / "b").write_text("second")
+        fd = os.open(folder, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        with mock.patch.object(doc_lead, "_beside", side_effect=["x.md", "x.md", "y.md"]):
+            self.assertEqual([doc_lead._out_of_the_way(fd, n, "plan.md") for n in "ab"], ["x.md", "y.md"])
+        self.assertEqual([(folder / n).read_text() for n in ("x.md", "y.md")], ["first", "second"])
 
 
 class ReplyTest(Led, WarmFixture, unittest.TestCase):

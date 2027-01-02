@@ -88,7 +88,10 @@ struct DocumentArchiveTests {
     @Test func decodesLeadingDocumentAndWaitingTexts() throws {
         let fields = """
             \(rowFields("doc_example", "s1", title: "Plan", path: "plan.md", day: 2)),
-            "leads":true, "waiting":[{"id":"p1","at":"2026-12-03T10:00:00Z","why":"Both changed the same words."}]
+            "leads":true, "waiting":[
+                {"id":"p1","at":"2026-12-03T10:00:00Z","why":"Both changed the same words.","reason":"conflict"},
+                {"id":"p2","at":"2026-12-03T10:00:00Z","why":"An earlier server sent this text."}
+            ]
             """
         let archive = try decode(DocumentArchive.self, """
             {"documents":[{\(fields)}], "sections":[], "folders":{}, "backup":{"kept":0,"bytes":0}, "can_lead":true}
@@ -104,6 +107,18 @@ struct DocumentArchiveTests {
         #expect(waiting.id == "p1")
         #expect(waiting.at > detail.document.at)
         #expect(waiting.why == "Both changed the same words.")
+        #expect(detail.document.waiting.map(\.reason) == ["conflict", ""])
+    }
+
+    @Test func waitingComparisonDefaultsToFullAcceptableText() throws {
+        let detail = try decode(ArchivedWaitingTextDetail.self, """
+            {"id":"p1","at":"2026-12-03T10:00:00Z","why":"Both changed the same words.",
+             "text":"Waiting text","now":"Current text","sha":"abc"}
+            """)
+        #expect(detail.reason == "")
+        #expect(!detail.cut)
+        #expect(detail.canAccept)
+        #expect(detail.taken == nil)
     }
 
     @Test func documentsListingDistinguishesSupportFromEmptyMembership() throws {
@@ -240,8 +255,8 @@ struct DocumentArchiveTests {
             switch (request.method, request.path) {
             case ("GET", "/app/v1/archive/waiting"):
                 .json(200, """
-                    {"id":"p1","at":"2026-12-03T10:00:00Z","why":"Both changed the same words.",
-                     "text":"Waiting text","now":"Current text","sha":"abc"}
+                    {"id":"p1","at":"2026-12-03T10:00:00Z","why":"The text is too large.","reason":"long",
+                     "text":"Waiting text","now":"Current text","sha":"abc","cut":true,"can_accept":false,"taken":"Merged text"}
                     """)
             case ("POST", "/app/v1/archive/change"): .json(200, #"{"said":"Done."}"#)
             default: .json(404, "{}")
@@ -252,22 +267,26 @@ struct DocumentArchiveTests {
         let waiting = try await client.archiveWaiting(id, waiting: "p1")
         #expect(waiting.id == "p1")
         #expect(waiting.at == SHAFTJSON.parseStamp("2026-12-03T10:00:00Z"))
-        #expect(waiting.why == "Both changed the same words.")
+        #expect(waiting.why == "The text is too large.")
         #expect(waiting.text == "Waiting text")
         #expect(waiting.now == "Current text")
         #expect(waiting.sha == "abc")
-        let actions: [ArchiveChange] = [.lead, .release, .accept(waiting: "p1"), .discard(waiting: "p1")]
-        for action in actions {
-            #expect(try await client.changeArchiveDoc(id, action: action).said == "Done.")
-        }
+        #expect(waiting.reason == "long")
+        #expect(waiting.cut)
+        #expect(!waiting.canAccept)
+        #expect(waiting.taken == "Merged text")
+        #expect(try await client.changeArchiveDoc(id, action: .lead, sha: "detail-sha").said == "Done.")
+        #expect(try await client.changeArchiveDoc(id, action: .release).said == "Done.")
+        #expect(try await client.changeArchiveDoc(id, action: .accept(waiting: waiting.id), sha: waiting.sha).said == "Done.")
+        #expect(try await client.changeArchiveDoc(id, action: .discard(waiting: waiting.id)).said == "Done.")
 
         let requests = server.requests
         try #require(requests.count == 5)
         #expect(requests[0].method == "GET" && requests[0].body.isEmpty)
         #expect(requests[0].query("id") == id && requests[0].query("waiting") == "p1")
-        #expect(requests[1].json as? [String: String] == ["id": id, "action": "lead"])
+        #expect(requests[1].json as? [String: String] == ["id": id, "action": "lead", "sha": "detail-sha"])
         #expect(requests[2].json as? [String: String] == ["id": id, "action": "release"])
-        #expect(requests[3].json as? [String: String] == ["id": id, "action": "accept", "waiting": "p1"])
+        #expect(requests[3].json as? [String: String] == ["id": id, "action": "accept", "waiting": "p1", "sha": "abc"])
         #expect(requests[4].json as? [String: String] == ["id": id, "action": "discard", "waiting": "p1"])
     }
 

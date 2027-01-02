@@ -2147,7 +2147,7 @@ A `document`:
 | `moved_to` | str or null | with `gone`: a file with the same text that is not in the archive. Offer `moved` below |
 | `problem` | str or null | why its latest changes are not in, to show as it is |
 | `leads` | bool | the archive's version counts, and the file is the instance's copy |
-| `waiting` | list | `{id, at, why}`: texts of the instance that did not become a version, for the operator to take or discard |
+| `waiting` | list | `{id, at, why, reason}`: texts of the instance that did not become a version, for the operator to take or discard. `reason` is a key to say `why` in the app's own language: `conflict`, `long`, `long_together`, `empty`, `not_text`, `older`, `alone`, `stopped`, `late`, `deleted`, `restored`, `unwritten`, `first`. They are in no backup and no export |
 | `trashed` | str or null | since when it is in the trash. Show these apart |
 | `added`, `at` | str | when it entered; when its last version was made |
 | `by` | str | who made the last version: `operator` or the instance |
@@ -2168,12 +2168,18 @@ is in stays in.
 **`POST /app/v1/archive/change`** `{"id", "action"}` → `{"said": str}`. `trash`: it stops following its file.
 `untrash`: it catches up. `delete`, only from the trash: for good, with every version; backups made before still have
 it until they expire, within four weeks when a backup succeeds every night. `moved`, with `"path"`: it follows that file of its instance from now on.
-`lead`: the archive's version counts from now on. `release`: back to the file, which gets the last version; `409 refused`
+`lead`, with `"sha"`: the archive's version counts from now on; `409 refused` while its instance is working. `release`: back to the file, which gets the last version; `409 refused`
 while its instance is working. `accept` and `discard`, with `"waiting"`: take that text as the operator's own version,
-together with what was written since where the two do not meet, or delete it.
+together with what was written since where the two do not meet, or delete it. `accept` needs `"sha"` too.
 
-**`GET /app/v1/archive/waiting?id=<id>&waiting=<waiting id>`** → `{id, at, why, text, now, sha}`: the text that waits, and
-the document as it is now.
+`sha` in `lead` and `accept` is what the operator had before them (the document's version, or the `sha` of `waiting` below). When it
+is another by now the answer is `409 changed` and nothing was done: show the new one and let them decide again.
+
+**`GET /app/v1/archive/waiting?id=<id>&waiting=<waiting id>`** → `{id, at, why, reason, text, cut, can_accept, now,
+sha, taken}`: the text that waits, and the document as it is now with its version. `taken`: the document as `accept` will
+make it, with edits made since kept where the two do not meet; compare `now` with this, not with `text`. `sha`
+stands for this comparison: `accept` takes the text only while it would still make this document. `cut`: only the first 256 KB of the text are
+here. `can_accept` false: it can never be a version, only be read and discarded, and `taken` is null.
 
 `404 not_found` for an unknown id, version, document or instance.
 

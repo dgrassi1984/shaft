@@ -670,10 +670,8 @@ def decide_operator_suggestion(name: str, doc: str, tid: str, n: int, decision: 
     from . import doc_lead
     doc = docs._rel(doc)
     path = docs._path(name, doc)
-    with decision_lock(name, doc), core.config_lock(path), _store(name, True) as store:
+    with decision_lock(name, doc), doc_lead.deciding(name, doc) as take, core.config_lock(path), _store(name, True) as store:
         text, _ = docs.read(name, doc)
-        if doc in doc_lead.leading(name) and (copy := docs.raw_copy(name, doc)) is not None:
-            text = copy.decode(errors="strict")       # the instance's own, which it may have changed: settled at its end
         if text is None:
             raise Refused(f"{where(doc)} is not there (any more)")
         thread = _thread(store, tid)
@@ -696,13 +694,22 @@ def decide_operator_suggestion(name: str, doc: str, tid: str, n: int, decision: 
                 data = changed.encode()
                 if len(data) > docs.MAX_BYTES:
                     raise Refused(f"{where(doc)} would exceed {docs.MAX_BYTES} bytes")
-                core.safe_write_bytes(core.instance_root(name), where(doc), data)
+                if take:                              # the archive's version counts: it is in it at once
+                    def change(t: str) -> str | None:
+                        at = _place(t, one)
+                        return at and t[:at[0]] + at[2] + t[at[1]:]
+                    take(change)
+                else:
+                    core.safe_write_bytes(core.instance_root(name), where(doc), data)
         one["state"] = decision + "ed"
         ref = f"suggestion:{tid}"
         if not delivered(post):
             post["seen"] = ref
         thread["posts"].append(_post("p-" + secrets.token_hex(8), said, name, ref))
         _resolve_decided(thread)
+    if take:
+        from . import doc_history
+        doc_history.follow_comments(name, doc)
     return said
 
 

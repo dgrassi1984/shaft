@@ -137,6 +137,17 @@ public struct ArchivedWaitingText: Decodable, Sendable, Equatable, Identifiable 
     public var id: String
     public var at: Date
     public var why: String
+    public var reason: String
+
+    private enum CodingKeys: String, CodingKey { case id, at, why, reason }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        at = try fields.decode(Date.self, forKey: .at)
+        why = try fields.decode(String.self, forKey: .why)
+        reason = try fields.decodeIfPresent(String.self, forKey: .reason) ?? ""
+    }
 }
 
 public struct ArchivedWaitingTextDetail: Decodable, Sendable, Equatable {
@@ -146,6 +157,27 @@ public struct ArchivedWaitingTextDetail: Decodable, Sendable, Equatable {
     public var text: String
     public var now: String
     public var sha: String
+    public var reason: String
+    public var cut: Bool
+    public var canAccept: Bool
+    /// The document as it will be once this text is taken. Nil when it can't be.
+    public var taken: String?
+
+    private enum CodingKeys: String, CodingKey { case id, at, why, text, now, sha, reason, cut, canAccept, taken }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        at = try fields.decode(Date.self, forKey: .at)
+        why = try fields.decode(String.self, forKey: .why)
+        text = try fields.decode(String.self, forKey: .text)
+        now = try fields.decode(String.self, forKey: .now)
+        sha = try fields.decode(String.self, forKey: .sha)
+        reason = try fields.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        cut = try fields.decodeIfPresent(Bool.self, forKey: .cut) ?? false
+        canAccept = try fields.decodeIfPresent(Bool.self, forKey: .canAccept) ?? true
+        taken = try fields.decodeIfPresent(String.self, forKey: .taken)
+    }
 }
 
 public struct ArchiveAddResponse: Decodable, Sendable, Equatable {
@@ -205,15 +237,23 @@ extension APIClient {
     }
 
     public func changeArchiveDoc(_ id: String, action: ArchiveChange) async throws -> SaidResponse {
-        let body: [String: String]
+        try await changeArchiveDoc(id, action: action, sha: nil)
+    }
+
+    public func changeArchiveDoc(_ id: String, action: ArchiveChange, sha: String?) async throws -> SaidResponse {
+        var body: [String: String]
         switch action {
         case .trash: body = ["id": id, "action": "trash"]
         case .untrash: body = ["id": id, "action": "untrash"]
         case .delete: body = ["id": id, "action": "delete"]
         case .moved(let path): body = ["id": id, "action": "moved", "path": path]
-        case .lead: body = ["id": id, "action": "lead"]
+        case .lead:
+            body = ["id": id, "action": "lead"]
+            body["sha"] = sha
         case .release: body = ["id": id, "action": "release"]
-        case .accept(let waiting): body = ["id": id, "action": "accept", "waiting": waiting]
+        case .accept(let waiting):
+            body = ["id": id, "action": "accept", "waiting": waiting]
+            body["sha"] = sha
         case .discard(let waiting): body = ["id": id, "action": "discard", "waiting": waiting]
         }
         return try await post("/app/v1/archive/change", json: body)

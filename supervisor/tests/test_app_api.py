@@ -2699,7 +2699,7 @@ class DocsTest(AppTest):
 
     def test_a_document_whose_version_in_the_archive_counts(self):
         """§10.15: lead, a text of the instance that waits, taken and discarded, and back to the file."""
-        from supervisor import archive, doc_lead
+        from supervisor import archive, doc_lead, docs
         archive._taken.clear()
         post = lambda data: self.get("/app/v1/archive/change", method="POST", data=data)["said"]
         self.doc("plan.md", "one\n")
@@ -2708,7 +2708,10 @@ class DocsTest(AppTest):
         listed = lambda: self.get("/app/v1/archive")["documents"][0]
         self.assertIs(self.get("/app/v1/archive")["can_lead"], True)
         self.assertEqual((listed()["leads"], listed()["waiting"]), (False, []))
-        post({"id": doc, "action": "lead"})
+        act = lambda data: self.api("/app/v1/archive/change", "POST", {"id": doc, **data})
+        self.error(act({"action": "lead"}), 400, "bad_request")
+        self.error(act({"action": "lead", "sha": "0" * 64}), 409, "changed")
+        post({"id": doc, "action": "lead", "sha": listed()["sha"]})
         for text, action in (("hers\n", "discard"), ("hers too\n", "accept")):
             writer = doc_lead.Writer("wisp")
             writer.begin()
@@ -2721,10 +2724,48 @@ class DocsTest(AppTest):
             self.assertEqual((detail["leads"], detail["can_lead"], listed()["waiting"]), (True, True, [waits]))
             one = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
             self.assertEqual((one["text"], one["now"], one["at"]), (text, "one\n", waits["at"]))
-            post({"id": doc, "action": action, "waiting": waits["id"]})
+            self.assertEqual((one["reason"], waits["reason"], one["cut"], one["can_accept"]), ("stopped", "stopped", False, True))
+            if action == "accept":
+                self.error(act({"action": action, "waiting": waits["id"]}), 400, "bad_request")
+                self.error(act({"action": action, "waiting": waits["id"], "sha": "0" * 64}), 409, "changed")
+            post({"id": doc, "action": action, "waiting": waits["id"], "sha": one["sha"]})
             self.error(self.api("/app/v1/archive/change", "POST", {"id": doc, "action": action, "waiting": waits["id"]}),
                        404, "not_found")
         self.error(self.api(f"/app/v1/archive/waiting?id={doc}&waiting=x"), 404, "not_found")
+        save = lambda text: docs.write("wisp", "plan.md", text, docs.read("wisp", "plan.md")[1])
+        save("a\n\nb\n\nc\n")
+        writer = doc_lead.Writer("wisp")
+        writer.begin()
+        path.write_text("hers\n\nb\n\nc\n")
+        save("a\n\nb\n\nc\n\nmine\n")
+        writer.end(False)
+        [waits] = listed()["waiting"]
+        one = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
+        self.assertEqual(one["taken"], "hers\n\nb\n\nc\n\nmine\n")          # what is shown before it is taken is what it makes
+        post({"id": doc, "action": "accept", "waiting": waits["id"], "sha": one["sha"]})
+        self.assertEqual(self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"], one["taken"])
+        long = "x" * (docs.MAX_BYTES * 2 // 3) + "\n"
+        save("a\n\nb\n\nc\n")
+        writer = doc_lead.Writer("wisp")
+        writer.begin()
+        path.write_text(long + "\nb\n\nc\n")
+        save("a\n\nb\n\n" + long)
+        writer.end(True)
+        [waits] = listed()["waiting"]                              # each fits, the two together do not
+        one = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
+        self.assertEqual((one["cut"], one["can_accept"], one["taken"]), (False, False, None))
+        post({"id": doc, "action": "discard", "waiting": waits["id"]})
+        save("hers too\n")
+        writer = doc_lead.Writer("wisp")
+        writer.begin()
+        path.write_bytes(b"\xff" + b"x" * docs.MAX_BYTES)
+        writer.end(True)
+        [waits] = listed()["waiting"]
+        one = self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")
+        self.assertEqual((waits["reason"], one["cut"], one["can_accept"], one["taken"], len(one["text"])),
+                         ("long", True, False, None, docs.MAX_BYTES))
+        self.error(act({"action": "accept", "waiting": waits["id"], "sha": one["sha"]}), 409, "refused")
+        post({"id": doc, "action": "discard", "waiting": waits["id"]})
         self.assertEqual((self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"], path.read_text()), ("hers too\n",) * 2)
         writer = doc_lead.Writer("wisp")
         writer.begin()
