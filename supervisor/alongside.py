@@ -170,15 +170,18 @@ def leave_unscrubbed(name: str, since: datetime, marks: dict[str, int]) -> None:
     tmp.rename(tmp.with_suffix(".json"))
 
 
-def unscrubbed(name: str) -> list[tuple[Path, datetime, dict[str, int]]]:
+def unscrubbed(name: str) -> list[tuple[Path, datetime | None, dict[str, int]]]:
+    """The records of leave_unscrubbed. One that cannot be read says None: whoever looks starts at the mind's last
+    commit anyway (runner._scrub_mind), and what that holds was looked at."""
     out = []
     for path in sorted((_locks() / f"{name}.unscrubbed").glob("*.json")):
         try:
             left = json.loads(path.read_text())
-            out.append((path, datetime.fromisoformat(left["since"]), dict(left["marks"])))
-        except (OSError, ValueError, KeyError, TypeError) as e:      # empty after a power cut: from the very beginning then
-            log(f"{name}: {path.name} does not say from where to look for secrets, so all is looked at: {type(e).__name__}: {e}")
-            out.append((path, datetime(2000, 1, 1), {}))
+            out.append((path, datetime.fromisoformat(left["since"]), {p: int(n) for p, n in left["marks"].items()}))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:      # empty after a power cut
+            log(f"{name}: {path.name} does not say from where to look for secrets, so it is from the last commit: "
+                f"{type(e).__name__}: {e}")
+            out.append((path, None, {}))
     return out
 
 

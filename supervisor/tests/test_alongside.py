@@ -554,6 +554,7 @@ class SettleBesideTest(unittest.TestCase):
                 self.assertLess(time.monotonic() - t0, 0.5)
             now.assert_not_called()
             later = datetime.now() + timedelta(minutes=5)         # the next commit looks for secrets in it too
+            self.enterContext(mock.patch("supervisor.mind.committed", return_value=(later, {"memory/journal.md": 10 ** 6})))
             for cycle in (True, False):                # a cycle beside it may be about to say where it began: all stays
                 if not cycle:
                     beside.close()
@@ -628,16 +629,155 @@ class SettleBesideTest(unittest.TestCase):
                 self.assertNotIn("hunter2", journal.read_text())
                 self.assertEqual(alongside.unscrubbed("kiln"), [])           # once
 
-    def test_a_record_that_cannot_be_read_means_all_is_looked_at_and_stops_no_other(self):
+    def a_crashed_run_left_a_secret(self) -> Path:
+        """In the journal, uncommitted, and far enough back that the next run's own scan does not reach it."""
+        from supervisor import mind
+        journal = self.root / "memory/journal.md"
+        journal.parent.mkdir(exist_ok=True)
+        journal.write_text("old\n")
+        core.commit_state("kiln", "live", [])
+        with journal.open("a") as f:
+            f.write("the value is hunter2-hunter2\n" + "and then a long day of work\n" * 40)
+        self.enterContext(mock.patch("supervisor.redact.secret_values", return_value={"hunter2-hunter2": "KEY"}))
+        self.committed = lambda: mind.show("kiln", "HEAD", "memory/journal.md")
+        return journal
+
+    def test_a_commit_outside_a_settle_looks_for_secrets_too(self):
+        """Bug guarded (Codex review): the note of a skipped sleep, of an update or of a failed sleep retry was committed
+        with all of the mind, and nothing looked for secrets in what a crashed run had left there."""
+        from supervisor import __main__ as cli
+
+        def skipped():
+            with mock.patch.object(cli, "instance_names", return_value=["kiln"]), \
+                    mock.patch.object(cli, "paused", return_value=True), mock.patch.object(cli.autonomy, "record"):
+                cli.run_many("sleep", [], every=True)
+
+        def updated():
+            with mock.patch.object(cli, "git_wt", return_value=mock.Mock(stdout="abc a change\n")):
+                cli._note_update("kiln", self.root, "abc")
+
+        def retried():
+            row = {"ended_by": "repeating", "repeated": {}}
+            with mock.patch.object(runner, "_sleep_attempt", return_value=(1, row, 1.0)), \
+                    mock.patch.object(runner, "_sleep_repeat", return_value="a call"):
+                runner._run_sleep("kiln", self.root, lambda: 1)
+        def any_run():
+            core.journal_note(self.root, "A run", "after the crash")
+            runner._settle("kiln", self.root, "live", runner._snapshot(self.root), [], [])
+        for what, title in ((skipped, "no sleep tonight"), (updated, "My code was updated"), (retried, "sleep retry failed"),
+                            (any_run, "after the crash")):
+            with self.subTest(what.__name__):
+                self.a_crashed_run_left_a_secret()
+                what()
+                self.assertIn(title, self.committed())
+                self.assertNotIn("hunter2", self.committed())
+
+    def test_a_look_that_fails_is_taken_again_and_an_unread_store_means_all_is_read(self):
+        """Bug guarded (Codex review): the last look before the commit passed over a file the first had failed on."""
+        from supervisor import mind, redact
+        journal, scrub = self.a_crashed_run_left_a_secret(), redact.scrub
+        before = runner._snapshot(self.root)
+        with mock.patch.object(redact, "scrub", side_effect=[RuntimeError("once")]):
+            look = runner._scrub_mind("kiln", self.root, before)
+        self.assertIs(redact.scrub, scrub)
+        self.assertTrue(look())
+        self.assertNotIn("hunter2", journal.read_text())
+        self.a_crashed_run_left_a_secret()
+        with mock.patch.object(mind, "committed", side_effect=mind.MindError("busy")):
+            runner._scrub_mind("kiln", self.root, runner._snapshot(self.root))
+        self.assertNotIn("hunter2", journal.read_text())
+
+    def test_a_git_error_is_not_taken_for_a_mind_never_committed(self):
+        """Bug guarded (pre-gate review): each settle then read every episode there is, for minutes, until git was well."""
+        from supervisor import mind
+        self.a_crashed_run_left_a_secret()
+        store, started = mind.store("kiln"), datetime.now()
+        when, sizes = mind.committed("kiln", ["memory/journal.md"])
+        self.assertEqual(sizes, {"memory/journal.md": 4})
+        self.assertLess(abs(when - started), timedelta(minutes=5))
+        (store / "HEAD").rename(store / "HEAD.away")
+        (store / "HEAD").write_text("")                                       # git: not a repository
+        self.assertRaises(mind.MindError, mind.committed, "kiln", ["memory/journal.md"])
+        with mock.patch("supervisor.redact.scrub_mind") as scrub:
+            runner._scrub_mind("kiln", self.root, {"started": started, "marks": {"memory/journal.md": 9}})
+        since, marks = scrub.call_args.args[2:4]
+        self.assertEqual(marks, {})
+        self.assertAlmostEqual((started - since) / timedelta(days=1), runner.UNREAD_STORE_DAYS, places=2)
+        (store / "HEAD.away").replace(store / "HEAD")
+        mind.git("kiln", "update-ref", "-d", mind.BRANCH)
+        self.assertIsNone(mind.committed("kiln", ["memory/journal.md"]))      # the branch is not there: never
+
+    def test_an_unread_store_still_has_yesterdays_episodes_looked_at(self):
+        """Bug guarded (pre-gate review): only what this run's day holds was read again."""
+        from supervisor import mind
+        self.a_crashed_run_left_a_secret()
+        episodes = self.root / "memory/episodes"
+        episodes.mkdir(exist_ok=True)
+        rows = {days: episodes / f"{(datetime.now() - timedelta(days=days)).date()}.jsonl" for days in (1, 30)}
+        for row in rows.values():
+            row.write_text('{"said": "hunter2-hunter2"}\n')
+        with mock.patch.object(mind, "committed", side_effect=mind.MindError("busy")):
+            runner._scrub_mind("kiln", self.root, runner._snapshot(self.root))
+        self.assertEqual({days: "hunter2" in row.read_text() for days, row in rows.items()}, {1: False, 30: True})
+
+    def test_a_journal_redacted_only_in_part_is_no_rewrite(self):
+        """Bug guarded (Codex review): an older secret was before the place the look started from, a newer one after it;
+        what was appended since was moved out of the journal with the rest."""
+        self.a_crashed_run_left_a_secret()
+        before = "password=an-older-one\nthe value is hunter2-hunter2\nlast"
+        for journal, kept in (("password=an-older-one\nthe value is [redacted:KEY]\nlast\nappended\n", True),
+                              ("password=an-older-one\nthe value is [redacted:KEY]\nchanged\n", False),
+                              ("password=an-older-one\n", False)):
+            with self.subTest(journal):
+                (self.root / "memory/journal.md").write_text(journal)
+                self.assertEqual(runner.enforce_journal(self.root, before) is None, kept)
+                self.assertEqual((self.root / "memory/journal.md").read_text() == journal, kept)
+
+    def test_a_credential_field_changed_in_the_journal_is_still_a_rewrite(self):
+        """Both read the same once redacted."""
+        (self.root / "memory").mkdir(exist_ok=True)
+        (self.root / "memory/journal.md").write_text("password=another-one\n")
+        self.assertIn("restored it", runner.enforce_journal(self.root, "password=the-first-one\n"))
+        self.assertEqual((self.root / "memory/journal.md").read_text(), "password=[redacted]\n")
+
+    def test_a_journal_put_back_brings_no_secret_back(self):
+        """Bug guarded (Codex review): of two replies at once, the first to end took the secret out; the last took that for
+        a rewritten journal and put back what the first had started from, secret included, and committed it."""
+        for rewritten in (False, True, "a link"):
+            with self.subTest(rewritten=rewritten):
+                journal = self.a_crashed_run_left_a_secret()
+                before = runner._snapshot(self.root)
+                self.assertTrue(runner._settle("kiln", self.root, "api", before, [], [], defer_code=True))    # the first one's
+                self.assertIn("a long day of work", self.committed())
+                self.assertNotIn("hunter2", self.committed())
+                if rewritten == "a link":
+                    journal.unlink()
+                    journal.symlink_to("/etc/hosts")
+                elif rewritten:
+                    journal.write_text("nothing of what was there\n")
+                self.assertTrue(runner._settle("kiln", self.root, "api", before, [], []))  # the last one's
+                self.assertIn("a long day of work", self.committed())
+                self.assertNotIn("hunter2", self.committed())
+                self.assertEqual("restored it" in self.committed(), bool(rewritten))
+
+    def test_a_record_that_cannot_be_read_stops_no_other_and_the_look_starts_at_the_last_commit(self):
         """Bug guarded (pre-gate review): one empty file, after a power cut, kept all the others from being read for good."""
         folder = runner.SUP_DIR / "locks/kiln.unscrubbed"
-        for broken in ("", "[]", '{"since": "2027"}', '{"since": 5, "marks": {}}', '{"since": "2027-01-02", "marks": 3}'):
-            with self.subTest(broken), mock.patch("supervisor.redact.scrub_mind") as scrub:
-                alongside.leave_unscrubbed("kiln", datetime.now(), {"memory/journal.md": 4})
+        for broken in ("", "[]", '{"since": "2027"}', '{"since": 5, "marks": {}}', '{"since": "2027-01-02", "marks": 3}',
+                       '{"since": "2027-01-02", "marks": {"memory/journal.md": null}}'):
+            began, last = datetime.now() - timedelta(hours=2), datetime.now() - timedelta(hours=1)
+            with self.subTest(broken), mock.patch("supervisor.redact.scrub_mind") as scrub, \
+                    mock.patch("supervisor.mind.committed", return_value=(last, {"memory/journal.md": 6})):
+                (folder / "0-1.json").parent.mkdir(exist_ok=True)
+                (folder / "0-1.json").write_text(broken)              # alone: from the last commit, not from 2000
+                runner._scrub_mind("kiln", self.root, {"started": datetime.now(), "marks": {"memory/journal.md": 9}})
+                self.assertEqual(scrub.call_args.args[2:4], (last, {"memory/journal.md": 6}))
+                self.assertEqual(alongside.unscrubbed("kiln"), [])
+                alongside.leave_unscrubbed("kiln", began, {"memory/journal.md": 4})
                 (folder / "0-1.json").write_text(broken)
                 self.assertEqual(len(alongside.unscrubbed("kiln")), 2)
                 runner._scrub_mind("kiln", self.root, {"started": datetime.now(), "marks": {"memory/journal.md": 9}})
-                self.assertEqual(scrub.call_args.args[2:4], (datetime(2000, 1, 1), {}))
+                self.assertEqual(scrub.call_args.args[2:4], (began, {"memory/journal.md": 4}))
                 self.assertEqual(alongside.unscrubbed("kiln"), [])            # once
 
     def test_a_full_disk_as_a_cycle_says_where_it_began_does_not_end_it(self):

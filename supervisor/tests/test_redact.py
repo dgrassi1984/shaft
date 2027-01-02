@@ -117,9 +117,15 @@ class RunnerHookTest(unittest.TestCase):
                 mock.patch.object(runner.gate, "snapshot", return_value={}):
             before = runner._snapshot(root)
         self.assertEqual(before["marks"], {"memory/journal.md": len("old entry\n")})
-        with mock.patch.object(redact, "scrub_mind") as scrub:
-            runner._scrub_mind("example", root, before)
-        scrub.assert_called_once_with("example", root, before["started"], before["marks"], {})
+        began, sizes = before["started"], before["marks"]
+        earlier, later = began - timedelta(hours=1), began + timedelta(hours=1)
+        for committed, since, marks in (((later, {"memory/journal.md": 99}), began, sizes),
+                                        ((earlier, {"memory/journal.md": 3}), earlier, {"memory/journal.md": 3}),
+                                        (None, datetime(2000, 1, 1), {})):       # never committed: all of it
+            with self.subTest(committed=committed), mock.patch.object(redact, "scrub_mind") as scrub, \
+                    mock.patch("supervisor.mind.committed", return_value=committed):
+                runner._scrub_mind("example", root, before)
+            scrub.assert_called_once_with("example", root, since, marks, {})
 
     def test_a_failed_scrub_is_logged_never_the_runs_end(self):
         from supervisor import runner

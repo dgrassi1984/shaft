@@ -141,7 +141,6 @@ def scrub_mind(name: str, root: Path, since: datetime, marks: dict[str, int] | N
             stamp = core.file_stamp(root, rel)
             if stamp is not None and seen.get(rel) == stamp:
                 continue
-            seen[rel] = stamp
         try:
             data = core.read_beneath(root, Path(rel).parts)
         except (FileNotFoundError, core.UnsafePath):
@@ -154,6 +153,8 @@ def scrub_mind(name: str, root: Path, since: datetime, marks: dict[str, int] | N
                 clean, n = scrub(data[start:].decode("utf-8", errors="surrogateescape"), values)
                 _write_fresh(root, rel, data[:start] + clean.encode("utf-8", errors="surrogateescape"))
             count += n
+        if seen is not None:
+            seen[rel] = stamp                    # once it was read and is clean: a failed look is taken again
     if count:
         core.log(f"{name}: redacted {count} secret value(s) in its mind files")
     return count
