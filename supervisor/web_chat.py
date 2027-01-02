@@ -847,6 +847,9 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
     last_answer = max((k for k, t in enumerate(turns) if t["role"] != "user" and not t.get("retried")
                        and not t.get("reaction_only")), default=-1)
     items = []
+    clears = chat.get("clears") or []
+    cut, before, _ = _went_on(turns, clears[-1]["turn"] if clears else 0)
+    cut = cut if before else set()               # nothing said after it yet: it may not go on
     listened = None                              # what the device measured of the spoken turn last shown (voice_heard)
     for k, t in enumerate(turns):
         if t.get("hidden"):                      # the opening (opening): the instance read it, the operator never wrote it
@@ -878,7 +881,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
         read = reads.get(feedback.key({"kind": "chat", "chat": chat["id"], "k": k}))
         items.append({"key": f"a{k}", "type": "assistant", **({"receipt": read} if read else {}),
                       **({"maps": boxes} if boxes else {}), "k": k, "ts": t["ts"], "content": t.get("content") or "",
-                      **({"spoken": _spoken_item(position)} if position is not None else {}),
+                      **({"spoken": _spoken_item(position, k in cut)} if position is not None else {}),
                       **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
                       "activity": list(t.get("activity") or []), "incomplete": bool(t.get("content") and t.get("note")),
                       **({"model": chatmodel.shown(t["model"])} if t.get("model") else {}),
@@ -1818,6 +1821,9 @@ def warm_voice(chat: dict, text: str = "", over: bool = False, *, changed: bool 
     screen he talks from, so what is prepared is what the reply will ask for (in_cowork)."""
     from . import voices
     name = chat["instance"]
+    if text and (surface or {}).get("on", "carplay") in ("carplay", "iphone"):     # memory is searched for what the reply will be asked
+        clears = chat.get("clears") or []
+        text = " ".join(filter(None, (_went_on(chat["turns"], clears[-1]["turn"] if clears else 0)[2], text)))
     try:
         so_far = [] if over else _api_messages(chat, voiced=True)
         messages = [m for m in so_far if m["role"] == "system"]
@@ -1904,7 +1910,47 @@ def _valid_spoken(turn: dict) -> dict | None:
     return position
 
 
-def _spoken_text(turn: dict, omit_remainder: bool) -> str:
+def _went_on(turns: list[dict], start: int = 0) -> tuple[set[int], dict[int, str], str]:
+    """In the car a pause ends the message, and often the operator had only stopped to think: they go on speaking before
+    a word of the answer is heard. Then it is one message. From turns[start:]: the answers cut that way, what was said
+    before each message that goes on (by its index), and what was said so far when the last answer was cut and nothing
+    followed yet. Read from the turns each time, which stay as they were sent."""
+    cut, before, said, waiting, last = set(), {}, "", "", None
+    for k, t in enumerate(turns):
+        if k < start or t.get("retried") or t.get("hidden"):
+            continue
+        if t["role"] == "user":
+            words = t.get("shown", t.get("content", "")).strip()
+            in_car = (t.get("via") == "voice" and t.get("all_spoken", True) and not t.get("page") and "after" not in t
+                      and (t.get("surface") or {}).get("on") == "carplay")
+            if waiting and in_car:
+                before[k] = waiting
+            elif waiting:
+                cut.discard(last)
+            said = " ".join(filter(None, (said or waiting, words))) if in_car else ""
+            waiting = ""
+            continue
+        position = _valid_spoken(t)
+        if (said and position and position["why"] == "speech" and not position["text"].strip()
+                and (not t.get("note") or t.get("note_kind") == "stopped")):
+            cut.add(k)
+            waiting, last = said, k
+        else:
+            waiting = ""
+        said = ""
+    return cut, before, waiting
+
+
+def _whole(before: str, turn: dict) -> str:
+    """The content of a message that goes on with what was said `before` it, from the start."""
+    shown, content = turn.get("shown", "").strip(), turn["content"]
+    if not shown or shown not in content:
+        return f"{before} {content}".strip()
+    return content.replace(shown, f"{before} {shown}", 1)
+
+
+def _spoken_text(turn: dict, omit_remainder: bool, went_on: bool = False) -> str:
+    """`went_on`: the operator had not finished their message (_went_on)."""
     from . import web_md
     position = _valid_spoken(turn)
     if position is None:
@@ -1924,6 +1970,8 @@ def _spoken_text(turn: dict, omit_remainder: bool) -> str:
                  if any(web_md._FENCE.match(line) or web_md._is_table(lines, i) for i, line in enumerate(lines))
                  else "")
     opening = ("The sound broke off here: nothing after this was heard." if position["why"] == "sound"
+               else "Interrupted here: the operator had not finished, and went on speaking before any of this was heard. "
+                    "Their next message is the whole of it, from the start: answer that, as one message." if went_on
                else f"Interrupted here: the operator {action} {when}.")
     marker = f"[{opening}{estimate}{announced}{written}]"
     result = f"{text}\n\n{marker}" if text else marker
@@ -1943,7 +1991,11 @@ NOT_SPOKEN_NOTE = (
     "have been, then ask whether to go on. Before you go on, check what was really done wherever you can.")
 
 
-def _work_stopped(turn: dict) -> str:
+WENT_ON_WORK = ("[Their whole message may ask again for what was already started or done here: I do not do it twice. Where "
+                "the result is not known I check first, and if I cannot check I ask.]")
+
+
+def _work_stopped(turn: dict, finished: bool = False) -> str:
     """Said to the instance under an answer talked over or stopped while it was still at work: what it had started, as far
     as the stream told before it closed. Names only: the arguments may hold a secret. A call that returned may still have
     failed or been held."""
@@ -1963,6 +2015,8 @@ def _work_stopped(turn: dict) -> str:
                 waiting[0][1] = "returned" if mark == "✓" else "failed"
     more = f"{len(calls) - 8} earlier ones, then " if len(calls) > 8 else ""
     began = more + "; ".join(f"{call} ({how})" for call, how in calls[-8:]) if calls else "nothing I know of"
+    if finished:
+        return f"[The work of this answer was finished. Done in it: {began}.]"
     return f"[The work of this answer was stopped there too. Started by then: {began}. Something more may have been.]"
 
 
@@ -1993,6 +2047,7 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         line = reactions.note(reacted.get(reactions.key(target)), name)
         return f"{text}\n{line}" if line else text
     own = []
+    cut, before, _ = _went_on(turns, mark["turn"] if mark else 0)
     for k, t in enumerate(turns):
         position = _valid_spoken(t)
         if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only")
@@ -2010,6 +2065,8 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         text = REACTION_ONLY_TEXT if t.get("reaction_only") else t["content"]
         if fresh:                      # the answer as the instance wrote it, for plan session reuse (planchannel._select)
             text = t.get("written") or t.get("tag", "") + text
+        if k in before:
+            text = _whole(before[k], t)
         if voiced and t.get("marked"):  # the same, with its tone marks (tones)
             text = t["marked"]
         if position is not None:
@@ -2020,9 +2077,11 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
                              and not u.get("hidden") and (j > k or (isinstance(u.get("after"), int)
                                                                     and k <= u["after"] < len(turns)))]
                 omit_remainder = (bool(following) or voiced) and all(u.get("all_spoken", u.get("via") == "voice") for u in following)
-            text = _spoken_text(t, omit_remainder)
-            if t.get("note_kind") == "stopped" and position["why"] in ("speech", "stop"):
-                text += "\n\n" + _work_stopped(t)
+            text = _spoken_text(t, omit_remainder, k in cut)
+            if k in cut or t.get("note_kind") == "stopped" and position["why"] in ("speech", "stop"):
+                text += "\n\n" + _work_stopped(t, finished=not t.get("note"))
+            if k in cut:
+                text += "\n\n" + WENT_ON_WORK
         elif text.strip() and t["role"] == "assistant" and t.get("note"):
             text += "\n\n" + _cut_off(t)
         who = _turn_sender(name, t)
@@ -2656,11 +2715,13 @@ def _apply_voice_position(turn: dict, position: dict) -> None:
     turn.pop("reaction_only", None)
 
 
-def _spoken_item(position: dict) -> dict:
+def _spoken_item(position: dict, went_on: bool = False) -> dict:
     tail = " ".join(position["text"].split()[-8:])
     line = f"Interrupted aloud after “…{tail}”" if tail else "Interrupted before any of it was heard aloud"
     if position["why"] == "sound":
         line = f"The sound broke off after “…{tail}”" if tail else "The sound broke off before any of it was heard aloud"
+    if went_on:
+        line = "You went on speaking: answered together with what you said next"
     return {**{k: position[k] for k in ("chars", "exact", "why")}, "line": line}
 
 

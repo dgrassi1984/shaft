@@ -323,6 +323,82 @@ class PositionTest(AppTest):
         chat["turns"].append(turn("user", TS, "Go on", via="voice"))
         self.assertNotIn(web_chat.NOT_SPOKEN_NOTE, [m["content"] for m in web_chat._api_messages(chat)])
 
+    # In the car a pause ends the message while the operator only stopped to think: what they say next, before a word of the
+    # answer was heard, completes it. Taken as a message of its own, the answer missed the first half.
+    CAR = {"on": "carplay"}
+
+    def paused(self, *said, content="", why="speech", heard="", surface=None, **answer):
+        """What was said in the car, each piece but the last followed by an answer cut before it was heard."""
+        turns = []
+        for k, words in enumerate(said):
+            turns.append(turn("user", TS, words, shown=words, via="voice", surface=surface or self.CAR, mid=f"m{k}"))
+            if k < len(said) - 1:
+                turns.append(turn("assistant", TS, content, **{"note": "stopped by you", "note_kind": "stopped", **answer},
+                                  spoken={"text": heard, "chars": 0, "exact": True, "why": why}))
+        return self.chat(turns)
+
+    def test_a_message_that_goes_on_after_a_pause_in_the_car_is_read_whole(self):
+        chat = self.paused("Book the table", "for four", "on Friday")
+        said = self.said(chat)
+        self.assertEqual([m["content"] for m in said if m["role"] == "user"],
+                         ["Book the table", "Book the table for four", "Book the table for four on Friday"])
+        self.assertIn("had not finished", said[1]["content"])
+        self.assertIn("nothing I know of", said[1]["content"])
+        self.assertEqual([t["content"] for t in web_chat.load(CID)["turns"] if t["role"] == "user"],
+                         ["Book the table", "for four", "on Friday"])          # kept as sent
+        lines = [i["spoken"]["line"] for i in self.get(f"/app/v1/chat/wisp/{CID}")["items"] if i.get("spoken")]
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all("You went on speaking" in line for line in lines))
+
+    def test_work_started_before_the_message_went_on_is_named_and_not_done_twice(self):
+        calls = ["⚙ send_message {\"text\": \"Hi\"}", "✓ send_message", "⚙ remind {}"]
+        cut = self.said(self.paused("Write to Ann", "and to Bo", activity=calls))[1]["content"]
+        self.assertIn("Started by then: send_message (returned); remind (no result seen).", cut)
+        self.assertIn(web_chat.WENT_ON_WORK, cut)
+        # The answer may have ended just before the operator spoke: written, its work done, and not a word of it heard.
+        cut = self.said(self.paused("Write to Ann", "and to Bo", activity=calls, content="Sent.", note="",
+                                    note_kind=None))[1]["content"]
+        self.assertIn("Done in it: send_message (returned)", cut)
+        self.assertIn(web_chat.WENT_ON_WORK, cut)
+
+    def test_only_an_unheard_answer_talked_over_in_the_car_joins_what_was_said(self):
+        for case in ({"heard": "Yes."}, {"why": "stop"}, {"why": "end"}, {"why": "sound"}, {"surface": {"on": "iphone"}},
+                     {"note": "error: x", "note_kind": "model"}):
+            with self.subTest(**case):
+                said = self.said(self.paused("Book the table", "for four", **case))
+                self.assertEqual(said[-1]["content"], "for four")
+                self.assertNotIn("had not finished", said[1]["content"])
+        chat = self.paused("Book the table", "for four")
+        for change in ({"via": None}, {"surface": {"on": "iphone"}}, {"page": {"slug": "a", "title": "A"}}):
+            with self.subTest(**change):
+                other = {**chat, "turns": [*chat["turns"][:-1], {**chat["turns"][-1], **change}]}
+                said = self.said(other)
+                self.assertEqual(said[-1]["content"], "for four")
+                self.assertNotIn("had not finished", said[1]["content"])
+
+    def test_what_was_attached_to_the_rest_of_a_message_stays(self):
+        chat = self.paused("Look at", "this one")
+        chat["turns"][-1]["content"] = "[screen]\n\nthis one\n\n- photo.png"
+        self.assertEqual(self.said(chat)[-1]["content"], "[screen]\n\nLook at this one\n\n- photo.png")
+
+    def test_a_message_that_goes_on_never_reaches_back_over_a_clear(self):
+        chat = self.paused("Book the table", "for four")
+        chat["clears"] = [{"at": TS, "turn": 2}]
+        self.assertEqual(self.said(chat)[-1]["content"], "for four")
+
+    def test_what_is_prepared_while_the_operator_goes_on_is_the_whole_message(self):
+        """Prepared for the last words alone, memory was searched for them and then again for the whole."""
+        chat = self.paused("Book the table", "for four")
+        del chat["turns"][-1]
+        with mock.patch.object(web_chat, "_post", return_value=(200, {})) as post:
+            web_chat.warm_voice(chat, "for four")
+        body = post.call_args.args[2]
+        self.assertEqual(body["text"], "Book the table for four")
+        chat["turns"].append(turn("user", TS, "for four", shown="for four", via="voice", surface=self.CAR))
+        said = self.said(chat)
+        self.assertEqual(said[-1]["content"], body["text"])
+        self.assertEqual(said[:-1], body["history"])               # the prepared session can go on
+
     def test_position_validation_and_missing_reply(self):
         self.saved("Answer.")
         for bad in ({"why": "bad"}, {"heard": 4}, {"before": "x" * 100001}, {"cut": None}):
