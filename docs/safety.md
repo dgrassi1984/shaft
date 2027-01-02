@@ -443,8 +443,10 @@ inner frames of a blocked site, and refuses a picture that would show one.
 
 Browser tabs can expose banking, mail and WhatsApp Web beyond the mail label and messenger conversation grants.
 Site text can reach the model provider and can contain prompt injections. The broker attributes it to the site and
-escapes markers in the site's text. Browser tool entries in `broker.log` keep handles and sizes. The spool is
-private to the supervisor and removes request and answer files after use. See
+escapes markers in the site's text. Browser tool entries in `broker.log` keep handles and sizes. Browser requests
+and answers pass through 0600 spool files private to the supervisor. The account password passes through the spool
+file for the duration of the request. The supervisor removes the request, work and answer files when the exchange
+ends, including on timeout. See
 [open browser tabs](integrations.md#the-operators-open-browser-tabs-shaft-tabs), `supervisor/tabs.py`, and
 `supervisor/broker.py`, `Broker._browser_problem`.
 
@@ -455,7 +457,7 @@ facts again, and the extension refuses a changed digest. If the answer is lost a
 unknown and the action is never retried automatically.
 
 While an action runs, and for two seconds after, the browser itself refuses the never list, local addresses, file
-downloads and, without an approval, form requests, in the tab and in any tab the action opens. An approval covers the
+downloads and unauthorized form requests, in the tab and in any tab the action opens. An approval covers the
 page's hidden form values too, though the card only counts them, and is checked again after the pointer has moved.
 
 Opening an address or following a plain link is a signed-in GET and can change something on a badly made site.
@@ -466,7 +468,43 @@ background tab's keys to the tab the operator is in. A site that accepts only re
 real pointer, does not react. The signs are SHAFT's strip on the page and the badge on its button: Vivaldi shows no bar of its own.
 Labels and blocking form submissions reduce this risk. The approval card is a strong habit, not a proof.
 Cross-site frames, file uploads, downloads and canvas apps are outside this version. Dialogs are always dismissed.
-Banks and payment sites are read only, and the operator handles passwords, one-time codes and card fields himself.
+Banks and payment sites are read only. The operator handles their own passwords, one-time codes and card fields.
+
+With browser actions on, `account_new` makes a password for an instance's own account on a permitted public HTTPS site.
+`browser_act` types it into an HTTPS password field for an allowed host. The supervisor saves the account and records
+`used` before dispatch. A new host requires approval. Creating or changing the account requires approval: while any
+password is filled in on the page, or SHAFT filled one in there since it was loaded, every click, key and entry asks
+with a card, whatever the control is called, because the page's script can send the password at any of them. Scrolling
+and going back stay free. An action that uses the account is refused if the page holds another password, a card or a
+code. Where the page has no form, the card says that its script sends the password and does not say where.
+
+A later sign-in can run without a card only when both hosts are already allowed, the form has one password field, the
+visible text and the accessible name both say sign-in, the page sells nothing, and the addresses of the page and of the
+form are plainly where one signs in (`/login`, `/account/sign-in`; the page may also be the site's first one). Every
+other path asks. The card keeps the account name and masks the password.
+
+While the password is filled in, the browser lets the tab go nowhere and stops what its scripts send. When it is
+submitted, form requests can reach only the destination host that was checked, over HTTPS and on its usual port: a
+redirect, another tab or a last-moment change of the form is blocked. No request may have the password in its address.
+These limits last for the action and about two seconds after it. If the browser stops the extension in between, an alarm
+clears them within about 30 seconds. Meanwhile, other tabs open on the same site cannot send forms while the password is
+filled in, but their scripts work. A company sign-in that passes its form on to another site with a POST inside those
+two seconds is blocked too.
+
+**What this does not prevent:** there is no complete defense against a hostile page. A page that has been given the
+password can send it anywhere with its own scripts once an action is approved or those seconds have passed, as any site
+can with what is typed into it. During a submission, page addresses and images on other sites still load: the check finds
+the password in an address as it is or in the usual encodings, not if the page transformed it first. SHAFT makes one password per
+account so that it opens nothing else.
+
+Approving an HTTP login that names a new account marks it `used`; a registered one stays registered. The instance cannot delete an
+account a login refers to, or one that has been used.
+
+SHAFT masks the saved account passwords of every instance in browser text and in what is read off an image, and an
+instance's own in the answer of every other tool, in their address, JSON and HTML spellings. A site can still show one in
+a form of its own making. Before and after taking a tab image, the extension checks reachable frames and open shadow
+roots. SHAFT refuses the image if a password is filled in, or if the check fails. Tab images can still show a password
+the page writes as plain text, on a canvas or in an image.
 
 ### Contacts
 
@@ -591,8 +629,9 @@ instance's own process, plugins, `run` and the coder cannot read the file, git n
 under a lock and written whole (a new 0600 file renamed over the old one); a store that cannot be read is never
 written over, the change is refused, naming the file and the error, and the keys go unused until you repair it
 (`KEY STORE UNREADABLE` in `.supervisor/supervisor.log`). Any paired app can add, replace or delete an instance's keys.
-The app sends a new value on the CLI verb's stdin, and it never appears in argv, logs, answers or errors. It cannot
-replace a Google login. A **Google key**
+The app sends a new value on the CLI verb's stdin. List and change responses contain metadata. The operator can
+reveal an account password in app Settings → Keys or with `shaft secret <name> show <key>` on a terminal. The
+supervisor audits the reveal by key name. An ordinary key cannot replace an account. A **Google key**
 (`shaft secret <name> google`, the instance's own Google account) is refreshed by the supervisor per run.
 
 **A login** is a key for a service that takes a user name and a password (`supervisor/logins.py`). The instance writes
@@ -601,6 +640,8 @@ how to sign in with `secret_login`: the request, which field takes each value an
 says the session is over. It writes placeholders, never values. The operator types the values in the app (Settings →
 Keys) or with `shaft secret <name> login <key>`, after reading where each one goes. The supervisor signs in, keeps the
 session in the same key store, adds it to `http_request(auth=…)` and signs in again when it ends.
+When the recipe names a saved account, the operator approves it with blank fields. Changing the account in Keys
+updates linked logins and ends their saved sessions.
 
 - The operator's save approves the hosts and the request that carries the password. A later change to either waits for
   them, and the login goes on as it was meanwhile. The instance may correct the rest by itself.

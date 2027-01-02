@@ -34,7 +34,7 @@ from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from . import core, judge, logs, maps, redact, screen, tabs, tailnet, vision, voices
+from . import accounts, core, judge, logs, maps, redact, screen, tabs, tailnet, vision, voices
 from .httpserver import LocalServer
 from .core import NETWORK_ERRORS, NO_FALLBACK, any_model, fallback_model, jsonl_lines, knob, whole
 
@@ -527,8 +527,9 @@ SPECS = {
         ["name", "value", "hosts"]),
     "secret_login": _spec(
         "secret_login",
-        "Use a service that takes a user name and a password. You write how to sign in, with placeholders; the operator "
-        "types the values in the app (your settings › Keys), where they see where the password goes; the supervisor "
+        "Use a service that takes a user name and a password. You write how to sign in, with placeholders. In the app "
+        "(your settings › Keys), the operator sees where the password goes and types the values or approves a saved "
+        "account. The supervisor "
         "signs in, keeps the session and signs in again when it ends. You then call http_request(auth=<name>) and never "
         "see the password or the session. Without login, the values go with every request (HTTP Basic: send "
         "{\"headers\": {\"Authorization\": \"Basic {{basic}}\"}}). Placeholders: {{username}}, {{password}}, {{basic}} "
@@ -539,9 +540,11 @@ SPECS = {
         "sent, and {{code}} goes in login; the operator types it in the app each time a session ends. Never ask for a "
         "password or a code in chat. For a service whose devices are reached "
         "over MQTT in the cloud, give mqtt instead of send (mqtt=\"help\" returns its format): you then use "
-        "cloud_read and cloud_command.",
+        "cloud_read and cloud_command. With account, use a login already saved by account_new; the operator still "
+        "approves where the password goes.",
         {"name": {"type": "string", "description": "lowercase, e.g. petshop"},
          "hosts": {"type": "array", "items": S, "description": "the hosts it may be sent to"},
+         "account": {"type": "string", "description": "optional name of your saved account"},
          "send": {"type": "object", "description": "what is added to each of your requests: {headers, query, body}, "
                                                    "e.g. {\"headers\": {\"X-Session\": \"{{session}}\"}}"},
          "login": {"type": "object", "description": "the sign-in request: {url, method (POST), headers, form or json}, "
@@ -732,7 +735,7 @@ MESSENGER_TOOLS = ("messenger_search", "messenger_read", "messenger_download")
 MESSENGER_CALLS_PER_RUN = 30
 MESSENGER_RUN_BYTES = 100 * 1024 ** 2
 BROWSER_TAB_TOOLS = ("browser_tabs", "browser_read", "browser_image", "browser_open")
-BROWSER_ACT_TOOLS = ("browser_look", "browser_act")
+BROWSER_ACT_TOOLS = ("browser_look", "browser_act", "account_new")
 BROWSER_CALLS_PER_RUN = 30
 BROWSER_ACT_CALLS_PER_RUN = 60
 BROWSER_OPENS_PER_RUN = 10
@@ -986,9 +989,17 @@ SPECS["browser_look"] = _spec(
     {"tab": {"type": "string"}, "page": {"type": "integer"}}, ["tab"])
 SPECS["browser_act"] = _spec(
     "browser_act", "Act on a tab using refs from browser_look. Consequential actions make an approval card and do nothing yet. "
-    "For the operator's own tabs and show, quote his own words asking to use the tab in asked.",
-    {"tab": {"type": "string"}, "action": {"type": "string", "enum": ["click", "type", "press", "select", "scroll", "back", "show"]},
-     "ref": {"type": "integer"}, **{key: {"type": "string"} for key in ("text", "key", "option", "asked")}}, ["tab", "action"])
+    "For the operator's own tabs and show, quote his own words asking to use the tab in asked. Use password with account "
+    "to fill your saved password. Use click or press with the same account to submit it. Fill the password last: while "
+    "one is filled in, every other action on the page asks him first.",
+    {"tab": {"type": "string"}, "action": {"type": "string", "enum": ["click", "type", "press", "select", "scroll", "back", "show", "password"]},
+     "ref": {"type": "integer"}, **{key: {"type": "string"} for key in ("text", "key", "option", "asked", "account")}}, ["tab", "action"])
+SPECS["account_new"] = _spec(
+    "account_new", "Make and save a password for your own account on the HTTPS site open in a tab you may act in. "
+    "Use one account per service. Use browser_act with password and the account name to fill it. Type the user name "
+    "separately. You never see the password.",
+    {"tab": S, "name": S, "username": S, "length": {"type": "integer", "minimum": 12, "maximum": 64},
+     "symbols": {"type": "boolean"}}, ["tab", "name", "username"])
 
 SPECS["screen_look"] = _spec(
     "screen_look", "Look at the operator's Mac as it is now, when he refers to it (\"this screen\", \"this window\", "
@@ -2723,6 +2734,12 @@ class Broker:
                 result, failure = {"ok": False, "error": str(e)}, e.kind
             except Exception as e:
                 result, failure = {"ok": False, "error": f"{type(e).__name__}: {e}"}, type(e).__name__
+        # Any tool may bring one back: a site that was given it can repeat it in a page, an answer or a picture.
+        known = (self._browser_passwords() if tool in (*BROWSER_TAB_TOOLS, *BROWSER_ACT_TOOLS, "screen_look", "describe_image")
+                 else self._own_passwords())
+        if known:
+            field = "result" if result["ok"] else "error"
+            result[field] = accounts.mask(result[field], known)
         if tool == "mail_read" and result["ok"]:
             self.mail_opened.add(thread)
         if tool == "drive_read" and result["ok"]:
@@ -2927,6 +2944,12 @@ class Broker:
         from . import actions
         if not self.as_of and not isinstance(self, ReplayBroker):
             self._current_action = actions.refuse(self.name, tool, args, reason)
+
+    def _own_passwords(self) -> dict[str, str]:
+        try:
+            return accounts.passwords(self._keys_root())
+        except (Exception, SystemExit):          # a broker built without keys
+            return {}
 
     def _log_values(self) -> dict[str, str]:
         """The values broker.log never shows (#104). A broker built without keys (tests, replays) has none of its own;
@@ -4651,6 +4674,8 @@ class Broker:
             entry = read_secrets(self._keys_root()).get(auth)
             if not entry:
                 raise ValueError(f"you have no key named {auth!r} (secret_list shows yours)")
+            if accounts.is_account(entry):
+                raise ValueError("An account works in the browser or through a login the operator approved.")
             if entry.get("hosts") and not key_allows(entry, host):   # a login not filled in yet has none: said below
                 raise PermissionError(f"key {auth!r} may only be sent to {', '.join(entry['hosts'])}, not {host}")
             if logins.is_login(entry):
@@ -4861,11 +4886,13 @@ class Broker:
                 f"with http_request(auth={name!r}). Its value will not be shown to you again.")
 
     def _secret_login(self, name: str, hosts, send=None, login=None, tokens=None, lifetime=None, expired=None, mqtt=None,
-                      test=None) -> str:
+                      test=None, account=None) -> str:
         from . import cloud_format, logins
         if mqtt == "help":
             return cloud_format.GUIDE
-        rec = logins.recipe(hosts, login, tokens, send, lifetime, expired, mqtt)
+        rec = logins.recipe(hosts, login, tokens, send, lifetime, expired, mqtt, account)
+        if account is not None and accounts.get(self._keys_root(), account) is None:
+            raise ValueError("This instance has no usable account with that name.")
         if test is not None:
             if not rec.get("mqtt"):
                 raise ValueError("test goes with mqtt")
@@ -4874,11 +4901,15 @@ class Broker:
 
     def _login_kept(self, name: str, rec: dict) -> str:
         from . import logins
-        return self._login_said(name, logins.propose(self._keys_root(), name, rec), bool(rec.get("mqtt")))
+        return self._login_said(name, logins.propose(self._keys_root(), name, rec), bool(rec.get("mqtt")), rec.get("account"))
 
     @staticmethod
-    def _login_said(name: str, said: str, cloud: bool = False) -> str:
+    def _login_said(name: str, said: str, cloud: bool = False, account=None) -> str:
         if said == "waiting":
+            if account is not None:
+                return (f"kept your login {name!r} using the saved account {account!r}: it waits for the operator's "
+                        "approval under your settings › Keys. There they see where the password goes. "
+                        "Never ask for the password in chat. secret_list shows when it is ready.")
             return (f"kept your login {name!r}: it waits for the operator, who fills it in under your settings › Keys in "
                     "the app and sees there where the password goes. Tell them it is there; never ask for the password "
                     "in chat. " + ("There they also pick the devices and whether you may command them. " if cloud else "")
@@ -4892,6 +4923,8 @@ class Broker:
         from .core import is_google_key, read_secrets
         from .logins import is_login
         entry = read_secrets(self._keys_root()).get(str(name))
+        if accounts.is_account(entry):
+            raise core.KeyExists("An account already uses that name.")
         if is_login(entry):
             raise ValueError(f"{name!r} is a login the operator fills in: secret_set does not replace it "
                              "(secret_login changes how it signs in, secret_delete removes it)")
@@ -4905,8 +4938,8 @@ class Broker:
         return "\n".join(describe_key(n, e) for n, e in sorted(store.items())) or "no keys yet"
 
     def _secret_delete(self, name: str) -> str:
-        from .core import delete_secret
-        return f"deleted your key {name!r}" if delete_secret(self._keys_root(), name) else f"you have no key named {name!r}"
+        from .core import delete_instance_secret
+        return f"deleted your key {name!r}" if delete_instance_secret(self._keys_root(), name) else f"you have no key named {name!r}"
 
     def _set_config(self, key: str, value) -> str:
         """The instance's only way to change its config.env (its sandbox cannot write the file). Each change is
@@ -7180,13 +7213,27 @@ class Broker:
             return "No browser connected that can act. Update the SHAFT browser extension."
         return ""
 
-    def _browser_wire(self, op, tab, **args):
+    def _browser_passwords(self):
+        if not hasattr(self, "_browser_known_passwords"):
+            self._browser_known_passwords = {}
+        # The operator's browser is one for all of them: a tab another instance signed in may show that one's password.
+        for other in core.instance_names():
+            with contextlib.suppress(OSError, ValueError, SystemExit):
+                self._browser_known_passwords.update(accounts.passwords(core.instance_root(other)))
+        self._browser_known_passwords.update(accounts.passwords(self._keys_root()))
+        return self._browser_known_passwords
+
+    def _browser_wire(self, op, tab, *, entry=None, facts=None, **args):
+        from . import browser_act
         problem = self._browser_act_problem()
         if problem:
             raise tabs.Refused(problem)
-        return tabs.call(op, {"tab": tab, "run": self.turn, "who": self.name,
-                              "never": core.browser_tabs_settings(self.name)["never"], **args},
-                         timeout=40 if op == "act" else 30)
+        wire = {"tab": tab, "run": self.turn, "who": self.name, "never": core.browser_tabs_settings(self.name)["never"], **args}
+        if entry is not None:
+            if op == "act":
+                return browser_act.account_dispatch(self._keys_root(), wire, entry, facts)
+            return browser_act.account_wire(op, wire, entry, timeout=30)
+        return tabs.call(op, wire, timeout=40 if op == "act" else 30)
 
     def _browser_look(self, tab: str, page: int = 1) -> str:
         from . import browser_act
@@ -7200,7 +7247,8 @@ class Broker:
             if listed is None:
                 raise tabs.ActionError("no-tab")
             tabs.openable(listed["url"], never)
-            row = self._browser_wire("look", tab)
+            passwords = self._browser_passwords()
+            row = accounts.mask(self._browser_wire("look", tab), passwords)
             looks[tab] = row
         elif tab in looks:
             row = looks[tab]
@@ -7219,30 +7267,22 @@ class Broker:
         return BROWSER_MARKING + body[start:end] + (
             f'\nNext: browser_look(tab="{tab}", page={page+1})' if end < len(body) else "")
 
-    def _browser_act(self, tab: str, action: str, ref: int = 0, text: str = "", key: str = "",
-                     option: str = "", asked: str = "") -> str:
-        from . import action_ticket, browser_act, superseded
+    def _browser_action_tab(self, tab, action, asked=""):
+        from . import browser_act, superseded
         if not isinstance(tab, str) or not tabs.HANDLE.fullmatch(tab):
             raise tabs.Refused("Use a tab handle from browser_tabs().")
-        if action not in browser_act.ACTIONS:
-            raise tabs.Refused("Unsupported browser action.")
-        if not all(isinstance(v, str) for v in (text, key, option, asked)) or type(ref) is not int or ref < 0:
-            raise tabs.Refused("Invalid browser action arguments.")
-        text = action_ticket.lines(text)
-        for field, value in (("text", text), ("key", key), ("option", option)):
-            action_ticket.check_hidden(value, field, refused=tabs.Refused)
-        if action == "press" and key not in browser_act.KEYS:
-            raise tabs.Refused("Unsupported key.")
         if problem := self._browser_act_problem():
             raise tabs.Refused(problem)
-        self._draft_route("browser_act")
-        cid, chat, own = self._request_turns("browser_act", require_words=False)
-        never = core.browser_tabs_settings(self.name)["never"]
+        tool = "account_new" if action == "account_new" else "browser_act"
+        self._draft_route(tool)
+        cid, chat, own = self._request_turns(tool, require_words=False)
+        grant = core.browser_tabs_settings(self.name)
+        never = grant["never"]
         row = next((r for r in tabs.call("tabs", {"never": never})["tabs"] if r["handle"] == tab), None)
         if row is None:
             raise tabs.ActionError("no-tab")
         tabs.openable(row["url"], never)
-        self._browser_act_audit = f" host={browser_act.host(row['url'])} verdict=refuse"
+        self._browser_act_audit = accounts.mask(f" host={browser_act.host(row['url'])} verdict=refuse", self._browser_passwords())
         if tabs.foreign(self.name, tab):
             raise tabs.Refused("Another instance opened this tab.")
         control = tabs.controls(self.name).get(tab, {})
@@ -7264,7 +7304,48 @@ class Broker:
                 self._request_unchanged(cid, chat)
             except PermissionError as e:
                 raise tabs.Refused(str(e)) from None
+        return row, grant
+
+    def _account_new(self, tab: str, name: str, username: str, length: int = 20, symbols: bool = True) -> str:
+        from . import browser_act
+        row, grant = self._browser_action_tab(tab, "account_new")
+        scheme, host, _ = browser_act.origin(row["url"])
+        if scheme != "https" or browser_act.financial(tabs.hostname(host)):
+            raise tabs.Refused("Accounts need a public HTTPS site outside banking and payments.")
+        if core.browser_tabs_settings(self.name) != grant:
+            raise tabs.Refused("Browser access changed. Look again.")
+        info = accounts.make(self._keys_root(), name, host, username, length, symbols)
+        self._browser_act_audit = accounts.mask(f" host={info['hosts'][0]} verdict=saved", self._browser_passwords())
+        return (f"Saved your account {name!r} for {info['hosts'][0]}. Type the user name with an ordinary type action. "
+                f"Use browser_act with action='password', the password field ref and account={name!r}, then click or "
+                "press with that account to submit. SHAFT keeps the password in Keys.")
+
+    def _browser_act(self, tab: str, action: str, ref: int = 0, text: str = "", key: str = "",
+                     option: str = "", asked: str = "", account: str | None = None) -> str:
+        from . import action_ticket, browser_act
+        if action not in browser_act.ACTIONS:
+            raise tabs.Refused("Unsupported browser action.")
+        if not all(isinstance(v, str) for v in (text, key, option, asked)) or type(ref) is not int or ref < 0:
+            raise tabs.Refused("Invalid browser action arguments.")
+        if account is not None and (not isinstance(account, str) or not core.SECRET_NAME_RE.fullmatch(account)
+                                    or action not in ("password", "click", "press")):
+            raise tabs.Refused("Use a saved account name with password, click or press.")
+        if action == "password" and account is None:
+            raise tabs.Refused("Give the name of a saved account.")
+        text = action_ticket.lines(text)
+        for field, value in (("text", text), ("key", key), ("option", option)):
+            action_ticket.check_hidden(value, field, refused=tabs.Refused)
+        if action == "press" and key not in browser_act.KEYS:
+            raise tabs.Refused("Unsupported key.")
+        row, _ = self._browser_action_tab(tab, action, asked)
+        passwords = self._browser_passwords()
+        if any(accounts.mask(value, passwords) != value for value in (text, option)):
+            raise tabs.Refused("Use the password action for a saved account password.")
+        entry = browser_act.account_entry(self._keys_root(), account) if account is not None else None
         args = {}
+        if entry is not None:
+            passwords[entry["password"]] = account
+            args["account"] = account
         if ref:
             args["ref"] = ref
         if action == "type":
@@ -7273,28 +7354,35 @@ class Broker:
             args["option"] = option
         if action in ("press", "scroll") and key:
             args["key"] = key
-        result = self._browser_wire("facts", tab, action=action, **args)
-        facts, digest = result["facts"], result["digest"]
+        result = self._browser_wire("facts", tab, entry=entry, action=action, **args)
+        facts, digest = browser_act.with_typed(tab, result["facts"]), result["digest"]
+        if not isinstance(digest, str) or accounts.mask(digest, passwords) != digest:
+            raise tabs.ActionError("changed")
         if browser_act.origin(facts["url"]) != browser_act.origin(row["url"]):
             raise tabs.ActionError("changed")
         if action == "type" and facts.get("tag") == "input" and re.search(r"[\r\n]", text):
             raise tabs.Refused("This field takes one line of text.")   # so a card shows exactly what is typed
         grant = core.browser_tabs_settings(self.name)
-        verdict, why = browser_act.decide(facts, action, args, grant["never"])
-        if verdict == "free" and (tab, action, facts.get("label")) in getattr(self, "_browser_blocked", ()):
+        metadata = accounts.shown(entry) if entry is not None else None
+        verdict, why = browser_act.decide(facts, action, args, grant["never"], metadata)
+        safe_facts = accounts.mask(facts, passwords)
+        blocked_key = (tab, action, safe_facts.get("label"))
+        if verdict == "free" and blocked_key in getattr(self, "_browser_blocked", ()):
             verdict = "ask"
-        self._browser_act_audit = f" host={browser_act.host(facts['url'])} verdict={verdict}"
+        self._browser_act_audit = accounts.mask(f" host={browser_act.host(facts['url'])} verdict={verdict}", passwords)
         if verdict == "refuse":
             raise tabs.Refused(why)
         if problem := self._browser_act_problem():
             raise tabs.Refused(problem)
         if core.browser_tabs_settings(self.name) != grant:
             raise tabs.Refused("Browser access changed. Look again.")
-        tabs.remember(self.name, tab, self.talk_id, facts["url"])
+        tabs.remember(self.name, tab, self.talk_id, safe_facts["url"])
         if verdict == "ask":
-            body = browser_act.card_text(facts, action, args)
-            draft = self._outbox_new("browser", conversation=tab, label=browser_act.host(facts["url"]), text=body,
-                                     act={"tab": tab, "action": action, "args": args, "facts": facts, "digest": digest})
+            shown = accounts.mask(metadata, passwords)
+            body = accounts.mask(browser_act.card_text(safe_facts, action, args, shown), passwords)
+            draft = self._outbox_new("browser", conversation=tab, label=browser_act.host(safe_facts["url"]), text=body,
+                                     act={"tab": tab, "action": action, "args": args, "facts": safe_facts, "digest": digest,
+                                          **({"account_created": entry["created"]} if entry is not None else {})})
             if not draft.get("card"):
                 if draft["text"] != body:
                     self._outbox_update(draft["id"], text=body)
@@ -7305,23 +7393,24 @@ class Broker:
             return "An approval card is waiting. Nothing has been done yet."
         if core.browser_tabs_settings(self.name) != grant:
             raise tabs.Refused("Browser access changed. Look again.")
-        outcome = self._browser_wire("act", tab, action=action, **args, digest=digest, approved=False)
+        outcome = self._browser_wire("act", tab, entry=entry, facts=facts, action=action, **args, digest=digest, approved=False)
         if not outcome.get("done"):
             raise tabs.ActionError("unknown")
         new = ""
         try:
-            new = browser_act.remember_result(self.name, tab, self.talk_id, facts, outcome)
+            new = browser_act.remember_result(self.name, tab, self.talk_id, safe_facts, accounts.mask(outcome, passwords))
             look = self._browser_look(tab)
         except (tabs.Refused, OSError) as e:
             look = f"Look failed: {e}"
         note = "Action done. " + (new.strip() + " " if new else "")
         if outcome.get("dialog"):
-            note += "A dialog was dismissed; the operator must handle it himself. " + self._browser_quote(outcome["dialog"]) + " "
+            dialog = accounts.mask(outcome["dialog"], passwords)
+            note += "A dialog was dismissed; the operator must handle it himself. " + self._browser_quote(dialog) + " "
         if refused := browser_act.refused_text(outcome):
             note += refused.strip() + " "
         if outcome.get("blocked"):
             # A harmless-looking control that sends a form by script: the operator decides about the next try.
-            self._browser_blocked = getattr(self, "_browser_blocked", set()) | {(tab, action, facts.get("label"))}
+            self._browser_blocked = getattr(self, "_browser_blocked", set()) | {blocked_key}
             note += "Nothing was sent. If the operator wants it, do the same action again: he then gets a card. "
         return BROWSER_MARKING + note + look.removeprefix(BROWSER_MARKING)
 
@@ -7332,7 +7421,8 @@ class Broker:
 
     def _browser_tabs(self, query: str = "") -> str:
         from .core import browser_tabs_settings
-        rows = tabs.call("tabs", {"never": browser_tabs_settings(self.name)["never"]})["tabs"]
+        passwords = self._browser_passwords()
+        rows = accounts.mask(tabs.call("tabs", {"never": browser_tabs_settings(self.name)["never"]})["tabs"], passwords)
 
         words = str(query or "").casefold().split()
         rows = [row for row in rows if all(w in f"{row.get('title', '')} {row['url']}".casefold() for w in words)]
@@ -7368,7 +7458,8 @@ class Broker:
         never = browser_tabs_settings(self.name)["never"]
         if page == 1:
             self.browser_reads.pop(tab, None)
-            row = tabs.call("read", {"tab": tab, "never": never})
+            passwords = self._browser_passwords()
+            row = accounts.mask(tabs.call("read", {"tab": tab, "never": never}), passwords)
         elif (row := self.browser_reads.get(tab)) is None:
             raise tabs.Refused("Read page 1 of this tab first.")
         if not tabs.visible(row["url"], browser_tabs_settings(self.name)["never"]):
@@ -7397,10 +7488,12 @@ class Broker:
 
     def _browser_open(self, url: str) -> str:
         from .core import browser_tabs_settings
+        passwords = self._browser_passwords()
         row = tabs.open_page(url, browser_tabs_settings(self.name)["never"])
         handle = row["handle"]
-        tabs.remember(self.name, handle, self.talk_id, row["url"], opened=True)
-        opened = (f"Opened in a background tab of {self._browser_quote(row['browser'])} ({handle}); the operator's browser "
+        tabs.remember(self.name, handle, self.talk_id, accounts.mask(row["url"], passwords), opened=True)
+        browser = self._browser_quote(accounts.mask(row["browser"], passwords))
+        opened = (f"Opened in a background tab of {browser} ({handle}); the operator's browser "
                   "stayed behind.\n\n")
         try:
             text = self._browser_read(handle)
@@ -7419,6 +7512,8 @@ class Broker:
         row = tabs.call("image", {"tab": tab, "never": browser_tabs_settings(self.name)["never"]})
         if not tabs.visible(row["url"], browser_tabs_settings(self.name)["never"]):
             raise tabs.Refused(tabs.NEVER)
+        if row.get("page_password"):             # the page can show it at the very moment of the picture
+            raise tabs.Refused("A password is filled in on this page. Take the image before filling it in or after it is sent.")
         try:
             image = base64.b64decode(row.get("jpeg", ""), validate=True)
         except (ValueError, TypeError):
@@ -9048,7 +9143,7 @@ class ReplayBroker(Broker):
         live = (entry or {}).get("recipe")
         same = live and logins.digest(live) == logins.digest(rec)
         return self._login_said(name, ("same" if live == rec else "updated") if same else "waiting",
-                                bool(rec.get("mqtt")))
+                                bool(rec.get("mqtt")), rec.get("account"))
 
     def _login_entry(self, auth: str, ended_at: float | None = None) -> dict:
         """A replay never signs in (it would end the instance's own session): it reads with the stored one or not."""
@@ -9061,8 +9156,11 @@ class ReplayBroker(Broker):
 
     def _secret_delete(self, name: str) -> str:
         from .core import read_secrets
+        entry = read_secrets(self._keys_root()).get(name)
+        if accounts.is_account(entry) and entry.get("state") != "new":
+            raise ValueError("Only the operator can delete an account after its password has been used.")
         self._tag("simulated: not deleted")
-        return f"deleted your key {name!r}" if name in read_secrets(self._keys_root()) else f"you have no key named {name!r}"
+        return f"deleted your key {name!r}" if entry is not None else f"you have no key named {name!r}"
 
     def _delegate_coding(self, task: str) -> str:
         self._tag("not available in a replay")

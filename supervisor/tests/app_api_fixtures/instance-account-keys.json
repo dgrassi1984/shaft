@@ -1,0 +1,18 @@
+{
+  "keys": [
+    {
+      "account": {
+        "state": "new"
+      },
+      "address": "shopper@example.com",
+      "created": "2027-01-02T10:00:00",
+      "header": "Authorization",
+      "hosts": [
+        "shop.example"
+      ],
+      "kind": "account",
+      "name": "shop",
+      "scheme": "Bearer"
+    }
+  ]
+}

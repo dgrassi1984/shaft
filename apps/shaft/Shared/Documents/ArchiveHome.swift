@@ -266,7 +266,8 @@ func archiveSortingCount(_ count: Int) -> Text {
 func archiveDay(_ date: Date, calendar: Calendar) -> String {
     if calendar.isDateInToday(date) { return String(localized: "today", table: "DocumentArchive") }
     if calendar.isDateInYesterday(date) { return String(localized: "yesterday", table: "DocumentArchive") }
-    return date.formatted(.dateTime.day().month(.wide))
+    let day = Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).day().month(.wide)
+    return date.formatted(calendar.isDate(date, equalTo: .now, toGranularity: .year) ? day : day.year())
 }
 
 struct ArchiveDocumentSummary: View {

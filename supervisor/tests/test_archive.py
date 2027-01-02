@@ -24,7 +24,7 @@ class Base(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.base, True)
         for patch in (mock.patch.object(core, "INSTANCES", self.base / "instances"), mock.patch.object(delete, "SUP_DIR", self.base / "sup"),
                       mock.patch.object(core, "SUP_DIR", self.base / "sup"), mock.patch.object(docs, "log"),
-                      mock.patch.object(core, "log")):
+                      mock.patch.object(core, "log"), mock.patch.object(archive, "low_space", return_value=False)):
             patch.start()
             self.addCleanup(patch.stop)
         root = lambda n: core.INSTANCES / n
@@ -378,7 +378,7 @@ class FolderTest(Base):
         self.doc("c\n", "work/c.md")
         archive.sync("wisp")
         self.assertEqual(set(archive.ids("wisp")), {"work/a.md", "work/c.md"})
-        self.assertEqual(archive.listing()["folders"], {"wisp": ["work"]})
+        self.assertEqual(archive.listing()["folders"], {"wisp": ["", "work"]})   # with the first one, everything does
         archive.keep_folder("wisp", "work", False)
         self.doc("d\n", "work/d.md")
         archive.sync("wisp")

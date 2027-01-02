@@ -38,14 +38,14 @@ SCALARS = {
     "excluded": dict(generation="gen", path_sha="sha"),
     "tombstone": dict(id="doc", at="time"),
     "intake": dict(section="sec", generation="gen"),
-    "left_out": dict(generation="gen", kind="leave", path="str", at="time"),
+    "left_out": dict(generation="gen", kind="leave", path="str", at="time", of="str"),
     "label": dict(doc="doc", kind="label", fold="str", name="str", by="str", at="time", off="flag"),
     "link": dict(id="lnk", doc="doc", target="doc", kind="link", rev="?rev", exact="str", prefix="str", suffix="str",
                  start="int", by="str", at="time", off="flag"),
     "sorting": dict(doc="doc", sha="?sha", rules="int", tries="int", title="str", about="str", working="flag", fixed="flag", at="time"),
 }
 LABELS = ("topic", "collection", "tag", "person", "date")
-LEAVES = {"folder": "folder", "document": "path"}
+LEAVES = {"folder": "folder", "document": "path", "trash": "path", "doubt": "path", "in": "path"}
 LINKS = ("related", "revises", "cites")
 DATE = re.compile(r"[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?")
 MAX_NAME = 80

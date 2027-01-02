@@ -163,7 +163,7 @@ struct ArchiveLists: View {
 
     private func monthFormat(_ date: Date) -> Date.FormatStyle {
         let format = Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).month(.wide)
-        return calendar.component(.year, from: date) < calendar.component(.year, from: .now) - 1
+        return calendar.component(.year, from: date) != calendar.component(.year, from: .now)
             ? format.year() : format
     }
 

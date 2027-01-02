@@ -6,6 +6,7 @@ enum InstanceKeySheetTarget: Identifiable {
     case replace(InstanceKey)
     case login(InstanceKey, InstanceKeyLogin)
     case devices(InstanceKey, InstanceKeyLogin, InstanceKeyCloud)
+    case account(InstanceKey)
 
     var id: String {
         switch self {
@@ -13,6 +14,7 @@ enum InstanceKeySheetTarget: Identifiable {
         case .replace(let key): "replace:\(key.name)"
         case .login(let key, _): "login:\(key.name)"
         case .devices(let key, _, _): "devices:\(key.name)"
+        case .account(let key): "account:\(key.name)"
         }
     }
 
@@ -53,10 +55,11 @@ struct InstanceKeysSection: View {
             Text("Keys")
         } footer: {
             Text("\(store.instance) uses a key by name in its web requests, only to the hosts you list. "
-                 + "Neither it nor this app can see the value again. "
+                 + "Neither it nor this app can see an API key again. "
                  + "Then tell it in chat what the key is for, never the key itself. "
                  + "For a service with a user name and password, including devices in their maker's cloud, "
-                 + "ask \(store.instance) to set it up. It then appears here for you to fill in.")
+                 + "ask \(store.instance) to set it up. It then appears here for you to fill in. "
+                 + "Accounts \(store.instance) signs up for in your browser also appear here, where you can view, copy, change or delete their password.")
                 .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
@@ -90,8 +93,13 @@ struct InstanceKeysSection: View {
                     .font(.footnote)
                     .foregroundStyle(Color.textSecondary)
             }
-            if key.isLogin, let address = key.address, !address.isEmpty {
+            if (key.isLogin || key.isAccount), let address = key.address, !address.isEmpty {
                 Text(address)
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+            }
+            if key.isAccount {
+                Text(InstanceAccountForm.statusLine(for: key.account?.state))
                     .font(.footnote)
                     .foregroundStyle(Color.textSecondary)
             }
@@ -115,12 +123,18 @@ struct InstanceKeysSection: View {
                             .foregroundStyle(Color.brand)
                             .disabled(store.saving || store.deleting != nil)
                     }
-                } else if !key.isGoogle && !key.isLogin {
+                } else if key.isAccount {
+                    Button("Open…") { sheet = .account(key) }
+                        .foregroundStyle(Color.brand)
+                        .accessibilityLabel("Open \(key.name)")
+                        .disabled(store.saving || store.deleting != nil)
+                } else if !key.isGoogle && !key.isLogin && !key.isAccount {
                     Button("Replace…") { sheet = .replace(key) }
                         .foregroundStyle(Color.brand)
                         .disabled(store.saving || store.deleting != nil)
                 }
                 Button("Delete", role: .destructive) { confirmingDelete = key }
+                    .accessibilityLabel("Delete \(key.name)")
                     .disabled(store.saving || store.deleting != nil)
                 if store.deleting == key.name {
                     ProgressView().controlSize(.small)
@@ -139,7 +153,11 @@ struct InstanceKeysSection: View {
         }
         return switch login.state {
         case "waiting":
-            login.needs.contains("password") ? "Waiting for your user name and password" : "Waiting for your user name"
+            if let account = login.account, !account.isEmpty {
+                "Uses the login saved as \(account); waiting for your approval"
+            } else {
+                login.needs.contains("password") ? "Waiting for your user name and password" : "Waiting for your user name"
+            }
         case "code": "Needs a code to sign in" + (login.problem.map { ": \($0)" } ?? "")
         case "changed": "It wants to change how it signs in"
         case "failed": "Last sign-in failed: \(login.problem ?? "The service refused the sign-in.")"
@@ -149,10 +167,10 @@ struct InstanceKeysSection: View {
 
     private func loginButton(_ login: InstanceKeyLogin) -> String {
         switch login.state {
-        case "waiting": "Fill In…"
+        case "waiting": login.account?.isEmpty == false ? "Approve…" : "Fill In…"
         case "code": "Enter Code…"
         case "changed": "Review…"
-        default: "Edit…"
+        default: login.account?.isEmpty == false ? "Review…" : "Edit…"
         }
     }
 }
@@ -172,6 +190,8 @@ struct InstanceKeysControls: ViewModifier {
                         InstanceLoginSheet(store: store, key: key, login: login)
                     case .devices(let key, let login, let cloud):
                         InstanceDevicesSheet(store: store, name: key.name, login: login, cloud: cloud)
+                    case .account(let key):
+                        InstanceAccountSheet(store: store, key: key)
                     case .add, .replace:
                         InstanceKeySheet(store: store, replacing: target.replacing)
                     }
@@ -200,6 +220,8 @@ struct InstanceKeysControls: ViewModifier {
                     }
                 } else if key.isLogin {
                     Text("This removes the stored sign-in. \(store?.instance ?? "This instance") will no longer be able to use this login.")
+                } else if key.isAccount {
+                    Text("This removes the saved login from SHAFT. \(store?.instance ?? "This instance") will no longer be able to sign in with it. The account on the site stays.")
                 } else {
                     Text("\(store?.instance ?? "This instance") will no longer be able to use this key.")
                 }

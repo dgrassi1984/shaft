@@ -341,6 +341,8 @@ def _record(instance: str, model: str, tokens_in, tokens_out, usd: float | None,
         model = label
     head = model.split(" (", 1)[0]
     cost = round(usd, 6) if usd is not None else None
+    if error and instance.endswith("@archive"):   # a provider's refusal may quote the operator's documents (archive_sort)
+        error = str(error).partition(":")[0][:80]
     plan_or_hosted = " (fallback " not in model and (planchannel.serves(head) or selfhosted.serves(head))
     if cost is not None or not plan_or_hosted:
         ledger.record_charge(cost)
