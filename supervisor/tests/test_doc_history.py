@@ -97,6 +97,15 @@ class VersionsTest(Base):
         self.assertIn("notes/docs/plan.md", note.read_text())
         self.assertLess(len(note.read_text()), 1000)
 
+    def test_edits_too_long_to_show_are_named_one_on_each_line(self):
+        """A name may have a comma: in one line, two names and one cannot be told apart."""
+        for rel in ("Costi, gennaio.md", "plan.md"):
+            self.save("x" * 9000, rel)
+        history.deliver_cycle("wisp", self.root)
+        [note] = (self.root / "inbox").iterdir()
+        self.assertEqual({line for line in note.read_text().splitlines() if "notes/docs/" in line},
+                         {"notes/docs/Costi, gennaio.md", "notes/docs/plan.md"})
+
     def test_a_note_that_could_not_be_written_is_told_next_time(self):
         self.save("mine")
         with mock.patch.object(core, "safe_write_bytes", side_effect=OSError("full")), mock.patch.object(core, "log"):

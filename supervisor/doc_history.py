@@ -323,8 +323,8 @@ def deliver_cycle(name: str, root) -> None:
                 blocks.append(block)
                 room -= len(block)
         if cut:
-            blocks.append("[The operator also edited these, too much to show here; read them: "
-                          + ", ".join(dict.fromkeys(cut)) + "]")
+            blocks.append("[The operator also edited these, too much to show here; read them, one on each line:\n"
+                          + "\n".join(dict.fromkeys(cut)) + "\n]")
         if blocks:
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             text = ("From: supervisor\n\nThe operator edited your documents since your last cycle. You may have heard of it "
