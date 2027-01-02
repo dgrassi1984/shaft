@@ -190,26 +190,69 @@ def _leave_queued(state: State, name: str, written: str) -> None:
     _atomic_write(path, f"{head}\nLeft: {queued_left(fields) + 1}{sep}{body}")
 
 
+def _queued_label(text: str, limit: int = 260) -> str:
+    return _clip(text if text.isprintable() else repr(text), limit)
+
+
+def _queued_error_text(refused: list[dict]) -> str:
+    return "; ".join("queued must be an array" if r["file"] == "queued" and r["why"] == "must be an array"
+                     else f"{_queued_label(r['file'])}: {r['why']}" for r in refused)
+
+
+class _QueuedError(ValueError):
+    def __init__(self, refused: list[dict], closed: list[dict]):
+        super().__init__(_clip(_queued_error_text(refused), 2000))
+        self.refused, self.closed = refused, closed
+
+
+def _holding(how: str, state: State) -> set[str]:
+    """The open commitments `how` names."""
+    ledger = commitments.fold(state.root, clock.now())
+    return {cid for cid in re.findall(r"\b" + commitments.ID.pattern + r"\b", how)
+            if ledger.get(cid, {}).get("status") in ("open", "overdue")}
+
+
 def check_queued(value, pending: dict, state: State) -> list[dict]:
     if not isinstance(value, list):
-        raise ValueError("queued must be an array")
-    closed = {}
-    for row in value:
+        raise _QueuedError([{"file": "queued", "why": "must be an array"}], [])
+    closed, refused = {}, []
+    for i, row in enumerate(value, 1):
+        entry = f"queued entry {i}"
         if not isinstance(row, dict):
-            raise ValueError("each queued entry needs file, outcome and how")
+            refused.append({"file": entry, "why": "must be an object with file, outcome and how"})
+            continue
         file, outcome, how = row.get("file"), row.get("outcome"), row.get("how")
         file = file.removeprefix("inbox/") if isinstance(file, str) else ""
-        if file not in pending or file in closed:
-            raise ValueError(f"queued file {file!r} is unknown or listed twice")
-        if outcome not in QUEUED_OUTCOMES or not isinstance(how, str) or not how.strip():
-            raise ValueError("queued needs outcome answered, settled, committed or dropped, and non-empty how")
-        if outcome == "committed":
-            # A plan to create a commitment later still leaves the work without a record.
-            ledger = commitments.fold(state.root, clock.now())
-            ids = re.findall(r"\b" + commitments.ID.pattern + r"\b", how)
-            if not any(ledger.get(cid, {}).get("status") in ("open", "overdue") for cid in ids):
-                raise ValueError("queued outcome committed needs the id of an existing open commitment in how")
-        closed[file] = {"file": file, "outcome": outcome, "how": how.strip()}
+        why = []
+        if not file.strip():
+            why.append("needs a file name")
+        elif file not in pending:
+            why.append("is not in this cycle's inbox")
+        else:
+            if outcome in QUEUED_OUTCOMES and file in closed and closed[file]["outcome"] != outcome:
+                why.append("listed with different outcomes")
+            if outcome not in QUEUED_OUTCOMES:
+                why.append("needs outcome answered, settled, committed or dropped")
+            if not isinstance(how, str) or not how.strip():
+                why.append("needs non-empty how")
+            elif outcome == "committed":
+                # A plan to create a commitment later still leaves the work without a record.
+                try:
+                    holding = _holding(how, state)
+                except Exception as e:   # whatever stops me reading it, the other rows and my report stand
+                    why.append(f"could not check commitments ledger ({_queued_label(str(e), 180)})")
+                else:
+                    if not holding:
+                        why.append("outcome committed needs the id of an existing open commitment in how")
+        if why:
+            refused.append({"file": file if file.strip() else entry, "why": "; ".join(why)})
+        else:
+            closed.setdefault(file, {"file": file, "outcome": outcome, "how": how.strip()})
+    if refused:
+        # If I got any row for a file wrong, leave the work open.
+        for entry in refused:
+            closed.pop(entry["file"], None)
+        raise _QueuedError(refused, list(closed.values()))
     return list(closed.values())
 
 
@@ -454,6 +497,7 @@ def assistant_turns(messages: list[dict]) -> int:
 
 def run(cfg, state: State, client: Client) -> str:
     record: dict = {"intent": None, "finish": None, "confirm": None}   # confirm: set only when a base rate was shown
+    draft = None
     mode = cfg.CONFIDENCE_MODE
     rates, rate_error = base_rate.load(state.root) if mode == "confirm" else (None, None)
     started = clock.started()   # the curiosity draw's seed and queue below: the same in every replay of this cycle
@@ -464,6 +508,7 @@ def run(cfg, state: State, client: Client) -> str:
     inbox = read_inbox(state)            # said before they are read: a reply beside me leaves them to me
     pausing.activity(keep=True, inbox=[name for name, _ in inbox])       # with one that came meanwhile
     pending = {name: text for name, text in inbox if is_queued(name, text)}
+    inbox_names = {name for name, _ in inbox}
     conversations = {name: conversation_id(dict(headers(text)[0])) for name, text in pending.items()}
     sent, written = [], {}
     withdrawn: list[str] = []       # taken back by the operator while I worked
@@ -500,6 +545,9 @@ def run(cfg, state: State, client: Client) -> str:
         """The operator corrected this piece: what I sent about it answered it as it was before."""
         receipts.pop(name, None)
         written.pop(conversations.get(name), None)
+        # A report I made before seeing this correction describes the old work too.
+        if draft is not None and (rows := draft[0].get("queued")):
+            rows[:] = [row for row in rows if row["file"] != name]
 
     def declare(args: dict) -> str:
         if record["intent"]:
@@ -513,6 +561,8 @@ def run(cfg, state: State, client: Client) -> str:
             conf = None   # the supervisor combines these; the instance never supplies the combined probability
         else:
             conf = int(args.get("confidence", -1))
+        if any(args.get(k) and not isinstance(args[k], str) for k in ("goal", "success_criterion")):
+            return "ERROR: goal and success_criterion must be text"
         if not args.get("goal") or not args.get("success_criterion") or (mode != "clauses" and not 0 <= conf <= 100):
             return "ERROR: need goal, success_criterion and confidence 0-100"
         length = len(args["success_criterion"])
@@ -575,7 +625,7 @@ def run(cfg, state: State, client: Client) -> str:
         try:
             return commitments.add(state.root, {**c, **commitments.cycle_source(toolbox.log, toolbox.commit_inbox)},
                                    "cycle", clock.now())
-        except OSError as e:   # a ledger I cannot write must not cost me the finish
+        except Exception as e:   # a promise I cannot record, for whatever reason, must not cost me the finish
             return f"ERROR: commitment not recorded: {type(e).__name__}: {e}"
 
     def settle(args: dict) -> str:
@@ -626,42 +676,75 @@ def run(cfg, state: State, client: Client) -> str:
         intent.update(confidence_first=intent["confidence"], confidence=conf, confidence_of=CONFIDENCE_OF_SHOWN)
         return f"confidence {conf}% recorded — now act"
 
+    def finish_report(args: dict, met: str, delivered: str, closed: list[dict]) -> dict:
+        report = {"delivered_via": delivered, "what_happened": args.get("what_happened", ""), "criterion_met": met,
+                  "learned": args.get("learned", ""), "surprises": surprises.clean(args.get("surprises")),
+                  "resolves": resolves(args.get("resolves"))}
+        if closed:
+            report["queued"] = closed
+        doubts = args.get("doubts")
+        report["doubts"] = [{"step": d["step"], "what": d["what"]} for d in doubts if isinstance(d, dict)
+                            and type(d.get("step")) is int and d["step"] >= 1
+                            and isinstance(d.get("what"), str)] if isinstance(doubts, list) else []
+        unfinished = args.get("unfinished")
+        report["unfinished"] = [s for s in unfinished if isinstance(s, str)] if isinstance(unfinished, list) else []
+        next_ = args.get("next_action")
+        if isinstance(next_, dict):
+            report["next_action"] = {k: next_[k] for k in ("action", "revise_if") if isinstance(next_.get(k), str)}
+        return report
+
+    def keep_finish(report: dict, promised: list[dict]) -> None:
+        record["finish"] = report   # before the promises: whatever becomes of them, the report stands
+        if promised:   # each recorded as commit_to would; one it refuses (a past due date) is said, never fatal
+            report["commitments"] = [_promise(c) for c in promised]
+
     def finish(args: dict) -> str:   # allowed without an intent: a report beats silence (judged 'no')
+        nonlocal draft
+        if record["finish"] is not None:   # called twice in one answer: the second took the first one's place
+            return "ERROR: this cycle's report is already accepted, and it stands; nothing of this one was recorded"
         met = str(args.get("criterion_met", "")).lower()
         if met not in ("yes", "partial", "no"):
             return "ERROR: criterion_met must be yes, partial or no"
         delivered = args.get("delivered_via") or "none"   # left out (a forced wrap-up turn): nothing claimed
         if delivered not in DELIVERY_CHANNELS:
             return "ERROR: delivered_via must be message, mail, notion, web_document or none"
+        ordinary, refused = {}, []
         try:
-            rows = args.get("queued", [])
-            if withdrawn and isinstance(rows, list):       # closed already: naming it too must not refuse the others
-                gone = set(withdrawn) - set(pending)
-                rows = [r for r in rows if not (isinstance(r, dict) and str(r.get("file")).removeprefix("inbox/") in gone)]
-            closed = check_queued(rows, pending, state)
-        except (ValueError, OSError) as e:
-            return f"ERROR: {e}"
-        record["finish"] = {"delivered_via": delivered, "what_happened": args.get("what_happened", ""), "criterion_met": met,
-                            "learned": args.get("learned", ""), "surprises": surprises.clean(args.get("surprises")),
-                            "resolves": resolves(args.get("resolves"))}
-        if closed:
-            record["finish"]["queued"] = closed
-        record["finish"]["doubts"] = [{"step": d["step"], "what": d["what"]}
-                                     for d in args.get("doubts", []) if isinstance(d, dict)
-                                     and type(d.get("step")) is int and d["step"] >= 1
-                                     and isinstance(d.get("what"), str)] if isinstance(args.get("doubts", []), list) else []
-        unfinished = args.get("unfinished")
-        record["finish"]["unfinished"] = [s for s in unfinished if isinstance(s, str)] \
-            if isinstance(unfinished, list) else []
-        next_ = args.get("next_action")
-        if isinstance(next_, dict):
-            record["finish"]["next_action"] = {k: next_[k] for k in ("action", "revise_if")
-                                               if isinstance(next_.get(k), str)}
+            closed = check_queued(args.get("queued", []), pending, state)
+        except _QueuedError as e:
+            closed = e.closed
+            gone = set(withdrawn) - pending.keys()
+            for entry in e.refused:
+                file = entry["file"]
+                if file in gone:    # the operator closed it already
+                    continue
+                if file in inbox_names and file not in pending:
+                    ordinary[file] = None
+                else:
+                    refused.append({**entry, "file": _queued_label(file)})
+        report = finish_report(args, met, delivered, closed)
         promised = commitments.clean(args.get("commitments")) if toolbox.commit_source else []
-        if promised:   # each recorded as commit_to would; one it refuses (a past due date) is said, never fatal
-            record["finish"]["commitments"] = [_promise(c) for c in promised]
-            return "cycle finished; " + "; ".join(record["finish"]["commitments"])
-        return "cycle finished"
+        if refused:
+            held_by = {}        # the commitments each row rests on now: one settled before I end no longer holds it
+            for row in closed:
+                if row["outcome"] == "committed":
+                    try:
+                        held_by[row["file"]] = _holding(row["how"], state)
+                    except Exception as e:
+                        held_by[row["file"]] = {f"(not read: {type(e).__name__})"}      # unknown: the work stays open
+            draft = report, promised, refused, held_by
+            errors = _clip(_queued_error_text(refused), 2000)
+            choices = ("files that can be closed here: " + _clip(", ".join(map(_queued_label, pending)), 1000) if pending
+                       else "no files can be closed here")
+            return (f"ERROR: {errors}. {choices}. This report is kept as a draft, and the next "
+                    "finish_cycle replaces it: give the whole report again, keep the right entries, and correct or "
+                    "take out the wrong ones.")
+        keep_finish(report, promised)
+        draft = None
+        result = ["cycle finished", *report.get("commitments", [])]
+        if ordinary:
+            result.append("not queued work, so nothing to close: " + _clip(", ".join(map(_queued_label, ordinary)), 1500))
+        return "; ".join(result)
 
     controls = {
         "declare_intent": Control(_spec(
@@ -699,8 +782,9 @@ def run(cfg, state: State, client: Client) -> str:
                                      "required": ["expected", "observed", "so_what"]}},
              "resolves": {"type": "array", "description": "open surprises (by id) this cycle answered, and how",
                           "items": {"type": "object", "properties": {"id": S, "how": S}, "required": ["id", "how"]}},
-             "queued": {"type": "array", "description": "queued inbox work you are closing. For committed, cite an "
-                        "existing open commitment id in how.",
+             "queued": {"type": "array", "description": "Only work marked [waiting, left by N cycles] or handed over "
+                        "while you work. Other inbox messages need no entry. For committed, cite an open commitment "
+                        "id in how.",
                         "items": {"type": "object", "properties": {"file": S, "how": S,
                                   "outcome": {"type": "string", "enum": list(QUEUED_OUTCOMES)}},
                                   "required": ["file", "outcome", "how"]}},
@@ -880,11 +964,48 @@ def run(cfg, state: State, client: Client) -> str:
         # The model failed for good after its retries (#241: a hung call lost 34 tool calls of work on 11-16): this
         # cycle still writes its record of what it did, so my next cycle's hand-off has it, then ends as a failure.
         # Leave the inbox unread except for queue items with a confirmed answer.
-        if getattr(e, "outcome", None) is None and not sent:
+        # An answer cut off carries no outcome; a report I had drafted before it is kept all the same.
+        if getattr(e, "outcome", None) is None and not sent and draft is None:
             raise
         failure = e
         outcome = getattr(e, "outcome", None) or agent.Outcome(None, "llm_error", assistant_turns(messages))
 
+    closing_errors = []
+
+    def closing(what: str, step, otherwise=None):
+        """A step between my report and its record: one that fails is noted, and must not cost me both."""
+        try:
+            return step()
+        except Exception as e:
+            closing_errors.append(f"{what}: {type(e).__name__}: {e}"[:300])
+            return otherwise
+
+    queued_refused = []
+    if record["finish"] is None and draft is not None:
+        report, promised, refused, held_by = draft
+        queued_refused += refused
+        # Work may have been withdrawn or answered since I made this report, and a commitment that held it settled.
+        rows = []
+        for row in report.pop("queued", []):
+            if row["file"] not in pending or row["file"] in receipts:
+                continue
+            try:
+                if not (state.root / "inbox" / row["file"]).is_file():
+                    continue
+                checked = check_queued([row], pending, state)
+                settled = held_by[row["file"]] - _holding(row["how"], state) if row["file"] in held_by else set()
+                if settled:
+                    queued_refused.append({"file": row["file"], "why": f"no longer held by {', '.join(sorted(settled))}"})
+                else:
+                    rows += checked
+            except _QueuedError as e:
+                queued_refused += e.refused
+            except Exception as e:
+                queued_refused.append({"file": row["file"], "why": f"could not be checked again ({_queued_label(str(e), 180)})"})
+        if rows:
+            report["queued"] = rows
+        keep_finish(report, [] if failure else promised)
+        draft = None
     intent, fin = record["intent"], record["finish"]
     actions = [e["tool"] for e in toolbox.log if e["tool"] not in controls]
     if intent and fin:
@@ -924,7 +1045,11 @@ def run(cfg, state: State, client: Client) -> str:
         episode["inbox_handed"] = handed
     if failure:
         episode["llm_error"] = str(failure)[:300]
-    whole = set(read_whole(state, toolbox.log))
+    if queued_refused:
+        episode["queued_refused"] = queued_refused
+        errors = _queued_error_text(queued_refused)
+        lines.append("**Entries of queued I got wrong, left out:** " + _clip(errors, 1500))
+    whole = set(closing("what I read whole", lambda: read_whole(state, toolbox.log), []))
     read = [] if failure else [n for n, _ in inbox if n in listed or n in whole]
     closed = [] if failure else list((fin or {}).get("queued", []))
     closed_names = {row["file"] for row in closed}
@@ -933,7 +1058,7 @@ def run(cfg, state: State, client: Client) -> str:
             closed.append(row)
             closed_names.add(name)
     if failure and getattr(failure, "outcome", None) is None:
-        if not closed:
+        if not closed and not fin:
             raise failure
         failure.outcome = outcome
     if stale := notes.corrected() & closed_names:      # what I sent answered it as it was before he corrected it
@@ -950,7 +1075,8 @@ def run(cfg, state: State, client: Client) -> str:
             fields = dict(headers(pending[name])[0])
             at = written.get(conversations[name], "")
             date = commitments._at(fields.get("Date"))
-            leave_queued(state, name, at if date and at and commitments._at(at) > date else "")
+            closing("my count of what waits", lambda: leave_queued(
+                state, name, at if date and at and commitments._at(at) > date else ""))
     deferred = [n for n, _ in inbox if n not in read and n not in closed_names]
     if deferred:   # Readers use this field to distinguish inbox entries the cycle did not handle as read.
         episode["inbox_deferred"] = deferred
@@ -964,7 +1090,10 @@ def run(cfg, state: State, client: Client) -> str:
     if ws.mode != "off" or ws.errors:
         episode["workspace"] = ws.record()
     if fin and (fin["surprises"] or fin["resolves"]):   # their ids, as the queue will know them
-        items = surprises.fold(surprises.episodes(state.root) + [episode], ended)
+        items = closing("my surprises", lambda: surprises.fold(surprises.episodes(state.root) + [episode], ended))
+    else:
+        items = None
+    if items is not None:
         opened = [it for it in items.values() if it["opened"] == episode["ts"]]
         if opened:
             lines.append("**Surprises:** " + "; ".join(f"{it['id']}: expected {it['expected']} — observed "
@@ -986,8 +1115,13 @@ def run(cfg, state: State, client: Client) -> str:
     if deferred:
         lines.append(f"**Left in my inbox** ({'the cycle failed' if failure else 'past its budget, not read'}): "
                      f"{', '.join(deferred)}")
-    body = "\n\n".join(lines)
-    state.append_journal(title, body, when=ended)
+    if closing_errors:
+        lines.append("**Went wrong while I closed this cycle:** " + "; ".join(closing_errors))
+    # A lone surrogate in what I wrote fits in no file: it stopped the journal, and the episode was lost with it.
+    title, body = (text.encode("utf-8", errors="replace").decode() for text in (title, "\n\n".join(lines)))
+    closing("my journal", lambda: state.append_journal(title, body, when=ended))
+    if closing_errors:
+        episode["closing_errors"] = closing_errors
     state.append_episode(episode)
     with mind_lock(state.root):      # work corrected after I had last looked is not done: it stays for my next cycle
         corrected = notes.corrected()
