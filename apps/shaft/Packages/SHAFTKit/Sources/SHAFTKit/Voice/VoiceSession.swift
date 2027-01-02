@@ -191,6 +191,8 @@ public final class VoiceSession {
     /// The thread the session was started from (§3.5): its turns go there and its replies are followed there. Nil for
     /// the current chat (a server before threads).
     public let cid: String?
+    /// The route used for this session, or the legacy chat id learned when a send was accepted.
+    public var conversationID: String? { cid ?? chat }
 
     private let client: APIClient
     private let transcriber: any TranscriptSource
