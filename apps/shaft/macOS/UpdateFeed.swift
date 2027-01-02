@@ -59,6 +59,10 @@ struct UpdateReminder {
     private(set) var ready: String?
     private var outcome: Outcome?
 
+    /// Whether an update found by itself opens the dialog: right after the app opens, or on an idle Mac. Otherwise it would
+    /// come up behind, or over what is being done. The sidebar row is there either way, and opens it.
+    static func opensDialog(immediateFocus: Bool, speaking: Bool) -> Bool { immediateFocus && !speaking }
+
     mutating func found(_ displayVersion: String, userInitiated: Bool) {
         if !userInitiated { ready = displayVersion }
     }

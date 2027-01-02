@@ -54,12 +54,8 @@ final class AppUpdates: NSObject, ObservableObject, @preconcurrency SPUStandardU
 
     func standardUserDriverShouldHandleShowingScheduledUpdate(_ update: SUAppcastItem,
                                                              andInImmediateFocus immediateFocus: Bool) -> Bool {
-        opensDialog(immediateFocus: immediateFocus)
+        UpdateReminder.opensDialog(immediateFocus: immediateFocus, speaking: speaking())
     }
-
-    /// Whether an update found by itself opens the dialog: right after the app opens, or on an idle Mac. Otherwise it would
-    /// come up behind, or over what is being done. The sidebar row is there either way, and opens it.
-    func opensDialog(immediateFocus: Bool) -> Bool { immediateFocus && !speaking() }
 
     func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem,
                                                    state: SPUUserUpdateState) {

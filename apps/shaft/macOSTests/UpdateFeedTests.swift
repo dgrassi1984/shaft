@@ -57,16 +57,11 @@ final class UpdateFeedTests: XCTestCase {
 
 final class UpdateReminderTests: XCTestCase {
     /// Bug guarded (pre-gate review): while he only spoke, the Mac passed for idle and the dialog took the screen.
-    @MainActor
     func testTheDialogNeverOpensByItselfWhileTheOperatorIsSpeaking() {
-        let updates = AppUpdates(info: [:])
-        XCTAssertTrue(updates.opensDialog(immediateFocus: true))
-        XCTAssertFalse(updates.opensDialog(immediateFocus: false))
-        var speaking = true
-        updates.speaking = { speaking }
-        XCTAssertFalse(updates.opensDialog(immediateFocus: true))
-        speaking = false
-        XCTAssertTrue(updates.opensDialog(immediateFocus: true))
+        XCTAssertTrue(UpdateReminder.opensDialog(immediateFocus: true, speaking: false))
+        XCTAssertFalse(UpdateReminder.opensDialog(immediateFocus: true, speaking: true))
+        XCTAssertFalse(UpdateReminder.opensDialog(immediateFocus: false, speaking: false))
+        XCTAssertFalse(UpdateReminder.opensDialog(immediateFocus: false, speaking: true))
     }
 
     func testScheduledCheckPublishesDisplayVersion() {
