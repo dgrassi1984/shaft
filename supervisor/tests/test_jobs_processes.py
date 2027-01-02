@@ -96,6 +96,22 @@ class JobProcessesTest(JobCase):
             time.sleep(0.1)
         self.fail("it is still at work")
 
+    def test_one_in_a_session_of_its_own_that_holds_the_output_does_not_hold_the_run(self):
+        """Bug guarded: past its limit the run went on waiting for the end of an output that another still held."""
+        self.plugin("report", """
+            import subprocess, time
+            def run():
+                left = subprocess.Popen(["/bin/sleep", "40"], start_new_session=True)
+                open(".jobs/report/pid", "w").write(str(left.pid))
+                time.sleep(60)
+            """, schedule={"every_minutes": 60})
+        began = time.monotonic()
+        with mock.patch.object(jobs, "TIMEOUT_S", 3), mock.patch.object(jobs, "LAST_WORDS_S", 1):
+            self.assertEqual(jobs.run("wisp", "report"), 1)
+        os.kill(int((self.root / ".jobs/report/pid").read_text()), signal.SIGKILL)
+        self.assertLess(time.monotonic() - began, 30)
+        self.assertTrue(self.rows()[-1]["timed_out"])
+
     def test_what_a_killed_run_started_ends_without_its_first_process(self):
         """Bug guarded: the plugin was over by then, its slot was free, and what it had started wrote beside the next run."""
         first = subprocess.Popen(["/bin/sh", "-c", "sleep 60 & echo $!"], start_new_session=True, stdout=subprocess.PIPE)
@@ -202,6 +218,68 @@ class PublishedTest(JobCase):
         self.assertIsNone(jobs.entry("wisp", "report").get("publishing"))
         self.run_with("C")
         self.assertEqual(self.file.read_text(), "C")
+
+    def test_the_same_text_again_after_a_kill_does_not_cost_an_edit_by_hand(self):
+        """Bug guarded: the text that the killed run had put there passed for a new one, over what was edited since."""
+        for first in (None, "E", "A"):                           # E: a file that was there and no job's
+            for edited in ("by hand", "deleted", "before", "back"):
+                with self.subTest(first=first, edited=edited):
+                    self.file.unlink(missing_ok=True)
+                    jobs._update("wisp", "report", published=None, publishing=None)
+                    if first == "A":
+                        self.run_with(first)
+                    elif first:
+                        self.file.write_text(first)
+                    update, put = jobs._update, jobs._put_document
+
+                    def killed(*a, **k):
+                        if k.get("published"):
+                            raise KeyboardInterrupt
+                        return update(*a, **k)
+                    self.next.write_text("B")
+                    early = mock.patch.object(jobs, "_put_document", side_effect=KeyboardInterrupt) if edited == "before" \
+                        else mock.patch.object(jobs, "_update", killed)
+                    with early, self.assertRaises(KeyboardInterrupt):
+                        jobs.run("wisp", "report")
+                    self.assertIs(jobs._put_document, put)
+                    if edited == "by hand":
+                        self.file.write_text("B, by hand")
+                    elif edited == "deleted":
+                        self.file.unlink()
+                    elif edited == "back":
+                        self.file.write_text(first or "")
+                    self.run_with("B")
+                    # With none before, a file that is not there may never have been
+                    want = {"by hand": "B, by hand", "before": "B", "back": first or ""}.get(edited, None if first else "B")
+                    self.assertEqual(self.file.read_text() if self.file.exists() else None, want)
+                    self.assertIsNone(jobs.entry("wisp", "report").get("publishing"))
+                    self.run_with("B")
+                    self.assertEqual(self.file.read_text() if self.file.exists() else None, want)
+                    self.run_with("C")
+                    self.assertEqual(self.file.read_text(), "C")
+
+    def test_a_kill_at_the_second_file_costs_no_edit_of_the_first(self):
+        """Bug guarded: what was known of the first was said only after the last, so a second kill lost it again."""
+        self.plugin("report", """
+            def run():
+                for name in ("out.md", "more.md"):
+                    open(".jobs/report/" + name, "w").write(open(".jobs/report/next").read())
+                return ""
+            """, schedule={"every_minutes": 60, "publishes": {"notes/report.md": "out.md", "notes/more.md": "more.md"}})
+        self.run_with("A")
+        put = jobs._put_document
+
+        def killed(name, root, target, *a):
+            if target == "notes/more.md":
+                raise KeyboardInterrupt
+            return put(name, root, target, *a)
+        self.next.write_text("B")
+        for _ in range(3):
+            with mock.patch.object(jobs, "_put_document", killed), self.assertRaises(KeyboardInterrupt):
+                jobs.run("wisp", "report")
+            self.file.write_text("by hand")
+        self.run_with("B")
+        self.assertEqual((self.file.read_text(), (self.root / "notes/more.md").read_text()), ("by hand", "B"))
 
     def test_a_kill_before_it_said_what_it_had_published(self):
         """Bug guarded: B stayed for good, since A passed for published."""
