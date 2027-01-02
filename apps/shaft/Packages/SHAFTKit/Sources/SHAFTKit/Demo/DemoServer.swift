@@ -182,6 +182,8 @@ private final class DemoState: @unchecked Sendable {
         var address: String?
         var created: String?
         var login: [String: Any]? = nil
+        var account: [String: Any]? = nil
+        var accountPassword: String? = nil
         var lastCodeSent: Date? = nil
     }
 
@@ -517,6 +519,10 @@ private final class DemoState: @unchecked Sendable {
                         "digest": "0123456789abcdef0123456789abcdef", "hosts": ["api.petshop.example"],
                         "url": "https://api.petshop.example/user/login",
                     ]),
+            DemoKey(name: "sitter", kind: "account", hosts: ["sitter.example"],
+                    header: "Authorization", scheme: "Bearer", address: "operator@example.com",
+                    created: "2026-12-28T16:20:00", account: ["state": "registered"],
+                    accountPassword: "Ex4mple-S1tter!9876"),
         ]
         sshHosts["tundra"] = [
             DemoSSHHost(id: "h-0a1b2c3d", label: "Example box", host: "box.example.com", port: 22,
@@ -1742,7 +1748,7 @@ private final class DemoState: @unchecked Sendable {
             .map { key -> [String: Any] in
                 ["name": key.name, "kind": key.kind, "hosts": key.hosts, "header": key.header, "scheme": key.scheme,
                  "address": key.address as Any? ?? NSNull(), "created": key.created as Any? ?? NSNull(),
-                 "login": key.login as Any? ?? NSNull()]
+                 "login": key.login as Any? ?? NSNull(), "account": key.account as Any? ?? NSNull()]
             }
         return ["keys": rows]
     }
@@ -1820,6 +1826,9 @@ private final class DemoState: @unchecked Sendable {
             }
             if list[existing].kind == "login" {
                 return .error(409, code: "refused", message: "Fill in this login instead of replacing it.")
+            }
+            if list[existing].kind == "account" {
+                return .error(409, code: "refused", message: "\(keyName) holds an account and cannot be replaced here.")
             }
             guard replace else {
                 return .error(409, code: "exists", message: "A key named \(keyName) already exists.")
@@ -1912,6 +1921,77 @@ private final class DemoState: @unchecked Sendable {
         }
         login["code"] = code
         list[index].login = login
+        instanceKeys[instance] = list
+        return .json(instanceKeysJSON(instance))
+    }
+
+    private func revealDemoInstanceAccount(_ instance: String, json: [String: Any]) -> DemoResponse {
+        guard Set(json.keys) == ["name"],
+              let name = json["name"] as? String,
+              name.range(of: "^[a-z][a-z0-9_-]{0,40}$", options: .regularExpression) != nil else {
+            return .error(400, code: "bad_request", message: "A valid account name is required.")
+        }
+        let list = instanceKeys[instance, default: []]
+        guard let key = list.first(where: { $0.name == name }), key.kind == "account",
+              let password = key.accountPassword else {
+            return .error(404, code: "not_found", message: "No account named \(name).")
+        }
+        var response = DemoResponse.json([
+            "name": key.name,
+            "username": key.address ?? "",
+            "password": password,
+        ])
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    }
+
+    private func changeDemoInstanceAccount(_ instance: String, json: [String: Any]) -> DemoResponse {
+        guard Set(json.keys).isSubset(of: ["name", "username", "password"]),
+              let name = json["name"] as? String,
+              name.range(of: "^[a-z][a-z0-9_-]{0,40}$", options: .regularExpression) != nil else {
+            return .error(400, code: "bad_request", message: "An account change takes name, optional username and optional password.")
+        }
+        let rawUsername: String?
+        if let value = json["username"], !(value is NSNull) {
+            guard let text = value as? String else {
+                return .error(400, code: "bad_request", message: "User name must be one printable line.")
+            }
+            rawUsername = text
+        } else {
+            rawUsername = nil
+        }
+        let rawPassword: String?
+        if let value = json["password"], !(value is NSNull) {
+            guard let text = value as? String else {
+                return .error(400, code: "bad_request", message: "Password must be one printable line.")
+            }
+            rawPassword = text
+        } else {
+            rawPassword = nil
+        }
+        let trimmedUsername = rawUsername?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedUsername.isEmpty {
+            let scalars = trimmedUsername.unicodeScalars
+            guard trimmedUsername.count <= 254,
+                  scalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7f && !CharacterSet.controlCharacters.contains($0) }) else {
+                return .error(400, code: "bad_request", message: "User name must be one printable line, up to 254 characters.")
+            }
+        }
+        let newPassword = rawPassword ?? ""
+        if !newPassword.isEmpty {
+            let scalars = newPassword.unicodeScalars
+            guard newPassword.count <= 256,
+                  scalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7f && !CharacterSet.controlCharacters.contains($0) }) else {
+                return .error(400, code: "bad_request", message: "Password must be one printable line.")
+            }
+        }
+        var list = instanceKeys[instance, default: []]
+        guard let index = list.firstIndex(where: { $0.name == name }), list[index].kind == "account" else {
+            return .error(404, code: "not_found", message: "No account named \(name).")
+        }
+        if !trimmedUsername.isEmpty { list[index].address = trimmedUsername }
+        if !newPassword.isEmpty { list[index].accountPassword = newPassword }
+        list[index].account = ["state": "registered"]
         instanceKeys[instance] = list
         return .json(instanceKeysJSON(instance))
     }
@@ -2379,6 +2459,7 @@ private final class DemoState: @unchecked Sendable {
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
                 }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON(),
                    "sidebar_pins": sidebarPinsJSON(), "waiting": waitingCountsJSON(),
+                   "archive": true,
                    "reminders": ["due": carReminderFiredAt == nil ? 0 : 1, "open": carReminderFiredAt == nil ? 2 : 3,
                                  "undated_open": carReminderFiredAt == nil ? 2 : 1, "enabled": true],
                    "meetings": ["processing": 0, "unfiled": demoMeetingAccount == nil ? 1 : 0,
@@ -2603,6 +2684,10 @@ private final class DemoState: @unchecked Sendable {
                 return fillDemoLogin(name, json: json)
             case ("POST", "keys") where parts.count == 3 && action == "code":
                 return demoLoginCode(name, json: json)
+            case ("POST", "keys") where parts.count == 3 && action == "reveal":
+                return revealDemoInstanceAccount(name, json: json)
+            case ("POST", "keys") where parts.count == 3 && action == "account":
+                return changeDemoInstanceAccount(name, json: json)
             case ("POST", "keys") where parts.count == 3 && action == "delete":
                 return deleteDemoInstanceKey(name, json: json)
             case (_, "ssh"):

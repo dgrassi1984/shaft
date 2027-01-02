@@ -589,7 +589,7 @@ class FolderArchiveTest(Base):
             ("special file", lambda: alter_file("README.md", os.mkfifo), "regular file"),
             ("hard link", lambda: alter_file("README.md", lambda p: os.link(good / "README.md", p)), "other links"),
             ("unknown format", lambda: update(lambda r: r.update(format="other")), "format or version"),
-            ("newer version", lambda: update(lambda r: r.update(version=2)), "newer SHAFT"),
+            ("newer version", lambda: update(lambda r: r.update(version=archive_folder.VERSION + 1)), "newer SHAFT"),
             ("older version", lambda: update(lambda r: r.update(version=0)), "format or version"),
             ("missing field", lambda: update(lambda r: r.pop("sections")), "field 'sections'"),
             ("wrong type", lambda: update(lambda r: r.update(sections={})), "field 'sections'"),

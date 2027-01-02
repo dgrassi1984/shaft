@@ -345,7 +345,7 @@ struct UXLogTests {
             /docs/*/save /docs/*/versions /docs/*/version /docs/*/restore /docs/*/suggestion /docs/*/overwritten
             /docs/*/suggest /docs/*/delete /docs/*/favorite /docs/*/seen /docs/*/comment /docs/*/comment/edit
             /docs/*/comment/delete /docs/*/comment/send /docs/*/comment/state /feedback/* /file/*/*/* /from/*
-            /google/*/labels /google/*/documents /google/*/calendars /google/*/login /instances/*/delete /keys/* /keys/*/delete
+            /google/*/labels /google/*/documents /google/*/calendars /google/*/login /instances/*/delete /keys/* /keys/*/account /keys/*/delete /keys/*/reveal
             /map/* /map/*/usual /map/*/forget /meetings/* /meetings/*/chunk/* /meetings/*/upload
             /meetings/*/finish /meetings/*/reprocess /meetings/*/audio /meetings/*/speakers /meetings/*/clip
             /meetings/*/transcript.md /meetings/*/transcript.txt /messengers/*/chats /notes/* /orders/* /orders/*/drop
@@ -376,6 +376,26 @@ struct UXLogTests {
         check("/chat/*/*", method: "GET", query: "?wait=0&watch=1")
         check("/meetings/*", method: "GET", query: "?page=0")
         check("/google/clients", method: "GET")
+    }
+
+    @Test func accountRevealAndChangeLogOnlyTemplatedRoutesWithoutSecrets() throws {
+        let fixture = UXFixture(on: true)
+        let log = fixture.makeLog()
+        let token = log.screenIn("settings.instance.account")
+        log.record(.control, "button", title: UXTitle(catalogKey: "Show"))
+        log.recordRequest(method: "POST", path: "/app/v1/keys/tundra/reveal", ms: 18, status: 200, bytes: 92)
+        log.record(.control, "button", title: UXTitle(catalogKey: "Copy"))
+        log.record(.control, "button", title: UXTitle(catalogKey: "Hide"))
+        log.recordRequest(method: "POST", path: "/app/v1/keys/tundra/account", ms: 24, status: 200, bytes: 512)
+        log.screenOut(token)
+        log.flush()
+
+        let requests = try fixture.rows().filter { $0["k"] as? String == "request" }
+        #expect(requests.compactMap { $0["n"] as? String } == ["POST /keys/*/reveal", "POST /keys/*/account"])
+        let raw = try fixture.files().map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
+        for forbidden in ["tundra", "sitter", "operator@example.com", "Ex4mple-S1tter!9876"] {
+            #expect(!raw.contains(forbidden))
+        }
     }
 
     @Test(arguments: [UXSurface.iphone, .carplay])

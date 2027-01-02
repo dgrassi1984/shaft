@@ -34,11 +34,12 @@ public struct DocumentArchive: Decodable, Sendable, Equatable {
     public var folders: [String: [String]]
     public var backup: Backup
     public var canLead: Bool
+    public var canLabel: Bool
 
     public var canShare: Bool?
     public var readers: [ArchiveReader]?
 
-    private enum CodingKeys: String, CodingKey { case documents, sections, folders, backup, canLead, canShare, readers }
+    private enum CodingKeys: String, CodingKey { case documents, sections, folders, backup, canLead, canLabel, canShare, readers }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -47,21 +48,22 @@ public struct DocumentArchive: Decodable, Sendable, Equatable {
         folders = try fields.decode([String: [String]].self, forKey: .folders)
         backup = try fields.decode(Backup.self, forKey: .backup)
         canLead = try fields.decodeIfPresent(Bool.self, forKey: .canLead) ?? false
+        canLabel = try fields.decodeIfPresent(Bool.self, forKey: .canLabel) ?? false
         canShare = try fields.decodeIfPresent(Bool.self, forKey: .canShare)
         readers = try fields.decodeIfPresent([ArchiveReader].self, forKey: .readers)
     }
 
     /// A section's place comes from its newest matching document. Trash stays separate.
     public func grouped(matching query: String) -> (sections: [Group], trash: [ArchivedDocument]) {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matching = documents.filter {
-            term.isEmpty || $0.title.localizedStandardContains(term) || $0.path.localizedStandardContains(term)
-        }.sorted { $0.at > $1.at }
+        grouped(documents.filter { $0.matchesArchiveQuery(query) })
+    }
+
+    public func grouped(_ matching: [ArchivedDocument]) -> (sections: [Group], trash: [ArchivedDocument]) {
 
         var groups: [Group] = []
         var indices: [String: Int] = [:]
         var trash: [ArchivedDocument] = []
-        for doc in matching {
+        for doc in matching.sorted(by: { $0.at > $1.at }) {
             if doc.trashed != nil {
                 trash.append(doc)
             } else if let index = indices[doc.section] {
@@ -129,10 +131,11 @@ public struct ArchivedDocument: Decodable, Sendable, Equatable, Identifiable {
     public var openComments: Int
     public var leads: Bool
     public var waiting: [ArchivedWaitingText]
+    public var labels: [ArchiveLabel]
 
     private enum CodingKeys: String, CodingKey {
         case id, section, title, instance, path, file, movedTo, problem, trashed, added, at, by, sha, bytes,
-             versions, openComments, leads, waiting
+             versions, openComments, leads, waiting, labels
     }
 
     public init(from decoder: Decoder) throws {
@@ -155,6 +158,7 @@ public struct ArchivedDocument: Decodable, Sendable, Equatable, Identifiable {
         openComments = try fields.decode(Int.self, forKey: .openComments)
         leads = try fields.decodeIfPresent(Bool.self, forKey: .leads) ?? false
         waiting = try fields.decodeIfPresent([ArchivedWaitingText].self, forKey: .waiting) ?? []
+        labels = try fields.decodeIfPresent([ArchiveLabel].self, forKey: .labels) ?? []
     }
 }
 
@@ -163,15 +167,20 @@ public struct ArchivedDocumentDetail: Decodable, Sendable, Equatable {
     public var text: String
     public var threads: [CommentThread]
     public var canLead: Bool
+    public var canLabel: Bool
 
-    private enum CodingKeys: String, CodingKey { case text, threads, canLead }
+    public var links: [ArchiveLink]
+
+    private enum CodingKeys: String, CodingKey { case text, threads, canLead, canLabel, links }
 
     public init(from decoder: Decoder) throws {
         document = try ArchivedDocument(from: decoder)
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         text = try fields.decode(String.self, forKey: .text)
         threads = try fields.decode([CommentThread].self, forKey: .threads)
+        links = try fields.decodeIfPresent([ArchiveLink].self, forKey: .links) ?? []
         canLead = try fields.decodeIfPresent(Bool.self, forKey: .canLead) ?? false
+        canLabel = try fields.decodeIfPresent(Bool.self, forKey: .canLabel) ?? false
     }
 }
 
@@ -181,8 +190,10 @@ public struct ArchivedWaitingText: Decodable, Sendable, Equatable, Identifiable 
     public var by: String?
     public var why: String
     public var reason: String
+    /// False once its writer may no longer read the document.
+    public var byCanRead: Bool
 
-    private enum CodingKeys: String, CodingKey { case id, at, by, why, reason }
+    private enum CodingKeys: String, CodingKey { case id, at, by, why, reason, byCanRead }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -191,6 +202,7 @@ public struct ArchivedWaitingText: Decodable, Sendable, Equatable, Identifiable 
         by = try fields.decodeIfPresent(String.self, forKey: .by)
         why = try fields.decode(String.self, forKey: .why)
         reason = try fields.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        byCanRead = try fields.decodeIfPresent(Bool.self, forKey: .byCanRead) ?? true
     }
 }
 
@@ -333,5 +345,252 @@ extension APIClient {
         case .discard(let waiting): body = ["id": id, "action": "discard", "waiting": waiting]
         }
         return try await post("/app/v1/archive/change", json: body)
+    }
+}
+
+public enum ArchiveLabelKind: String, Codable, Sendable, CaseIterable {
+    case collection, tag, person, date
+}
+
+public struct ArchiveLabel: Decodable, Sendable, Equatable {
+    public var kind: String
+    public var name: String
+    public var by: String
+    public var knownKind: ArchiveLabelKind? { ArchiveLabelKind(rawValue: kind) }
+}
+
+public struct ArchiveLabelName: Encodable, Sendable, Hashable {
+    public var kind: ArchiveLabelKind
+    public var name: String
+
+    public init(kind: ArchiveLabelKind, name: String) {
+        self.kind = kind
+        self.name = name
+    }
+}
+
+public struct ArchiveLink: Decodable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var kind: String
+    public var way: String
+    public var document: String
+    public var title: String?
+    public var deleted: Bool
+    public var trashed: Bool
+    public var by: String
+    public var at: Date
+    public var words: String?
+}
+
+public enum ArchiveLinkKind: String, Encodable, Sendable {
+    case related, revises
+}
+
+public struct ArchiveFind: Decodable, Sendable, Equatable {
+    public struct Result: Decodable, Sendable, Equatable {
+        public var id: String
+        public var passages: [Passage]
+    }
+
+    public struct Passage: Decodable, Sendable, Equatable {
+        public var before: String
+        public var match: String
+        public var after: String
+    }
+
+    public var q: String
+    public var results: [Result]
+}
+
+public struct ArchiveCitation: Decodable, Sendable, Equatable {
+    public struct Source: Decodable, Sendable, Equatable {
+        public var id: String
+        public var title: String
+    }
+
+    public struct Document: Decodable, Sendable, Equatable {
+        public var id: String
+        public var title: String
+        public var trashed: Bool
+    }
+
+    public struct Version: Decodable, Sendable, Equatable {
+        public var id: Int
+        public var at: Date
+        public var by: String
+    }
+
+    public struct Location: Decodable, Sendable, Equatable {
+        public var how: String
+        public var exact: String?
+    }
+
+    public var link: String
+    public var from: Source
+    public var document: Document
+    public var version: Version
+    public var text: String
+    public var anchor: CommentAnchor
+    public var changed: Bool
+    public var now: Location
+}
+
+/// A calendar label spans a half-open interval, including its first day in UTC.
+public struct ArchivePeriod: Sendable, Hashable {
+    public let name: String
+    public let start: Date
+    public let end: Date
+    fileprivate let yearOnly: Bool
+
+    fileprivate static var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar
+    }
+
+    public init?(_ name: String) {
+        let parts = name.split(separator: "-", omittingEmptySubsequences: false)
+        guard (1...3).contains(parts.count), parts[0].count == 4,
+              parts.dropFirst().allSatisfy({ $0.count == 2 }),
+              parts.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let year = Int(parts[0]), year > 0 else { return nil }
+        let month = parts.count > 1 ? Int(parts[1]) ?? 0 : 1
+        let day = parts.count == 3 ? Int(parts[2]) ?? 0 : 1
+        let calendar = Self.calendar
+        let components = DateComponents(year: year, month: month, day: day)
+        let unit: Calendar.Component = parts.count == 1 ? .year : parts.count == 2 ? .month : .day
+        guard let start = calendar.date(from: components),
+              let end = calendar.date(byAdding: unit, value: 1, to: start) else { return nil }
+        let resolved = calendar.dateComponents([.year, .month, .day], from: start)
+        guard resolved.year == year, resolved.month == month, resolved.day == day else { return nil }
+        self.name = name
+        self.start = start
+        self.end = end
+        yearOnly = parts.count == 1
+    }
+}
+
+public struct ArchiveFilters: Sendable, Equatable {
+    public var collection: String?
+    public var tag: String?
+    public var person: String?
+    public var period: ArchivePeriod?
+
+    public init(collection: String? = nil, tag: String? = nil, person: String? = nil,
+                period: ArchivePeriod? = nil) {
+        self.collection = collection
+        self.tag = tag
+        self.person = person
+        self.period = period
+    }
+
+    public func includes(_ document: ArchivedDocument) -> Bool {
+        func matches(_ name: String?, _ kind: ArchiveLabelKind) -> Bool {
+            guard let name else { return true }
+            return document.labels.contains {
+                $0.knownKind == kind && $0.name.caseInsensitiveCompare(name) == .orderedSame
+            }
+        }
+        guard matches(collection, .collection), matches(tag, .tag), matches(person, .person) else { return false }
+        guard let period else { return true }
+        let dates = document.archiveDates
+        if dates.isEmpty { return period.start <= document.at && document.at < period.end }
+        return dates.contains { $0.start < period.end && period.start < $0.end }
+    }
+}
+
+extension ArchivedDocument {
+    fileprivate var archiveDates: [ArchivePeriod] {
+        labels.filter { $0.knownKind == .date }.compactMap { ArchivePeriod($0.name) }
+    }
+
+    public func matchesArchiveQuery(_ query: String) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty || title.localizedStandardContains(term) || path.localizedStandardContains(term)
+    }
+}
+
+extension DocumentArchive {
+    public struct Month: Sendable, Hashable, Identifiable {
+        public var id: Self { self }
+        public var start: Date
+        public var yearOnly: Bool
+    }
+
+    public struct TimelineGroup: Sendable, Equatable, Identifiable {
+        public var id: Month { month }
+        public var month: Month
+        public var documents: [ArchivedDocument]
+    }
+
+    public static func timeline(_ documents: [ArchivedDocument]) -> [TimelineGroup] {
+        let calendar = ArchivePeriod.calendar
+        let entries = documents.filter { $0.trashed == nil }.map { doc in
+            let newest = doc.archiveDates.max {
+                if $0.start == $1.start { return $0.end > $1.end }
+                return $0.start < $1.start
+            }
+            return (doc: doc, date: newest?.start ?? doc.at, yearOnly: newest?.yearOnly ?? false)
+        }.sorted {
+            if $0.date == $1.date { return $0.doc.id < $1.doc.id }
+            return $0.date > $1.date
+        }
+        var groups: [Month: [ArchivedDocument]] = [:]
+        for entry in entries {
+            guard let start = calendar.dateInterval(of: entry.yearOnly ? .year : .month, for: entry.date)?.start else { continue }
+            groups[Month(start: start, yearOnly: entry.yearOnly), default: []].append(entry.doc)
+        }
+        return groups.map { TimelineGroup(month: $0.key, documents: $0.value) }.sorted {
+            if $0.month.start == $1.month.start { return !$0.month.yearOnly && $1.month.yearOnly }
+            return $0.month.start > $1.month.start
+        }
+    }
+}
+
+extension APIClient {
+    public func findArchive(_ query: String) async throws -> ArchiveFind {
+        try await get("/app/v1/archive/find", query: [URLQueryItem(name: "q", value: query)])
+    }
+
+    public func labelArchiveDoc(_ id: String, add: [ArchiveLabelName], remove: [ArchiveLabelName]) async throws -> [ArchiveLabel] {
+        struct Body: Encodable {
+            let id: String
+            let add: [ArchiveLabelName]
+            let remove: [ArchiveLabelName]
+        }
+        struct Response: Decodable { let labels: [ArchiveLabel] }
+        let response: Response = try await post("/app/v1/archive/label", json: Body(id: id, add: add, remove: remove))
+        return response.labels
+    }
+
+    public func renameArchiveLabel(_ label: ArchiveLabelName, to name: String?) async throws -> Int {
+        struct Response: Decodable { let changed: Int }
+        let body: [String: String?] = ["kind": label.kind.rawValue, "name": label.name, "to": name]
+        let response: Response = try await post("/app/v1/archive/label/rename", json: body)
+        return response.changed
+    }
+
+    public func linkArchiveDoc(_ id: String, to: String, kind: ArchiveLinkKind) async throws -> ArchiveAddResponse {
+        return try await post("/app/v1/archive/link", json: ["id": id, "to": to, "kind": kind.rawValue])
+    }
+
+    public func citeArchiveDoc(_ id: String, to: String, sha: String, anchor: CommentAnchor) async throws -> ArchiveAddResponse {
+        struct Body: Encodable {
+            let id: String
+            let to: String
+            let kind = "cites"
+            let sha: String
+            let anchor: CommentAnchor
+        }
+        let words = CommentAnchor(exact: anchor.exact, prefix: anchor.prefix, suffix: anchor.suffix, start: anchor.start)
+        return try await post("/app/v1/archive/link", json: Body(id: id, to: to, sha: sha, anchor: words))
+    }
+
+    public func removeArchiveLink(_ id: String) async throws -> SaidResponse {
+        try await post("/app/v1/archive/link/remove", json: ["link": id])
+    }
+
+    public func archiveCitation(_ id: String) async throws -> ArchiveCitation {
+        try await get("/app/v1/archive/citation", query: [URLQueryItem(name: "link", value: id)])
     }
 }

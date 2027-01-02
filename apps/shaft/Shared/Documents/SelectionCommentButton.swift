@@ -35,12 +35,14 @@ struct PageSelection: Equatable {
 /// A web view whose text selection menu offers Comment and Dictate Comment on an artifact page or in the document editor.
 final class CommentMenuWebView: WKWebView {
     var comment: (() -> Void)?
+    var selectionActionTitle: String?
     var dictateComment: (() -> Void)?
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
         guard let comment else { return }
-        let item = UIAction(title: String(localized: "Comment"), image: UIImage(systemName: "text.bubble")) { _ in
+        let item = UIAction(title: selectionActionTitle ?? String(localized: "Comment"),
+                            image: UIImage(systemName: selectionActionTitle == nil ? "text.bubble" : "quote")) { _ in
             comment()
         }
         var items = [item]

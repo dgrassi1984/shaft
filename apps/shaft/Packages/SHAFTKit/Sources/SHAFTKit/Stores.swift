@@ -36,6 +36,8 @@ public final class InstancesStore {
     public private(set) var meetings: MeetingCounts?
     /// What the instances wait on the operator for (the Waiting for you row); nil from a server before it.
     public private(set) var waiting: WaitingCounts?
+    /// Whether the sidebar has the document archive's row.
+    public private(set) var hasArchive = false
     /// Instances with something this device has not seen (§12): the app badge.
     public private(set) var badge = 0
     /// The last failure to load the list; nil once it loads again.
@@ -223,6 +225,7 @@ public final class InstancesStore {
                 if approvals != answer.approvals { approvals = answer.approvals }
                 if meetings != answer.meetings { meetings = answer.meetings }
                 if waiting != answer.waiting { waiting = answer.waiting }
+                if hasArchive != (answer.archive == true) { hasArchive = answer.archive == true }
                 if pinsCurrent {
                     let pins = answer.sidebarPins ?? answer.pins ?? []
                     let pinsSupported = answer.sidebarPins != nil || answer.pins != nil
@@ -483,6 +486,7 @@ public final class InstancesStore {
         approvals = cached.value.approvals
         meetings = cached.value.meetings
         waiting = cached.value.waiting
+        hasArchive = cached.value.archive == true
         pins = cached.value.sidebarPins ?? cached.value.pins ?? []
         pinsSupported = cached.value.sidebarPins != nil || cached.value.pins != nil
         docPinsSupported = cached.value.sidebarPins != nil

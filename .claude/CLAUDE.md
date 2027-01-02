@@ -37,7 +37,10 @@
   the operator: in tabs it opened, or in the operator's own when their words in that conversation ask for it. The supervisor decides
   from what the extension reports, never from page text: sending, publishing, buying, deleting, account changes and anything
   unclear wait for the operator's card, which acts once and only if the page is still as the card showed it; bank and payment pages are read only;
-  passwords, cards, codes and files are never touched. The tab shows who is using it, with a Stop that holds for that run.
+  the operator handles their own passwords, cards, codes and files. SHAFT generates and stores passwords for an instance's
+  own accounts. Only the extension receives the value when it checks or fills the field. The supervisor marks it used
+  before dispatch. Account creation, changes and use on a new host require approval. The tab shows who is using it,
+  with a Stop that holds for that run.
 - Changes an instance should know about ship an instance notice in the same PR (docs/deploy.md, "Cutting a release").
 - Design history (plans, reviews, bake-off results) lives in the gitignored private/ folder (private/docs/plans/ for
   the plans). Tracked files never cite it, name a real instance or describe what the operator uses SHAFT for

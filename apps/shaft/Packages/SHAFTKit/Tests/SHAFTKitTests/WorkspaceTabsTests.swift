@@ -141,6 +141,19 @@ struct WorkspaceTabsTests {
         }
     }
 
+    /// The Archive tab of a server that has no archive any more came back with Reopen Closed Tab.
+    @Test func aForgottenTabIsNotReopened() throws {
+        try withTabs { tabs, _ in
+            let a = tabs.open(doc("a"))
+            let gone = tabs.open(.place("archive"))
+            tabs.close(a)
+            tabs.close(gone)
+            tabs.forget(gone)
+            #expect(tabs.reopen() == a)
+            #expect(!tabs.canReopen)
+        }
+    }
+
     @Test func closeOthersKeepsPinnedTabsAndReopenSkipsAlreadyOpenOnes() throws {
         try withTabs { tabs, _ in
             let a = tabs.open(doc("a"))

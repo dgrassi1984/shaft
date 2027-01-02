@@ -1539,17 +1539,19 @@ public final class APIClient: Sendable {
     }
 
     public func fillInstanceLogin(_ instance: String, name: String, username: String, password: String,
-                                  digest: String, cloud: Bool = false) async throws -> InstanceKeys {
+                                  digest: String, cloud: Bool = false,
+                                  account: Bool = false) async throws -> InstanceKeys {
         struct Body: Encodable {
             let name: String
             let username: String
             let password: String
             let digest: String
             let cloud: Bool?
+            let account: Bool?
         }
         return try await post("/app/v1/keys/\(instance)/login",
                               json: Body(name: name, username: username, password: password, digest: digest,
-                                         cloud: cloud ? true : nil))
+                                         cloud: cloud ? true : nil, account: account ? true : nil))
     }
 
     public func sendInstanceLoginCode(_ instance: String, name: String) async throws -> InstanceKeys {
@@ -1574,6 +1576,36 @@ public final class APIClient: Sendable {
         }
         return try await post("/app/v1/keys/\(instance)/devices",
                               json: Body(name: name, digest: digest, devices: devices, commands: commands))
+    }
+
+    /// Reveal the stored user name and password of one instance-created account. Never cached or queued.
+    public func revealInstanceAccount(_ instance: String, name: String) async throws -> InstanceAccountSecret {
+        let path = "/app/v1/keys/\(instance)/reveal"
+        var request = makeRequest("POST", path)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try Self.encode(["name": name], path: path)
+        let (data, _) = try await send(request, path: path)
+        return try Self.decode(data, path: path)
+    }
+
+    /// Change the user name and/or password of one instance-created account. Omitted fields keep their stored values.
+    public func changeInstanceAccount(_ instance: String, name: String, username: String? = nil,
+                                      password: String? = nil) async throws -> InstanceKeys {
+        struct Body: Encodable {
+            let name: String
+            let username: String?
+            let password: String?
+        }
+        let path = "/app/v1/keys/\(instance)/account"
+        var request = makeRequest("POST", path)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try Self.encode(Body(name: name, username: username, password: password), path: path)
+        let (data, _) = try await send(request, path: path)
+        return try Self.decode(data, path: path)
     }
 
     /// Delete one stored key of an instance by name.

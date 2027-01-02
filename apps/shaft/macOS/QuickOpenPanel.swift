@@ -48,6 +48,7 @@ struct QuickOpenPanel: View {
     private var places: [Entry] {
         var shown: [SidebarPlace] = [.unread, .work, .calendar, .artifacts, .meetings]
         if (store.approvals?.pending ?? 0) > 0 { shown.append(.approvals) }
+        if store.hasArchive { shown.append(.archive) }
         if store.reminders?.shown == true { shown.append(.reminders) }
         if contacts.hasConversations { shown.append(.contacts) }
         return shown.compactMap { place in

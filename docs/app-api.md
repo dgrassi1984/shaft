@@ -230,6 +230,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `waiting` | object | `{count, by_instance}` for the Work badge from [Waiting for you](#241-waiting-for-you). Counts items instances wait on, including those from individually paused instances. Reminders and meetings have separate counts. |
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled, waiting}`. `processing` counts meetings queued for or in transcription. `unfiled` counts ready meetings without an account. `waiting` counts ready meetings that need an account or voices named (§24.1). The apps mark the Meetings row with a spinner and the waiting count. |
+  | `archive` | bool | true: the server has the document archive (§10.15), and the sidebar shows its row (absent from an older server) |
 
   The entries of `sidebar_pins` are `{"kind": "artifact", "instance", "slug", "title", "version", "changed"}` or
   `{"kind": "document", "instance", "path", "title", "version", "changed"}` (a document's title is the operator's name, else its file
@@ -2137,9 +2138,9 @@ answers `404 not_found`.
 Every route answers `503 archive_unavailable` when the archive cannot be opened or written, with what to do.
 
 **`GET /app/v1/archive`** → `{"documents": [document], "sections": [{id, title, instance, own, readers}], "folders": {"<n>": [path]},
-"backup": {at, kept, bytes}, "can_lead": true, "can_share": true, "readers": [{instance, level}]}`, with documents last changed first.
+"backup": {at, kept, bytes}, "can_lead": true, "can_share": true, "can_label": true, "readers": [{instance, level}]}`, with documents last changed first.
 Offer `lead` and its companions when `can_lead` is true, and section and access changes when `can_share` is true.
-An older server may omit these flags. A section's `own` is true when the operator made it. Its `instance` is null
+Offer labels, links, citations and the search in the text when `can_label` is true. An older server may omit these flags. A section's `own` is true when the operator made it. Its `instance` is null
 if it has no instance or that instance is gone. Its `readers` are `[{instance, level, via}]`, where `via` is `section`
 or `all` and `level` is the stronger grant if both apply. A tie shows `section`. The top-level `readers` have a grant
 for the whole archive, including sections made later. Levels are `read`, `propose` and `write`.
@@ -2162,13 +2163,18 @@ A `document`:
 | `moved_to` | str or null | with `gone`: a file with the same text that is not in the archive. Offer `moved` below |
 | `problem` | str or null | why its latest changes are not in, to show as it is |
 | `leads` | bool | the archive's version counts, and the file is the instance's copy |
-| `waiting` | list | `{id, at, why, reason, by}`: texts for the operator to take or discard. `by` names the contributing instance, or is empty for the document's own instance. `why` is readable text. `reason` is a key to say it in the app's own language: `conflict`, `costly`, `long`, `long_together`, `empty`, `not_text`, `older`, `alone`, `stopped`, `late`, `deleted`, `restored`, `unwritten`, `first`, `before`, `asks`, `follows`. They are in no backup and no export |
+| `waiting` | list | `{id, at, why, reason, by, by_can_read}`: texts for the operator to take or discard. `by` names the contributing instance, or is empty for the document's own instance. `by_can_read` false: that instance may no longer read the document, so say it beside the text. `why` is readable text. `reason` is a key to say it in the app's own language: `conflict`, `costly`, `long`, `long_together`, `empty`, `not_text`, `older`, `alone`, `stopped`, `late`, `deleted`, `restored`, `unwritten`, `first`, `before`, `asks`, `follows`. They are in no backup and no export |
 | `trashed` | str or null | since when it is in the trash. Show these apart |
+| `labels` | list | `{kind, name, by}`: `kind` is `collection`, `tag`, `person` or `date` (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`). Two names that differ only in upper and lower case are one label. `by` is `operator` or an instance |
 | `added`, `at` | str | when it entered; when its last version was made |
 | `by` | str | who made the last version: `operator` or an instance name |
 | `sha`, `bytes`, `versions`, `open_comments` | | of the last version; how many versions; how many open threads |
 
-**`GET /app/v1/archive/doc?id=<id>`** → the document with `text`, `threads` (as §10.2) and `can_lead`, to read only.
+**`GET /app/v1/archive/doc?id=<id>`** → the document with `text`, `threads` (as §10.2), `can_lead`, `can_label` and `links`, to read only.
+Each link is `{id, kind, way, document, title, deleted, trashed, by, at, version, words}`, the last made first. `kind` is
+`related` (the same from both sides), `revises` or `cites`. `way` is `out` from this document and `in` to it, and `document`
+is the other one. `title` is null and `deleted` true when that one was deleted for good. A citation has its `words` and
+the number of the `version` they are in, both null for the other kinds.
 
 **`GET /app/v1/archive/versions?id=<id>`** and **`GET /app/v1/archive/version?id=<id>&n=<version id>`** → as the two
 routes of §10.7 Versions, with every version there ever was since it entered.
@@ -2210,7 +2216,29 @@ make it, with edits made since kept where the two do not meet; compare `now` wit
 stands for this comparison: `accept` takes the text only while it would still make this document. `cut`: only the first 256 KB of the text are
 here. `can_accept` false: it can never be a version, only be read and discarded, and `taken` is null.
 
-`404 not_found` for an unknown id, version, document or instance.
+**`GET /app/v1/archive/find?q=<words>`** → `{"q", "results": [{id, passages: [{before, match, after}]}]}`: the documents
+out of the trash with every word in the title or the text, the last changed first, at most 100, each with up to three
+passages (none when only the title has the words). `q` has 1 to 200 characters.
+
+**`POST /app/v1/archive/label`** `{"id", "add": [{kind, name}], "remove": [{kind, name}]}` → `{"labels"}`, the document's
+labels afterwards. All or nothing. A document has at most 50 of a kind, and a name 1 to 80 characters on one line.
+**`POST /app/v1/archive/label/rename`** `{"kind", "name", "to"}` → `{"changed": int}`, on every document that has it. An
+existing name joins the two. `"to": null` takes it off them all. A date is changed on each document (`409 refused`).
+What the operator takes off a document no instance puts back.
+
+**`POST /app/v1/archive/link`** `{"id", "to", "kind"}` → `{"id"}`: a link from document `id` to `to`. One that is there
+already is answered with its own id. With `"kind": "cites"` also `"sha"`, the version the operator had before them, and
+`"anchor"` (`{exact, prefix, suffix, start}` as a comment's, §10.2): `409 changed` when `to` has another version by now,
+`409 refused` when the words are not in it or it is not clear which ones they are. Send `start` 0 when the client does not know it: the words around them must then tell.
+**`POST /app/v1/archive/link/remove`** `{"link"}` → `{"said"}`.
+
+**`GET /app/v1/archive/citation?link=<id>`** → `{link, from: {id, title}, document: {id, title, trashed}, version: {id, at,
+by}, text, anchor, changed, now: {how, exact}}`. `text` is the whole version cited and `anchor` the words in it: they never
+change. `changed`: the document has another text by now. `now` says where the words are in it today: `same`, `rewritten`
+(`exact` is what stands there), `removed`, `near` (only the place, approximately) or `unknown`. After many versions it may
+be `unknown` the first time and known when asked again.
+
+`404 not_found` for an unknown id, version, document, link or instance.
 
 ### 10.7 `GET /app/v1/artifacts/<n>`
 
@@ -3261,7 +3289,9 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | POST | `/access/<n>` | `{grant, action, alias?, what?, all?, writable?, signed?, unfiled?, level?}` | 200, the fresh access object, with `granted` after a folder grant (§18.6) |
 | GET | `/keys/<n>` | | 200, `{"keys": [key]}` (§18.6.1) |
 | POST | `/keys/<n>` | `{name, value, hosts, header?, scheme?, replace?}` | 200, the fresh keys object (§18.6.1) |
-| POST | `/keys/<n>/login` | `{name, digest, username?, password?, cloud?}` | 200, the fresh keys object, with `warning` when the service could not be reached (§18.6.1) |
+| POST | `/keys/<n>/login` | `{name, digest, username?, password?, cloud?, account?}` | 200, the fresh keys object, with `warning` when the service could not be reached (§18.6.1) |
+| POST | `/keys/<n>/account` | `{name, username?, password?}` | 200, the fresh keys object (§18.6.1) |
+| POST | `/keys/<n>/reveal` | `{name}` | 200, `{name, username, password}`, with `Cache-Control: no-store` (§18.6.1) |
 | POST | `/keys/<n>/devices` | `{name}` or `{name, digest, devices, commands}` | 200, the fresh keys object: asks the service for a cloud login's devices, or keeps the operator's choice (§18.6.1) |
 | POST | `/keys/<n>/delete` | `{name}` | 200, the fresh keys object (§18.6.1) |
 | GET | `/orders/<n>` | | 200, the orders object (§18.6.2) |
@@ -3535,12 +3565,13 @@ The instance's Settings → Keys works on the tailnet and on loopback with any p
 | Field | Type | Meaning |
 |---|---|---|
 | `name` | str | the key's name, used in `http_request(auth=…)` |
-| `kind` | `"key"`, `"google"` or `"login"` | an ordinary key, an instance-owned Google login, or a login with a user name and password |
+| `kind` | `"key"`, `"google"`, `"login"` or `"account"` | ordinary key, instance-owned Google login, password login recipe or saved browser account |
 | `hosts` | [str] | the hosts the key may be sent to |
 | `header` | str | the HTTP header |
 | `scheme` | str | the header's scheme (empty for the raw value) |
-| `address` | str or null | the Google account address, a login's stored user name, or null |
+| `address` | str or null | the Google account address, a login or account's stored user name, or null |
 | `login` | object, only for a login | what it asks for (below) |
+| `account` | object, only for an account | `state` is `new`, `used` or `registered`. An unreadable state is `unknown`. |
 | `created` | str or null | when stored, or null if unknown |
 
 `POST /keys/<n>` takes `{"name", "value", "hosts", "header"?, "scheme"?, "replace"?}` and runs
@@ -3549,7 +3580,8 @@ The instance's Settings → Keys works on the tailnet and on loopback with any p
 non-empty array of hostnames or URLs (a URL is reduced to its hostname). `header` is an HTTP header token, default
 `Authorization`. `scheme` is printable ASCII, default `Bearer`, and may be empty. `replace` is a boolean, default
 false (`--refuse-existing`). Invalid input is `400 bad_request`. An existing name without `replace: true` is
-`409 exists`. A Google login cannot be replaced here (`409 refused`), even with `replace: true`.
+`409 exists`. A Google login cannot be replaced here (`409 refused`). A saved account cannot be replaced here
+(`409 exists`).
 
 A **login** is asked for by the instance (`secret_login`) and filled in by the operator. Its `login` object describes
 what waits for them, or what is in use when nothing does:
@@ -3557,7 +3589,8 @@ what waits for them, or what is in use when nothing does:
 | Field | Type | Meaning |
 |---|---|---|
 | `state` | str | `waiting` (never filled in), `changed` (in use as it was; a new version waits), `code` (filled in; the operator must enter a one-time code), `failed` (the last sign-in did not work) or `ready` |
-| `needs` | [str] | `username`, `password` or both |
+| `needs` | [str] | `username`, `password` or both. Empty for a login using a saved account. |
+| `account` | str, only when it uses a saved account | the name of the account supplying the user name and password |
 | `uses` | [str] | where each value goes, one sentence each, to show before the fields |
 | `url` | str or null | the sign-in address, or null when the values go with every request |
 | `hosts` | [str] | the hosts it may be sent to (the row's own `hosts` are the approved ones, empty while waiting) |
@@ -3571,7 +3604,9 @@ the values on stdin. Saving approves what `digest` names: if the instance has ch
 `409 changed`; show the list again. An empty value keeps the stored one; a value that is needed and missing is
 `400 bad_request`. The server then signs in at once: a refusal still answers 200, with `state: "failed"` and the
 service's words in `problem`; `warning` says the service could not be reached. An unknown login is `404 not_found`.
-`POST /keys/<n>` never replaces a login (`409 refused`).
+`POST /keys/<n>` never replaces a login (`409 refused`). To approve a login with `account`, send the digest and
+leave both values blank, with `"account": true`, which says the account's name was shown; without it the answer is
+`409 refused`, so an older app cannot approve what it does not show. The server copies the saved credentials.
 
 When the login has `code`, saving does not sign in: the service is asked to send the code (if `sends`), and the state is
 `code`. `POST /keys/<n>/code` with `{"name", "code"}` then signs in (`secret <n> code <key> --json`, the code on stdin).
@@ -3593,9 +3628,17 @@ without it a login for cloud devices is `409 refused`, so an older app cannot ap
 operator's choice; a recipe changed since is `409 changed`, and an id not on the account is `400 bad_request`.
 
 `POST /keys/<n>/delete` takes `{"name": str}` and runs `secret <n> delete <key> --json`. A missing key is
-`404 not_found`. The POSTs return the fresh keys object. All six routes answer `409 refused` in the verb's words
-if the store cannot be read. Values never appear in arguments, logs, answers or errors. A server without these
-routes answers `404 not_found`. The app says "This needs a newer SHAFT server."
+`404 not_found`. This returns the fresh keys object.
+
+`POST /keys/<n>/account` takes `{"name", "username"?, "password"?}`. It runs `secret <n> account <key> --json` with
+the values on stdin. A replacement password must be one printable line of 8 to 1024 characters.
+Empty or omitted fields keep the stored values and a save sets the state to `registered`.
+The response is the fresh keys object. A name without a usable account returns `404 not_found`.
+
+`POST /keys/<n>/reveal` takes `{"name": str}` and reads the saved account in the server process. The response is
+`{"name", "username", "password"}` with `Cache-Control: no-store`. Other key kinds and missing accounts return
+`404 not_found`. The supervisor logs the reveal by name. Passwords are absent from key lists, change responses,
+arguments, logs and errors.
 
 #### 18.6.2 Standing orders
 

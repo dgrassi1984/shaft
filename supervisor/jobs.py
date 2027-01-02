@@ -99,7 +99,7 @@ INTERMITTENT_WINDOW = 10
 INTERMITTENT_REPORT = 3
 INTERMITTENT_COOLDOWN = 24 * 60 * 60
 BACKOFF_CAP = timedelta(days=1)
-OFF_IN_JOBS = {"archive_save": "in a scheduled job (your next cycle can change it)",
+OFF_IN_JOBS = {**dict.fromkeys(("archive_save", "archive_label", "archive_link"), "in a scheduled job (your next cycle can change it)"),
                "link_to_group": "in a scheduled job (link work in a conversation or cycle)",
                "propose_to_group": "in a scheduled job (propose context in a conversation or cycle)",
                "delegate_coding": "in a scheduled job (it is a script; your next cycle can delegate)",
@@ -114,6 +114,7 @@ OFF_IN_JOBS = {"archive_save": "in a scheduled job (your next cycle can change i
                                "write to the operator",
                "secret_set": "in a scheduled job (keys are managed in a cycle)",
                "secret_login": "in a scheduled job (keys are managed in a cycle)",
+               "account_new": "in a scheduled job (accounts are created in a conversation reply)",
                "secret_delete": "in a scheduled job (keys are managed in a cycle)",
                "set_config": "in a scheduled job (your config is changed in a cycle)",
                "nothing_to_do": "in a scheduled job (a job is not a cycle)",

@@ -6,7 +6,7 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
-from . import core, logins, mailbox
+from . import accounts, core, logins, mailbox
 
 SECRET_MIN = 8
 # .env names whose values are identities, not credentials: an operator's login addresses or an OAuth client's public
@@ -31,6 +31,10 @@ def instance_values(root: Path) -> dict[str, str]:
     """Map the instance's credential values to their names, including Google refresh tokens."""
     values = {}
     for name, entry in core.read_secrets(root).items():
+        if accounts.is_account(entry):
+            if isinstance(value := entry.get("password"), str) and len(value) >= SECRET_MIN:
+                values[value] = name
+            continue
         if logins.is_login(entry):               # the password in every form it is sent, and the session's tokens
             values.update({v: name for v in logins.secrets_of(entry) if len(v) >= SECRET_MIN})
             continue
