@@ -50,15 +50,15 @@ struct ArchivePage: View {
     let changed: @MainActor () async -> Void
     var closeArchive: (() -> Void)? = nil
     var canShare: Bool? = nil
-    var listed: ArchivedDocument? = nil
+    var pass = 0
 
     var body: some View {
         switch route {
         case .document(let id):
             ArchivedDocumentView(id: id, client: client, open: open, changed: changed,
-                                 closeArchive: closeArchive, canShare: canShare, listed: listed)
+                                 closeArchive: closeArchive, canShare: canShare, pass: pass)
         case .citation(let link):
-            ArchiveCitationView(link: link, client: client)
+            ArchiveCitationView(link: link, client: client, pass: pass)
         }
     }
 }
@@ -327,6 +327,8 @@ struct ArchiveLinksBlock: View {
 private struct ArchiveCitationView: View {
     let link: String
     let client: APIClient
+    /// How often the list beside it was read: each time, the page reads itself again.
+    let pass: Int
 
     @State private var citation: ArchiveCitation?
     @State private var pages: [String] = []
@@ -378,7 +380,7 @@ private struct ArchiveCitationView: View {
         }
         .background(Color.canvas)
         .modifier(ArchivePageTitle(title: citation?.document.title ?? String(localized: "Citation", table: "DocumentArchive")) {})
-        .task { await load() }
+        .task(id: pass) { await load() }
     }
 
     @ViewBuilder
@@ -430,11 +432,14 @@ private struct ArchiveCitationView: View {
                 return (pages, index)
             }.value
             guard !Task.isCancelled else { return }
-            (pages, markedPage) = rendered
-            citation = result
+            if pages != rendered.0 { pages = rendered.0 }
+            if markedPage != rendered.1 { markedPage = rendered.1 }
+            if citation != result { citation = result }
             read.succeed()
         } catch {
-            if !Task.isCancelled { read.fail(error) }
+            guard !Task.isCancelled else { return }
+            if APIError.from(error)?.status == 404 { citation = nil }
+            read.fail(error)
         }
     }
 }

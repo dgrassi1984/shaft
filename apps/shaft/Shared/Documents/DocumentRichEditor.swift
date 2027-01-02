@@ -430,11 +430,13 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
     private static let linkModifiers = ""
     #endif
 
-    /// Inside another page the text has that page's color and margins, not its own.
+    /// Inside another page the text has that page's color and margins, not its own. The page's policy takes no style
+    /// element, but takes a sheet made here. flow-root: the last
+    /// paragraph's margin counts in the height the app asks for, or the text would be cut.
     private static let embedded = """
-    const style = document.createElement('style');
-    style.textContent = 'html, body, .shaft-editor { background: transparent !important; } .shaft-editor .ProseMirror { max-width: none; min-height: 0; padding: 0; }';
-    document.head.append(style);
+    const style = new CSSStyleSheet();
+    style.replaceSync('html, body, .shaft-editor { background: transparent !important; } .shaft-editor .ProseMirror { max-width: none; min-height: 0; padding: 0; display: flow-root; } .shaft-editor .ProseMirror > :first-child { margin-top: 0; }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, style];
     """
 
     private static let links = """

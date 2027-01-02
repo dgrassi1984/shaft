@@ -70,6 +70,9 @@ struct DocumentArchiveScreen: View {
         let turn: Int
     }
     @State private var turn = 0
+    /// How often the listing was read. The open page reads itself again with it: its links and comments change, or it is
+    /// deleted elsewhere, without the listing showing more than that, or anything.
+    @State private var pass = 0
 
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var passages: [String: [ArchiveFind.Passage]] {
@@ -251,7 +254,7 @@ struct DocumentArchiveScreen: View {
         if let route = path.last {
             ArchivePage(route: route, client: client, open: open, changed: refresh,
                         canShare: archive.map { $0.canShare == true },
-                        listed: archive?.documents.first { .document($0.id) == route })
+                        pass: pass)
                 .id(ArchiveStep(depth: path.count, route: route))
                 .environment(\.archivePages, ArchivePages(
                     follow: { path.append($0) }, bar: true,
@@ -702,6 +705,7 @@ struct DocumentArchiveScreen: View {
                 archive = result
                 turn += 1
             }
+            pass += 1
             read.succeed()
         } catch {
             guard request == generation, !Task.isCancelled else { return }
@@ -717,8 +721,8 @@ struct ArchivedDocumentView: View {
     let changed: @MainActor () async -> Void
     var closeArchive: (() -> Void)? = nil
     var canShare: Bool? = nil
-    /// The document as the list beside it has it: when that changes, the page reads it again.
-    var listed: ArchivedDocument? = nil
+    /// How often the list beside it was read: each time, the page reads itself again.
+    var pass = 0
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.archivePages) private var archivePages
@@ -769,9 +773,8 @@ struct ArchivedDocumentView: View {
         }
         .refreshable { await load() }
         .task { await load() }
-        .onChange(of: listed) { before, _ in
-            if before != nil, !writing { Task { await load() } }
-        }
+        // While it is being opened, that request reads it anyway, and must be the last one to do its work.
+        .onChange(of: pass) { if !writing, !opening { Task { await load() } } }
         .task(id: opening) {
             guard opening else { return }
             defer { opening = false }
@@ -1024,8 +1027,8 @@ struct ArchivedDocumentView: View {
                 DocumentVersionText.cleanPages(source)
             }.value
             guard request == generation, !Task.isCancelled else { return }
-            pages = rendered
-            detail = result
+            if pages != rendered { pages = rendered }
+            if detail != result { detail = result }
             read.succeed()
             let doc = result.document
             if openLive, !writing, doc.file == "there" {
