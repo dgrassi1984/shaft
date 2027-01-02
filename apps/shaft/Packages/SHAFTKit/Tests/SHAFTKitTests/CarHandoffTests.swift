@@ -53,7 +53,8 @@ struct CarHandoffTests {
         #expect(whole.source == "One. Two.")
         #expect(whole.key == "a1")
         #expect(!whole.isRest)
-        #expect(offer(handoff, [try answer(at: 100)]) == nil)
+        #expect(offer(handoff, [try answer(at: 99)]) == nil)
+        #expect(offer(handoff, [try answer(at: 100)]) != nil)             // the server's whole seconds
         #expect(offer(handoff, [try answer(at: 101, text: "")]) == nil)
         #expect(offer(handoff, [try answer(at: 101, chars: 9)]) == nil)
     }
@@ -62,10 +63,18 @@ struct CarHandoffTests {
         let speaking = try #require(makeHandoff())
         let thinking = try #require(makeHandoff(state: .thinking))
         #expect(offer(speaking, []) == nil)
-        #expect(offer(speaking, [try answer()]) == nil)
+        #expect(offer(speaking, [try answer()], elapsed: 4) == nil)
         #expect(offer(speaking, [try answer(at: 79, chars: 4)]) == nil)
         #expect(offer(thinking, [try answer(chars: 4)]) == nil)
         #expect(offer(thinking, [try answer(at: 101, chars: 0)])?.isRest == true)
+    }
+
+    @Test func offersTheWholeAnswerWhenWhatWasHeardNeverArrives() throws {
+        let handoff = try #require(makeHandoff())
+        let whole = try #require(offer(handoff, [try answer()], elapsed: 5))
+        #expect(whole.key == "a1")
+        #expect(!whole.isRest)
+        #expect(offer(handoff, [try answer(chars: 4)], elapsed: 5)?.isRest == true)
     }
 
     @Test(arguments: [VoiceState.idle, .listening, .userTalking, .ended])

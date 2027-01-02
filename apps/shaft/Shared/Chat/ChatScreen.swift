@@ -554,7 +554,7 @@ struct ChatScreen: View {
     private var carHandoffStrip: some View {
         let requests = ReadAloudRequests.shared
         if UIDevice.current.userInterfaceIdiom == .phone, let handoff = requests.carHandoff {
-            TimelineView(.explicit([handoff.time, handoff.expiresAt])) { _ in
+            TimelineView(.explicit([handoff.time, handoff.settledAt, handoff.expiresAt])) { _ in
                 if let offer = requests.carHandoffOffer(for: screen, now: .now) {
                     let id = screen.readAloudID(offer.key)
                     let playing = requests.isActive(id)

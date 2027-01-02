@@ -10,7 +10,7 @@ disconnecting does. Each step from voice template to alert and back waits for th
 model's phase: a problem fixed on the iPhone brings the voice template back by itself.
 
 After a disconnect during a reply, the iPhone chat can offer **Read the rest aloud**. If the reply arrives after
-the disconnect and none of it was heard, it offers **Read the answer aloud**. Tap to play it, tap **Stop** to
+the disconnect, or what was heard never reached the server, it offers **Read the answer aloud**. Tap to play it, tap **Stop** to
 stop it, or dismiss the offer. The offer lasts up to 30 minutes and goes away if the operator sends another
 message or opens Talk again.
 

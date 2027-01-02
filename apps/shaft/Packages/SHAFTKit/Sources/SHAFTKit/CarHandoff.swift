@@ -12,6 +12,8 @@ public struct CarHandoff: Sendable {
     public let cid: String?
     public let time: Date
     public var expiresAt: Date { time.addingTimeInterval(30 * 60) }
+    /// When what was heard has had time to arrive: without it (the car's network was lost) the whole answer is offered.
+    public var settledAt: Date { time.addingTimeInterval(5) }
     public private(set) var playedKey: String?
     private let startedAt: Date
     private let state: VoiceState
@@ -46,10 +48,12 @@ public struct CarHandoff: Sendable {
             return false
         }), user.k > answer.k || user.ts > time { return nil }
 
+        // The server's times are whole seconds: one of the same second came after, or its state would be speaking.
+        let late = answer.ts >= Date(timeIntervalSince1970: time.timeIntervalSince1970.rounded(.down))
         let offer: Offer
-        if let rest = answer.unheard, state == .speaking || answer.ts > time {
+        if let rest = answer.unheard, state == .speaking || late {
             offer = Offer(key: answer.key + "-rest", source: rest, isRest: true)
-        } else if answer.spoken == nil, answer.ts > time, !answer.content.isEmpty {
+        } else if answer.spoken == nil, state == .speaking ? now >= settledAt : late, !answer.content.isEmpty {
             offer = Offer(key: answer.key, source: answer.content, isRest: false)
         } else {
             return nil
