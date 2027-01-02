@@ -100,6 +100,11 @@ class QueuedCloseTest(unittest.TestCase):
         for part in parts:
             self.assertIn(part, result)
 
+    def withdraw_ready(self):
+        with mock.patch.object(live.background, "running", return_value={"pid": os.getpid(), "inbox": [READY]}):
+            result = live.background.control(self.root, "shed", {"action": "stop", "task": READY, "text": "No need"})
+        self.assertIn("at its next step", result)
+
     def test_ordinary_inbox_message_is_ignored_and_archived_as_read(self):
         episode = self.cycle(finish([{"file": f"inbox/{MESSAGE}"}]), steps=1)
         self.assertEqual(episode["ended_by"], "control")
@@ -134,6 +139,13 @@ class QueuedCloseTest(unittest.TestCase):
         self.assertEqual(self.results(episode)[-1], agent.NOT_RUN)
         self.assertDraft(episode)
 
+    def test_repeating_uses_draft(self):
+        self.queue(READY, WAITING)
+        wrong = finish([row(READY), row(WAITING, "invalid")])
+        episode = self.cycle(wrong * 3, steps=1)
+        self.assertEqual(episode["ended_by"], "repeating")
+        self.assertDraft(episode)
+
     def test_out_of_steps_uses_draft_and_records_promise_once(self):
         self.queue(READY, WAITING)
         episode = self.cycle(finish([row(READY), row(WAITING, "invalid")], commitments=[PROMISE]), steps=1)
@@ -154,7 +166,8 @@ class QueuedCloseTest(unittest.TestCase):
 
         def corrected():
             self.assertEqual(self.promises(), [])
-            self.assertRefused(self.told[-1][0], WAITING, "outcome", "report is kept", "finish_cycle")
+            self.assertRefused(self.told[-1][0], WAITING, "outcome", "kept as a draft", "whole report",
+                               "keep the right entries", "correct or take out the wrong")
             return finish([row(WAITING)], commitments=[PROMISE], what_happened="Checked the roof.")
 
         episode = self.cycle(finish([row(READY), row(WAITING, "invalid")], commitments=[PROMISE]), corrected, steps=2)
@@ -176,6 +189,13 @@ class QueuedCloseTest(unittest.TestCase):
         self.assertEqual([r["file"] for r in episode["queued_refused"]], [READY])
         self.assertEqual(self.promises(), [])
 
+    def test_invalid_criterion_retry_keeps_earlier_draft(self):
+        self.queue(READY, WAITING)
+        episode = self.cycle(finish([row(READY), row(WAITING, "invalid")]),
+                             finish([row(WAITING)], criterion_met="maybe"), steps=2)
+        self.assertRefused(self.results(episode)[-1], "criterion_met")
+        self.assertDraft(episode)
+
     def test_same_outcome_keeps_first_row(self):
         self.queue(READY)
         episode = self.cycle(finish([row(READY), row(f"inbox/{READY}", how="A second explanation")]), steps=1)
@@ -188,6 +208,28 @@ class QueuedCloseTest(unittest.TestCase):
         self.assertEqual(episode["queued_closed"], [row(READY)])
         self.assertRefused(self.results(episode)[0], WAITING, "different outcomes")
         self.assertWaiting(WAITING)
+
+    def test_any_wrong_row_leaves_its_file_open_in_either_order(self):
+        self.queue(WAITING)
+        good = row(WAITING)
+        bad_rows = [row(WAITING, "invalid"), {"file": WAITING, "how": "Looked"}, row(WAITING, how=" "),
+                    row(WAITING, "committed"), row(WAITING, "dropped")]
+        for bad in bad_rows:
+            for rows in ([good, bad], [bad, good]):
+                with self.subTest(rows=rows):
+                    with self.assertRaises(ValueError) as error:
+                        live.check_queued(rows, {WAITING: ""}, self.state)
+                    self.assertEqual(error.exception.closed, [])
+
+    def test_failed_ledger_read_leaves_file_open_even_with_a_valid_duplicate(self):
+        cid = "c1101-0915-1"
+        ledger = {cid: {"status": "open"}}
+        rows = [row(WAITING, "committed", cid), row(WAITING, "committed", f"See {cid}")]
+        for reads in ([ledger, OSError("could not read ledger")], [OSError("could not read ledger"), ledger]):
+            with self.subTest(reads=reads), mock.patch.object(live.commitments, "fold", side_effect=reads):
+                with self.assertRaisesRegex(ValueError, "could not read ledger") as error:
+                    live.check_queued(rows, {WAITING: ""}, self.state)
+                self.assertEqual(error.exception.closed, [])
 
     def test_unknown_file_with_no_work_to_close(self):
         episode = self.cycle(finish([row("unknown.md")]), steps=1)
@@ -210,8 +252,24 @@ class QueuedCloseTest(unittest.TestCase):
         self.queue(WAITING)
         episode = self.cycle(finish({"file": WAITING}), steps=1)
         self.assertRefused(self.results(episode)[0], "queued must be an array", WAITING)
+        self.assertNotIn("queued: queued", self.results(episode)[0])
         self.assertEqual(episode["finish"], REPORT)
         self.assertWaiting(WAITING)
+
+    def test_blank_file_is_reported_by_entry_number(self):
+        episode = self.cycle(finish([row(""), row(" \t "), row("inbox/ ")]), steps=1)
+        self.assertEqual(episode["queued_refused"],
+                         [{"file": f"queued entry {i}", "why": "needs a file name"} for i in range(1, 4)])
+
+    def test_refusal_text_bounds_errors_and_available_files(self):
+        self.queue(*(f"20261101-091501-{i:06d}-from-self.md" for i in range(90)))
+        episode = self.cycle(finish([row(f"unknown-{i:03d}.md") for i in range(100)]), [], steps=2)
+        result = self.told[-1][0]
+        self.assertRefused(result, "unknown-000.md", "files that can be closed here", "finish_cycle")
+        self.assertLess(len(result.split("\n\n")[0]), 3300)
+        self.assertNotIn("unknown-099.md", result)
+        self.assertNotIn("20261101-091501-000089-from-self.md", result)
+        self.assertEqual(len(episode["queued_refused"]), 100)
 
     def test_ledger_read_error_does_not_discard_other_rows(self):
         self.queue(READY, WAITING)
@@ -228,9 +286,7 @@ class QueuedCloseTest(unittest.TestCase):
         self.queue(READY, WAITING)
 
         def withdraw():
-            with mock.patch.object(live.background, "running", return_value={"pid": os.getpid(), "inbox": [READY]}):
-                result = live.background.control(self.root, "shed", {"action": "stop", "task": READY, "text": "No need"})
-            self.assertIn("at its next step", result)
+            self.withdraw_ready()
             return [{"name": "declare_intent", "arguments": "{}"}]
 
         episode = self.cycle(finish([row(READY), row(WAITING, "invalid")]), withdraw, [], steps=3)
@@ -239,6 +295,50 @@ class QueuedCloseTest(unittest.TestCase):
         self.assertEqual(episode["inbox_left"], [WAITING])
         self.assertTrue(self.archived(READY))
         self.assertWaiting(WAITING)
+
+    def test_withdrawal_in_last_turn_drops_out_of_draft(self):
+        self.queue(READY, WAITING)
+
+        def withdraw():
+            self.withdraw_ready()
+            return []
+
+        episode = self.cycle(finish([row(READY), row(WAITING, "invalid")]), withdraw, steps=2)
+        self.assertEqual(episode["finish"], REPORT)
+        self.assertEqual(episode["queued_closed"], [])
+        self.assertTrue(self.archived(READY))
+
+    def test_withdrawal_before_finish_with_ordinary_message_and_right_row(self):
+        self.queue(READY, WAITING)
+
+        def withdraw():
+            self.withdraw_ready()
+            return [{"name": "declare_intent", "arguments": "{}"}]
+
+        episode = self.cycle(withdraw, finish([row(f"inbox/{READY}"), row(MESSAGE), row(WAITING)]), steps=2)
+        self.assertEqual(episode["ended_by"], "control")
+        self.assertEqual(episode["queued_closed"], [row(WAITING)])
+        self.assertNotIn("queued_refused", episode)
+        self.assertIn(MESSAGE, self.results(episode)[0])
+        self.assertNotIn(READY, self.results(episode)[0])
+
+    def test_delivered_reply_after_draft_takes_precedence(self):
+        self.queue(READY, WAITING)
+        path = self.root / "inbox" / READY
+        path.write_text("Conversation: web-shed\n" + path.read_text())
+        spec = live._spec("send_message", "Send a message", {"conversation": live.S, "text": live.S})
+        receipt = ("delivered to the operator (note) as part of the thread «Shed»; "
+                   "message_file 20261101-091503-000000-from-test.md")
+        declare = [{"name": "declare_intent", "arguments": json.dumps(
+            {"goal": "Check the shed", "success_criterion": "Send the result", "confidence": 80, "origin": "self"})}]
+        send = [{"name": "send_message", "arguments": json.dumps({"conversation": "web-shed", "text": "Roof leaks"})}]
+        with mock.patch.object(live.Toolbox, "_discover_broker", return_value={"send_message": spec}), \
+                mock.patch.object(live.broker, "call", return_value=receipt) as deliver:
+            episode = self.cycle(declare, finish([row(READY), row(WAITING, "invalid")]), send, [], steps=4)
+        deliver.assert_called_once_with("send_message", conversation="web-shed", text="Roof leaks")
+        self.assertEqual(episode["finish"], REPORT)
+        self.assertEqual(episode["queued_closed"], [row(READY, "answered", f"send_message: {receipt.split()[-1]}")])
+        self.assertTrue(self.archived(READY))
 
     def test_operator_correction_after_draft_leaves_piece_open(self):
         self.queue(READY, WAITING)
@@ -250,6 +350,7 @@ class QueuedCloseTest(unittest.TestCase):
             return [{"name": "declare_intent", "arguments": "{}"}]
 
         episode = self.cycle(finish([row(READY), row(WAITING, "invalid")]), correct, [], steps=3)
+        self.assertEqual(episode["finish"], REPORT)
         self.assertEqual(episode["queued_closed"], [])
         self.assertEqual(episode["inbox_left"], [READY, WAITING])
         self.assertWaiting(READY)
@@ -269,7 +370,7 @@ class QueuedCloseTest(unittest.TestCase):
         self.assertEqual(episode["inbox_left"], [READY, WAITING])
         self.assertFalse(self.archived(READY))
         self.assertNotIn("Left:", (self.root / "inbox" / READY).read_text())
-        self.assertEqual(self.promises(), [PROMISE["promise"]])
+        self.assertEqual(self.promises(), [])
 
 
 if __name__ == "__main__":

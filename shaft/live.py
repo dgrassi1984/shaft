@@ -194,17 +194,21 @@ def _queued_label(text: str, limit: int = 260) -> str:
     return _clip(text if text.isprintable() else repr(text), limit)
 
 
+def _queued_error_text(refused: list[dict]) -> str:
+    return "; ".join("queued must be an array" if r["file"] == "queued" and r["why"] == "must be an array"
+                     else f"{_queued_label(r['file'])}: {r['why']}" for r in refused)
+
+
 class _QueuedError(ValueError):
     def __init__(self, refused: list[dict], closed: list[dict]):
-        super().__init__("; ".join(f"{_queued_label(r['file'])}: {r['why']}" for r in refused))
+        super().__init__(_clip(_queued_error_text(refused), 2000))
         self.refused, self.closed = refused, closed
 
 
 def check_queued(value, pending: dict, state: State) -> list[dict]:
     if not isinstance(value, list):
-        raise _QueuedError([{"file": "queued", "why": "queued must be an array"}], [])
+        raise _QueuedError([{"file": "queued", "why": "must be an array"}], [])
     closed, refused = {}, []
-    outcomes, conflicts = {}, set()
     for i, row in enumerate(value, 1):
         entry = f"queued entry {i}"
         if not isinstance(row, dict):
@@ -213,13 +217,12 @@ def check_queued(value, pending: dict, state: State) -> list[dict]:
         file, outcome, how = row.get("file"), row.get("outcome"), row.get("how")
         file = file.removeprefix("inbox/") if isinstance(file, str) else ""
         why = []
-        if not file:
+        if not file.strip():
             why.append("needs a file name")
         elif file not in pending:
             why.append("is not in this cycle's inbox")
         else:
-            if "outcome" in row and outcomes.setdefault(file, outcome) != outcome:
-                conflicts.add(file)
+            if outcome in QUEUED_OUTCOMES and file in closed and closed[file]["outcome"] != outcome:
                 why.append("listed with different outcomes")
             if outcome not in QUEUED_OUTCOMES:
                 why.append("needs outcome answered, settled, committed or dropped")
@@ -236,13 +239,15 @@ def check_queued(value, pending: dict, state: State) -> list[dict]:
                     if not any(ledger.get(cid, {}).get("status") in ("open", "overdue") for cid in ids):
                         why.append("outcome committed needs the id of an existing open commitment in how")
         if why:
-            refused.append({"file": file or entry, "why": "; ".join(why)})
+            refused.append({"file": file if file.strip() else entry, "why": "; ".join(why)})
         else:
             closed.setdefault(file, {"file": file, "outcome": outcome, "how": how.strip()})
-    valid = [row for file, row in closed.items() if file not in conflicts]
     if refused:
-        raise _QueuedError(refused, valid)
-    return valid
+        # If I got any row for a file wrong, leave the work open.
+        for entry in refused:
+            closed.pop(entry["file"], None)
+        raise _QueuedError(refused, list(closed.values()))
+    return list(closed.values())
 
 
 def conversation_id(fields: dict) -> str:
@@ -711,11 +716,12 @@ def run(cfg, state: State, client: Client) -> str:
         promised = commitments.clean(args.get("commitments")) if toolbox.commit_source else []
         if refused:
             draft = report, promised, refused
-            errors = "; ".join(f"{r['file']}: {r['why']}" for r in refused)
-            choices = ("files that can be closed here: " + ", ".join(map(_queued_label, pending)) if pending
+            errors = _clip(_queued_error_text(refused), 2000)
+            choices = ("files that can be closed here: " + _clip(", ".join(map(_queued_label, pending)), 1000) if pending
                        else "no files can be closed here")
-            return (f"ERROR: {errors}. {choices}. The report is kept as a draft. "
-                    "Only the wrong entries need correcting. Call finish_cycle again with the corrected report.")
+            return (f"ERROR: {errors}. {choices}. This report is kept as a draft, and the next "
+                    "finish_cycle replaces it: give the whole report again, keep the right entries, and correct or "
+                    "take out the wrong ones.")
         keep_finish(report, promised)
         draft = None
         result = ["cycle finished", *report.get("commitments", [])]
@@ -949,11 +955,12 @@ def run(cfg, state: State, client: Client) -> str:
     queued_refused = []
     if record["finish"] is None and draft is not None:
         report, promised, queued_refused = draft
-        # The operator may have withdrawn some of the work while I tried to finish.
-        still_pending = [row for row in report.pop("queued", []) if row["file"] in pending]
+        # Work may have been withdrawn or answered since I made this report.
+        still_pending = [row for row in report.pop("queued", []) if row["file"] in pending and row["file"] not in receipts
+                         and (state.root / "inbox" / row["file"]).is_file()]
         if still_pending:
             report["queued"] = still_pending
-        keep_finish(report, promised)
+        keep_finish(report, [] if failure else promised)
         draft = None
     intent, fin = record["intent"], record["finish"]
     actions = [e["tool"] for e in toolbox.log if e["tool"] not in controls]
@@ -996,7 +1003,7 @@ def run(cfg, state: State, client: Client) -> str:
         episode["llm_error"] = str(failure)[:300]
     if queued_refused:
         episode["queued_refused"] = queued_refused
-        errors = "; ".join(f"{r['file']}: {r['why']}" for r in queued_refused)
+        errors = _queued_error_text(queued_refused)
         lines.append("**Entries of queued I got wrong, left out:** " + _clip(errors, 1500))
     whole = set(read_whole(state, toolbox.log))
     read = [] if failure else [n for n, _ in inbox if n in listed or n in whole]
