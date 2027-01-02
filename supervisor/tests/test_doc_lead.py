@@ -228,16 +228,23 @@ class LeadTest(Base):
     def test_trash_restore_and_deleting_the_instance_end_it_with_the_last_text_kept(self):
         backup = archive.backup()
         self.doc("hers\n")
-        archive.restore(backup)
-        self.assertEqual(doc_lead.leading("wisp"), {})
+        self.save("his\n")
+        archive.restore(backup)                   # the file goes on from what the operator last saw, not from hers
+        self.assertEqual((doc_lead.leading("wisp"), self.now()), ({}, ("his\n",) * 2))
+        self.assertEqual([t for t, _ in self.waiting()], ["hers\n"])
         archive.sync("wisp")
         doc_lead.lead("wisp", "plan.md")
-        self.assertEqual(self.texts(self.id), [TEXT, "hers\n"])
+        self.assertEqual(self.texts(self.id), [TEXT, "his\n"])
         archive.trash(self.id)
         self.assertEqual(doc_lead.leading("wisp"), {})
         archive.trash(self.id, False)
         doc_lead.lead("wisp", "plan.md")
         self.doc("her last\n", age=0)
+        with self.assertRaises(archive.Unsaved) as e:             # hers, from before, still waits for the operator
+            archive.retire("wisp")
+        self.assertIn("waits for your decision", str(e.exception.documents))
+        self.assertEqual(list(doc_lead.leading("wisp")), ["plan.md"])
+        doc_lead.discard("wisp", doc_lead.proposals("wisp")[0]["id"])
         archive.retire("wisp")
         self.assertEqual(archive.read(self.id)["text"], "her last\n")
 
@@ -266,3 +273,121 @@ class LeadTest(Base):
             self.assertEqual(archive.command("release", []), 1)
             self.assertEqual(archive.command("release", [], yes=True), 0)
         self.assertEqual((doc_lead.leading("wisp"), self.now()), ({}, ("his\n",) * 2))
+
+    # -- what a review found: each of these lost a text, or undid an edit of the operator's --
+    def test_a_merge_is_never_half_recorded(self):
+        w = self.writer()
+        self.doc("one\n\ntwo\n\nTHREE\n")
+        self.save("ONE\n\ntwo\n\nthree\n")
+        real, heads = doc_history._keep, []
+
+        def keep(folder, rows):
+            real(folder, rows)
+            heads.append(docs.read("wisp", "plan.md")[0])
+        with mock.patch.object(doc_history, "_keep", keep):
+            w.end(True)
+        self.assertEqual(set(heads), {"ONE\n\ntwo\n\nTHREE\n"})
+        self.assertIn(docs.sha(b"one\n\ntwo\n\nTHREE\n"), [v["sha"] for v in doc_history.versions("wisp", "plan.md")])
+
+    def test_what_is_written_just_as_the_copy_is_replaced_is_kept(self):
+        for how in ("before the swap", "renamed over it", "through a file still open"):
+            with self.subTest(how=how):
+                self.save(TEXT)
+                w, real, late = self.writer(), doc_lead._renamed, f"late, {how}\n"
+                held = self.file().open("r+")
+                self.addCleanup(held.close)
+
+                def renamed(fd, old, new, kind):
+                    if kind == doc_lead._SWAP and how == "before the swap":
+                        self.file().write_text(late)
+                    elif kind == doc_lead._SWAP and how == "renamed over it":
+                        (other := self.file().with_name("other.tmp")).write_text(late)
+                        other.replace(self.file())
+                    return real(fd, old, new, kind)
+                with mock.patch.object(doc_lead, "_renamed", renamed):
+                    self.save(f"his, {how}\n")
+                if how == "through a file still open":
+                    held.truncate(0)
+                    held.write(late)
+                    held.flush()
+                self.assertEqual(self.now(), (f"his, {how}\n",) * 2)
+                w.end(True)
+                self.assertEqual(self.now(), (f"his, {how}\n",) * 2)
+                self.assertIn(late, [t for t, _ in self.waiting()])
+        self.assertEqual([p.name for p in self.file().parent.iterdir()], ["plan.md"])
+
+    def test_a_text_not_settled_yet_keeps_what_its_writer_began_from(self):
+        first = self.writer()
+        self.save("ONE\n\ntwo\n\nthree\n")
+        second = self.writer()
+        self.doc("one\n\ntwo\n\nTHREE\n", age=0)
+        with mock.patch.object(doc_lead.time, "sleep"):
+            first.end(True)                       # too fresh to settle beside the second
+        self.doc("one\n\ntwo\n\nTHREE\n")
+        second.end(True)
+        self.assertEqual(self.now(), ("ONE\n\ntwo\n\nTHREE\n",) * 2)
+
+    def test_a_writer_leaves_alone_what_another_at_work_wrote_before_it_began(self):
+        cycle = self.writer()
+        self.doc("a draft\n")
+        reply = self.writer()
+        self.assertEqual(self.now(), (TEXT, "a draft\n"))
+        reply.end(True)
+        self.assertEqual((self.now(), self.waiting()), ((TEXT, "a draft\n"), []))
+        cycle.end(False)
+        self.assertEqual(self.now(), (TEXT, TEXT))
+        self.assertEqual([t for t, _ in self.waiting()], ["a draft\n"])
+
+    def test_taking_a_proposal_undoes_nothing_its_writer_never_touched(self):
+        for killed in (False, True):
+            with self.subTest(killed=killed):
+                self.save(TEXT)
+                w = self.writer()
+                self.save("ONE\n\ntwo\n\nTHREE\n")
+                self.doc(f"other {killed}\n\ntwo\n\nthree\n")
+                if killed:
+                    w._f.close()
+                    w = self.writer()
+                w.end(True)
+                [p] = doc_lead.proposals("wisp")
+                doc_lead.accept("wisp", p["id"])
+                self.assertEqual(self.now(), (f"other {killed}\n\ntwo\n\nTHREE\n",) * 2)
+
+    def test_a_job_writing_from_its_own_last_text_does_not_undo_the_operator(self):
+        made = docs.sha(TEXT.encode())
+        for source, seen, waiting in ((made, "ONE\n\ntwo\n\nTHREE 1\n", 0), ("", "ONE\n\ntwo\n\nthree\n", 1)):
+            with self.subTest(source=source):
+                self.save("ONE\n\ntwo\n\nthree\n")
+                w = self.writer()                 # it begins after the edit, and knows nothing of it
+                self.doc(f"one\n\ntwo\n\nTHREE {1 if source else 2}\n")
+                w.sources = {"plan.md": source}
+                w.end(True)
+                self.assertEqual(self.now(), (seen,) * 2)
+                self.assertEqual(len(self.waiting()), waiting)
+
+    def test_deleting_the_instance_takes_no_killed_writers_text_for_a_version(self):
+        w = self.writer()
+        self.doc("half")
+        w._f.close()
+        gen = archive.generation("wisp")
+        with self.assertRaises(archive.Unsaved) as e:
+            archive.retire("wisp")
+        self.assertEqual(list(doc_lead.leading("wisp")), ["plan.md"])
+        archive.retire("wisp", archive.token(e.exception.documents))
+        self.assertEqual(archive.read(self.id)["text"], TEXT)
+        self.assertEqual([p["path"] for p in doc_lead.waiting(gen)], ["plan.md"])
+
+    def test_a_delete_that_is_killed_or_refused_leaves_the_document_leading(self):
+        self.save("his\n")
+        with self.assertRaises(docs.Refused):
+            docs.remove("wisp", "plan.md", docs.sha(TEXT.encode()))
+        self.assertEqual((list(doc_lead.leading("wisp")), self.now()), (["plan.md"], ("his\n",) * 2))
+        with mock.patch.object(doc_lead, "_set_aside", side_effect=Killed), self.assertRaises(Killed):
+            docs.remove("wisp", "plan.md", docs.sha(b"his\n"))
+        self.writer().end(True)
+        self.assertEqual((list(doc_lead.leading("wisp")), self.now()), (["plan.md"], ("his\n",) * 2))
+
+    def test_a_file_under_a_folder_with_the_same_name_is_read_itself(self):
+        self.doc("outer\n", "a.md")
+        self.doc("inner\n", "notes/docs/a.md")
+        self.assertEqual(docs.raw("wisp", "notes/docs/notes/docs/a.md"), b"inner\n")

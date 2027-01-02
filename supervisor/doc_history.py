@@ -71,18 +71,31 @@ def _counts(old: str | None, new: str | None) -> tuple[int, int]:
 
 def record(name: str, rel: str, text: str | bytes | None, sha: str, by: str) -> None:
     """Add a version unless it is the last one already. The caller holds lock()."""
-    data = text.encode() if isinstance(text, str) else text      # an instance's file may hold bytes that are no text
-    text = None if data is None else data.decode(errors="replace")
+    record_all(name, rel, [(text, sha, by)])
+
+
+def record_all(name: str, rel: str, new: list[tuple[str | bytes | None, str, str]]) -> None:
+    """Add these versions, (text, sha, by), in one write of the index: all of them or none."""
     folder = _folder(name, rel)
-    if _last_sha(folder) == sha or (sha == "none" and not (folder / "index.jsonl").exists()):
+    if len(new) == 1 and _last_sha(folder) == new[0][1]:
         return
-    rows = _index(folder)
-    added, removed = _counts(_text(folder, rows[-1] if rows else None), text)
-    if text is not None and not (folder / "blobs" / sha).exists():
-        _write(folder / "blobs" / sha, data)
-    rows.append({"id": rows[-1]["id"] + 1 if rows else 1, "sha": sha, "path": rel, "by": by,
-                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                 "bytes": len(data or b""), "added": added, "removed": removed})
+    rows, same = _index(folder), True
+    before = _text(folder, rows[-1] if rows else None)
+    for text, sha, by in new:
+        data = text.encode() if isinstance(text, str) else text  # an instance's file may hold bytes that are no text
+        text = None if data is None else data.decode(errors="replace")
+        if sha == (rows[-1]["sha"] if rows else "none"):
+            continue
+        same = False
+        added, removed = _counts(before, text)
+        if text is not None and not (folder / "blobs" / sha).exists():
+            _write(folder / "blobs" / sha, data)
+        rows.append({"id": rows[-1]["id"] + 1 if rows else 1, "sha": sha, "path": rel, "by": by,
+                     "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                     "bytes": len(data or b""), "added": added, "removed": removed})
+        before = text
+    if same:
+        return
     # Comments are followed through the versions later (doc_comments.follow, which then calls trim): until then the ones
     # past the bound stay, up to as many again, so that nobody waits here and no place is lost
     kept = _bounded(rows, 2 if _commented(name, rel) else 1)

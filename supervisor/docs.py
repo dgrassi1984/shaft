@@ -250,9 +250,9 @@ def raw(name: str, path: str) -> bytes | None:
     return led[1] if led else raw_copy(name, rel)
 
 
-def raw_copy(name: str, path: str) -> bytes | None:
-    """What the instance's file holds, also when the archive's version is the one that counts."""
-    rel = _rel(path)
+def raw_copy(name: str, rel: str) -> bytes | None:
+    """What the instance's file holds, also when the archive's version is the one that counts. `rel`: _rel's answer, which
+    must not go through it again."""
     p = _path(name, rel)
     if p.is_symlink() or not p.is_file():
         return None
@@ -488,7 +488,10 @@ def remove(name: str, path: str, expect_sha: str) -> dict:
     from . import doc_history, doc_lead
     rel = _rel(path)
     p = _path(name, rel)
-    doc_lead.drop(name, rel, expect_sha)
+    if (led := doc_lead.remove(name, rel, expect_sha)) is not None:
+        doc_history.follow_comments(name, rel)
+        log(f"{name}: {DIR}/{rel} deleted by the operator")
+        return {"path": rel, "old": led.decode(errors="replace"), "sha": "none"}
     with config_lock(p), doc_history.lock(name, rel):
         before, now = read_bytes(name, rel)
         old = None if before is None else before.decode(errors="replace")

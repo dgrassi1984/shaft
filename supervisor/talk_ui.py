@@ -369,6 +369,7 @@ class Client:
         threading.Thread(target=self._drain_stderr, daemon=True).start()
         with turn():
             ready = self._wait_for("ready", timeout=120)
+            turn.ok = ready["type"] == "ready"
         if ready["type"] != "ready":
             time.sleep(0.5)
             self.console.print(f"[red]the agent did not start[/red]\n{getattr(self, 'stderr_tail', '')[-1500:]}")

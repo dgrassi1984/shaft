@@ -403,12 +403,12 @@ def run(name: str, plugin: str) -> int:
 def _run(name: str, root: Path, job: dict) -> int:
     from . import doc_lead
     with doc_lead.writing(name) as writer:             # also of what it publishes into the documents
-        code = _run_writing(name, root, job)
+        code = _run_writing(name, root, job, writer)
         writer.end(code == 0)
     return code
 
 
-def _run_writing(name: str, root: Path, job: dict) -> int:
+def _run_writing(name: str, root: Path, job: dict, writer) -> int:
     from . import core, pyenv, sandbox
     from .broker import Broker
     from .core import secrets_env
@@ -498,7 +498,9 @@ def _run_writing(name: str, root: Path, job: dict) -> int:
     check_intermittent = False
     if ok:
         message, wake, note, files = _outcome(out, job)
+        last = before.get("published") if isinstance(before.get("published"), dict) else {}
         published = _publish(name, root, job)
+        writer.sources = {t.removeprefix("notes/docs/"): last.get(t, "") for t in published if t.startswith("notes/docs/")}
         outcome = _deliver_job(name, plugin, message, note, files)
         duplicate = outcome == "duplicate"
         delivered = outcome is True

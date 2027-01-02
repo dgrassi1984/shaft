@@ -636,6 +636,9 @@ def unsaved(name: str) -> list[dict]:
             except (Exception, SystemExit) as e:                 # noqa: BLE001: told, and for the operator to decide
                 why[rel] = str(e).removeprefix(f"{docs.DIR}/{rel} ") if isinstance(e, Unfit) else \
                     f"its latest changes cannot be copied: {e}"
+    from . import doc_lead
+    for p in doc_lead.waiting(gen):
+        why[p["path"]] = "; ".join(filter(None, [why.get(p["path"]), f"a text {name} wrote waits for your decision ({p['id']})"]))
     return [{"path": rel, "why": why[rel], "sha": _mark_of(name, rel, shas.get(rel, ""))} for rel in sorted(why)]
 
 
@@ -693,8 +696,10 @@ def retire(name: str, agreed: str = "") -> None:
                 raise Refused(f"{docs.DIR}/{rel} could not be copied to the archive: {e}")
         if more := [d for d in unsaved(name) if d["path"] not in given_up]:
             raise Unsaved(name, more)
+    from . import doc_lead
     with _intake():
         _write_generation(name, DETACHED + gen)
+    doc_lead.ended(gen)                                          # only now: refused above, its documents still lead
 
 
 # -- the operator's verbs ---------------------------------------------------------------------------------------------
@@ -788,7 +793,14 @@ def trash(doc: str, on: bool = True) -> None:
     follows = on and not trashed and generation(name) == gen
     if follows:
         from . import doc_lead
-        doc_lead.release(name, rel)                              # in the trash nothing leads: the file goes on by itself
+        with doc_lead.released(name, rel):                       # in the trash nothing leads: the file goes on by itself
+            _trash(doc, name, gen, rel, on, True)
+    else:
+        _trash(doc, name, gen, rel, on, False)
+
+
+def _trash(doc: str, name: str, gen: str, rel: str, on: bool, follows: bool) -> None:
+    if follows:
         _seen(name, rel)
     with _intake():
         if follows:                                              # what it gained until now is its own
@@ -1246,7 +1258,9 @@ def restore(source: Path) -> dict:
     source = Path(source)
     if source.is_dir():
         return restore_folder(source)
+    from . import doc_lead
     _check_backup(source)
+    doc_lead.give_up()
     with _intake(60), _held(fcntl.LOCK_EX):
         _clear_parts()
         part = _root() / f".part-{secrets.token_hex(6)}"
@@ -1613,8 +1627,10 @@ def _restore_preview(folder: Path) -> tuple[dict, int]:
 
 def restore_folder(source: Path) -> dict:
     """Put an exported folder in the place of an archive without documents, which keeps the folders it follows."""
+    from . import doc_lead
     rows, text = _read_folder(source)
     try:
+        doc_lead.give_up()
         with _intake(60), _held(fcntl.LOCK_EX):
             if count := _restore_target():
                 raise Refused(f"the archive here already has {count} document(s).")

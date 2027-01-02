@@ -3134,11 +3134,18 @@ def run_conversation(name: str, kind: str, agent_args: list[str], talk_id: str, 
 def _conversation(name: str, root: Path, kind: str, agent_args: list[str], talk_id: str, driver) -> int:
     turn = Turn(name, root, kind)
     turn.begin()
+    try:
+        return _talked(turn, name, root, kind, agent_args, talk_id, driver)
+    finally:
+        turn.release()                           # nothing, once the last reply was checked
+
+
+def _talked(turn: Turn, name: str, root: Path, kind: str, agent_args: list[str], talk_id: str, driver) -> int:
     log(f"{name}: start {kind} {talk_id} {describe_knobs()}")
     try:
         broker, cmd, env = _launch(name, root, kind, agent_args, None, turn.before.get("code"))
     except BaseException:
-        turn.held.close()
+        turn.release()
         raise
     turn.broker = broker
     broker.reply_in(talk_id)   # record_order: an order heard in this conversation names it as its source
@@ -3355,11 +3362,17 @@ class Warm:
                             failed.extend(["error"] if ev.get("type") == "error" else [])
                             on_event(ev)
                         code = self._typed_reply(request, watched, WARM_PREPARE_MAX_S)
-                        self.turn.ok = prepared = code is None and not failed        # its request_done came
+                        prepared = code is None and not failed        # its request_done came
+                        self.turn.ok = prepared and self.stopped_at is None
                         return code
-                    code = (self._typed_reply(request, on_event, CYCLE_TIMEOUT_S) if self.typed
-                            else self._exchange(request, on_event))
-                    self.turn.ok = code is None and self.stopped_at is None
+                    wrong = []
+
+                    def heard(ev: dict) -> None:
+                        wrong.extend([1] if ev.get("type") == "error" else [])
+                        on_event(ev)
+                    code = (self._typed_reply(request, heard, CYCLE_TIMEOUT_S) if self.typed
+                            else self._exchange(request, heard))
+                    self.turn.ok = code is None and self.stopped_at is None and not wrong
                     return code
                 except BaseException:               # its agent is still replying: the next reply would read this one's
                     try:                            # events, and end at its request_done
