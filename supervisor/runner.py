@@ -2422,8 +2422,8 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
                              f"probation and will be reverted on any drop in my judged success.")
     pers = _personality(root)
     # Beside a cycle (alongside.py) it is the cycle's settle that judges it: a spoken turn never waits for a judge. Nor
-    # does a typed reply made ready, which changes nothing of its own: the cycle may have ended meanwhile.
-    if (pers and pers != before["personality"] and not before.get("preparing") and not alongside.elsewhere(name)
+    # does a typed reply made ready while a cycle lent it the instance, which may have ended meanwhile: that settles next.
+    if (pers and pers != before["personality"] and not before.get("borrowed") and not alongside.elsewhere(name)
             and judge_ok()):
         try:
             with core.timed_phase("personality check"):
@@ -3333,7 +3333,7 @@ class Warm:
             self.turn.ok = False                    # until its request_done came and nobody stopped it
             try:
                 if warming and self.typed:
-                    self.turn.before["preparing"] = True
+                    self.turn.before["borrowed"] = alongside.preparing_here(self.name)   # from a cycle (_settle_now)
                     talk = (self.turn.before.get("code") or {}).get("shaft/talk.py")
                     if not isinstance(talk, bytes) or TYPED_PREPARE not in talk:
                         self.turn.release()

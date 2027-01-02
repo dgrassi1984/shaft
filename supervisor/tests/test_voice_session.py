@@ -893,6 +893,7 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
             self.assertEqual(self.typed_prepare(), {"warming": True})
             self.assertEqual(went, [[]])                # no reply was registered: nothing else was told to make way
             self.assertFalse(alongside.preparing(self.name))
+            self.assertIs(self.settled.call_args.args[3]["borrowed"], True)
             self.assertTrue(wait_for(lambda: not alongside.active(self.name)))
             self.assertRegex(runner.busy_with(self.name), "^live since")
             self.assertIn("already", self.typed_prepare()["why"])       # still up: the cycle is left alone
@@ -920,11 +921,12 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
             self.assertRegex(runner.busy_with(self.name), "^live since")
         self.assertFalse(self.launched)
 
-    def test_the_settle_of_a_preparation_knows_it_was_one(self):
+    def test_the_settle_of_a_preparation_knows_whether_a_cycle_lent_the_instance(self):
+        """Bug guarded (pre-gate review): with no cycle there, a trait changed by others went unjudged."""
         self.code["shaft/talk.py"] += runner.TYPED_PREPARE
         self.typed_prepare()
         self.assertTrue(wait_for(lambda: self.settled.called))
-        self.assertTrue(self.settled.call_args.args[3]["preparing"])
+        self.assertIs(self.settled.call_args.args[3]["borrowed"], False)
 
     def test_a_real_reply_that_comes_while_the_cycle_lets_go_has_the_instance(self):
         """Bug guarded (Codex review): the preparation took the lock the reply was waiting for, and started its process."""
