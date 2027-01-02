@@ -80,9 +80,52 @@ class JobTest(Led, JobCase):
             return done
         with mock.patch.object(jobs, "_publish", answered):
             self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
-        later.write_text("uno\n\ntwo\n\nRisk: supplier delay\n\nthree, later\n")
-        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())       # one that began after goes on
-        self.assertEqual((self.now()[0], self.waiting()), ("ONE\n\ntwo\n\nRisk: supplier delay\n\nthree, later\n", []))
+        for n, reason in enumerate(("before", "conflict")):                # until it is answered the next may go on from it
+            later.write_text(text := f"uno\n\ntwo\n\nRisk: supplier delay\n\nthree, later {n}\n")
+            self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+            self.assertEqual((self.waiting(), doc_lead.proposals("wisp")[0]["reason"]), ([text], reason))
+            doc_lead.discard("wisp", doc_lead.proposals("wisp")[0]["id"])
+
+    def test_a_job_runs_once_at_a_time(self):
+        """Bug guarded: two runs of a job wrote one file, and the text of the earlier passed for the later's."""
+        self.plugin("report", "def run():\n    return ''\n", schedule={"every_minutes": 60})
+        with jobs._slot("run-wisp-report"):
+            self.assertEqual(jobs.run("wisp", "report"), 3)
+        self.assertEqual(self.rows()[-1]["skipped"], "it is running already")
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+
+    def test_a_job_killed_before_it_said_what_it_had_published_publishes_the_same_again(self):
+        """Bug guarded: it went back to its text from before the kill, which passed for published already."""
+        self.plugin("report", """
+            def run():
+                open(".jobs/report/plan.md", "w").write(open(".jobs/report/next").read())
+                return ""
+            """, schedule={"every_minutes": 60, "publishes": {"notes/docs/plan.md": "plan.md"}})
+        later = self.root / ".jobs/report/next"
+        later.parent.mkdir(parents=True, exist_ok=True)
+        later.write_text(TEXT)
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        self.lead()
+        later.write_text("one\n\ntwo\n\nFOUR\n")
+        update = jobs._update
+
+        def killed(*a, **k):
+            if k.get("published"):
+                raise KeyboardInterrupt
+            return update(*a, **k)
+        with mock.patch.object(jobs, "_update", killed), self.assertRaises(KeyboardInterrupt):
+            jobs.run("wisp", "report")
+        self.assertIn("FOUR", self.now()[0])
+        later.write_text(TEXT)
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        self.assertEqual((self.now(), self.waiting()), ((TEXT, TEXT), []))
+
+    def test_what_goes_wrong_while_the_start_is_noted_never_stops_a_job(self):
+        self.plugin("report", "def run():\n    return 'done'\n",
+                    schedule={"every_minutes": 60, "publishes": {"notes/docs/plan.md": "plan.md"}})
+        self.lead()
+        with mock.patch.object(doc_lead, "job_begins", side_effect=OSError("disk")):
+            self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
 
     def test_what_stands_where_a_job_publishes_is_a_version_first(self):
         """Bug guarded: a job's text took the place of a cycle's draft, which was then nowhere. Also of a document that

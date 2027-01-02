@@ -403,8 +403,10 @@ draft in the copy. Of each job only the newest text waits; once the operator too
 that one. This holds only for a run that can have read nothing from before: when a run begins, the number of the version
 that the copy comes from (the earliest, where a writer is at work) and the count of the operator's answers to this job are
 kept, and a text waits when its run began before the last answer, when the copy was from before the job's last text
-counted, or when nobody knows. A failed or stopped run leaves its beginning to the next, which may publish what it wrote.
-So while a cycle is going on, a job that already published waits, and its first run after the cycle brings everything in.
+counted, or when nobody knows. A failed or stopped run leaves its beginning to the next, which may publish what it wrote,
+and a text that waits leaves where it came from to the next ones, which may go on from it, until it is answered or one of
+them says nothing new. So once a cycle that is going on has touched the copy, a job that already published waits, until the
+operator answers.
 `supervisor/tests/test_doc_lead_crossings.py` has the table of who writes, what the operator does meanwhile, and the rule. What a job published before a document was released says nothing once it leads again. In a document that does not lead, what
 stands where a job publishes is a version of its history first, or stays beside it (`set-aside-…`) when it cannot be one.
 
