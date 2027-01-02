@@ -109,6 +109,7 @@ final class DictationTextTests: XCTestCase {
         span.trackEdit(to: edited)
         XCTAssertEqual(span.end, 12)
         XCTAssertEqual(span.apply(refined: "a blue bag", to: edited), "Pack a blue bag, please!")
+        XCTAssertEqual(span.refinedEnd, 15)
     }
 
     func testTypingAgainstTheMiddleSpanDropsIt() {
@@ -133,6 +134,14 @@ final class DictationTextTests: XCTestCase {
         span.trackFieldEdit(to: edited)
         XCTAssertEqual(span.end, 7)
         XCTAssertEqual(span.apply(refined: "the bag", to: edited), "🙂 Pack the bag, please!")
+    }
+
+    /// The caret goes after the refined words, before the space put in after them: the next word typed must not join the
+    /// one that follows.
+    func testRefinedEndStopsBeforeTheSeparator() {
+        var span = DictationText(base: "🙂 left right", caret: 8).span
+        XCTAssertEqual(span.apply(refined: "new", to: "🙂 left right"), "🙂 left new right")
+        XCTAssertEqual(span.refinedEnd, 11)
     }
 
     func testEmptySpanMovesToTheEndAfterAnEditAcrossItsPlace() {

@@ -24,8 +24,11 @@ struct ReplyField: View {
     /// Its place among the fields the keyboard can go to.
     var focused: FocusState<Int?>.Binding?
     var index = 0
-    /// How tall it grows before it scrolls (iOS).
+    /// How tall it is at least, and how tall it grows before it scrolls (iOS).
+    var minHeight: CGFloat = 0
     var maxHeight: CGFloat = 180
+    /// Each new value gives it the keyboard (iOS).
+    var focusRequest = 0
     var send: () -> Void
     #if os(iOS)
     @Environment(\.isEnabled) private var isEnabled
@@ -40,8 +43,8 @@ struct ReplyField: View {
         #if os(iOS)
         // Not a TextField: a hardware Return ends its editing even when it is handled, and what is typed next is lost.
         ComposerTextView(text: $text, height: $height, placeholder: String(localized: placeholder), maxHeight: maxHeight,
-                         focusRequest: 0, isEditable: isEnabled, onKey: { _ in send() })
-            .frame(height: height)
+                         focusRequest: focusRequest, isEditable: isEnabled, onKey: { _ in send() })
+            .frame(height: max(height, minHeight))
             .padding(.horizontal, -Design.Composer.horizontalInset)       // its text starts where a TextField's does
             .padding(.vertical, -Design.Composer.textInset)
         #else

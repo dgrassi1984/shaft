@@ -18,6 +18,8 @@ private typealias SystemRepresentable = UIViewRepresentable
 @MainActor
 final class EditorText {
     fileprivate weak var anchor: SystemView?
+    /// The caret was put in it: its place counts also when a button has the keyboard.
+    var entered = false
 
     /// Shows `text` in place of `read`. False: it holds something else, a letter is being composed, or the text view is not
     /// found, so that this cannot be told: the version is asked for again (`catchUp`), and saving goes on without it.
@@ -73,13 +75,13 @@ final class EditorText {
         return true
     }
 
-    /// Where the caret is in `text`, after any selection; nil: not being written in, or it shows something else.
+    /// Where the caret is in `text`, after any selection; nil: never put there, or it shows something else.
     func caret(in text: String) -> Int? {
         guard let view = textView else { return nil }
         #if os(macOS)
-        guard view.window?.firstResponder === view, view.string.utf16.elementsEqual(text.utf16) else { return nil }
+        guard entered || view.window?.firstResponder === view, view.string.utf16.elementsEqual(text.utf16) else { return nil }
         #else
-        guard view.isFirstResponder, view.text.utf16.elementsEqual(text.utf16) else { return nil }
+        guard entered || view.isFirstResponder, view.text.utf16.elementsEqual(text.utf16) else { return nil }
         #endif
         return view.selectedRange.upperBound
     }

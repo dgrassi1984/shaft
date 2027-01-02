@@ -373,7 +373,7 @@ final class FieldDictation {
             tracked.trackFieldEdit(to: current)
             let end = tracked.end ?? current.utf16.count
             if let updated = tracked.apply(refined: refined, to: current), updated != current {
-                writeDictation(updated, to: target, caret: (end, updated.utf16.count - (current.utf16.count - end)))
+                writeDictation(updated, to: target, caret: (end, tracked.refinedEnd ?? updated.utf16.count))
             }
         }
         finishRefining(generation: mine)

@@ -58,6 +58,7 @@ struct ReturnSendsPinTests {
         #expect(page.contains("onKey: { _ in submit() }"))
         #expect(page.contains("private func submit() {\n        guard canSend else { return }"))
         #expect(page.contains("private var canSend: Bool {\n        draft.ready && "))
+        #expect(page.contains("try await Task.sleep(for: .milliseconds(600)) }\n        catch { return }\n        draft.ready = true"))
         let field = try source("Platform/TextViews.swift")
         #expect(field.contains("for command in [send, queue, ctrlQueue] { command.repeatBehavior = .nonRepeatable }"))
         #expect(field.contains("if press.phase == .down { send() }"))

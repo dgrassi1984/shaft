@@ -102,6 +102,9 @@ public struct DictationSpan: Sendable, Equatable {
     /// True while the operator has not edited the dictated span.
     public var isIntact: Bool { range != nil }
 
+    /// UTF-16 offset of the end of the refined words, once `apply(refined:to:)` put them in.
+    public private(set) var refinedEnd: Int?
+
     /// UTF-16 offset of the span's end while it is intact.
     public var end: Int? {
         range.map { lastText.prefix($0.upperBound).utf16.count }
@@ -200,6 +203,7 @@ public struct DictationSpan: Sendable, Equatable {
             var dictation = DictationText(base: current, caret: caret)
             dictation.apply(TranscriptEvent(text: refined, isFinal: true, at: 0))
             let updated = dictation.text
+            refinedEnd = dictation.end
             lastText = updated
             range = nil
             return updated
@@ -210,6 +214,7 @@ public struct DictationSpan: Sendable, Equatable {
             range = nil
             return nil
         }
+        refinedEnd = String(chars[..<currentRange.lowerBound]).utf16.count + refined.utf16.count
         chars.replaceSubrange(currentRange, with: Array(refined))
         let updated = String(chars)
         lastText = updated

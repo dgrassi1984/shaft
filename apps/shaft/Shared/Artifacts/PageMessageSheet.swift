@@ -139,6 +139,7 @@ struct PageMessageSheet: View {
                 }
                 .disabled(draft.sending || draft.finishing)
                 .onAppear { dictation.editor = editor }
+                .onChange(of: focused) { if focused { editor.entered = true } }
             if let validation {
                 Text(validation).font(.footnote).foregroundStyle(Color.danger)
             }

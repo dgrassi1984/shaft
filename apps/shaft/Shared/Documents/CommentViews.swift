@@ -531,6 +531,7 @@ struct CommentComposer: View {
     #if os(iOS)
     /// A line of the text.
     @ScaledMetric(relativeTo: .body) private var line: CGFloat = 22
+    @State private var focusRequest = 0
     #endif
 
     private var instance: String {
@@ -568,7 +569,7 @@ struct CommentComposer: View {
                 .padding(.bottom, Design.Space.s12)
             fields
             SheetFooter {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
                 sendButton.compactPrimary()
             }
             .background { sendShortcut }
@@ -595,7 +596,7 @@ struct CommentComposer: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
                 ToolbarItem(placement: .confirmationAction) { sendButton }
             }
             .background { sendShortcut }
@@ -626,7 +627,7 @@ struct CommentComposer: View {
                         .strokeBorder(focused ? Color.brand.opacity(0.8) : Color.hairline, lineWidth: focused ? 1.5 : 1)
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { focused = true }
+                .onTapGesture(perform: focus)
                 .disabled(submitted)
             if draft.editing == nil {
                 #if os(macOS)
@@ -679,9 +680,9 @@ struct CommentComposer: View {
                 }
             }
         #else
-        ReplyField(placeholder: "Your comment", text: $text, maxHeight: line * 12, send: submitIfAny)
+        ReplyField(placeholder: "Your comment", text: $text, minHeight: line * 5, maxHeight: line * 12,
+                   focusRequest: focusRequest, send: submitIfAny)
             .focused($focused)
-            .frame(maxWidth: .infinity, minHeight: line * 5, alignment: .topLeading)
         #endif
     }
 
@@ -714,7 +715,21 @@ struct CommentComposer: View {
 
     private func start() {
         if let editing = draft.editing { text = editing.text }
+        focus()
+    }
+
+    private func focus() {
         focused = true
+        #if os(iOS)
+        focusRequest += 1
+        #endif
+    }
+
+    /// Also when Send is waiting for dictation's last words: nothing goes after it.
+    private func cancel() {
+        submitted = false
+        dictation.stopNow()
+        dismiss()
     }
 
     /// The three ways it can go, side by side; a menu at accessibility sizes, where the segments would cut their words.
@@ -738,7 +753,7 @@ struct CommentComposer: View {
         guard !submitted else { return }
         submitted = true
         Task {
-            guard await dictation.finishForSend(timeout: .seconds(4)), !empty else {
+            guard await dictation.finishForSend(timeout: .seconds(4)), submitted, !empty else {
                 submitted = false
                 return
             }
