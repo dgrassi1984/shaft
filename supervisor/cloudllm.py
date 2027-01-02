@@ -354,7 +354,10 @@ def _record(instance: str, model: str, tokens_in, tokens_out, usd: float | None,
         cache, extra = ({k: v for k, v in (d or {}).items() if isinstance(v, (int, float))} for d in (cache, extra))
     plan_or_hosted = " (fallback " not in model and (planchannel.serves(head) or selfhosted.serves(head))
     if cost is None and instance.endswith("@archive") and not plan_or_hosted:       # its caps hold only if it counts
-        cost, extra = GUESS_USD, {**(extra or {}), "guessed": True}
+        if (error or "").startswith("HTTP "):                    # turned away: nothing was done, and nothing is asked for it
+            cost = 0.0
+        else:
+            cost, extra = GUESS_USD, {**(extra or {}), "guessed": True}
     if cost is not None or not plan_or_hosted:
         ledger.record_charge(cost)
     source = source or usage_source.get()

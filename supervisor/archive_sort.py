@@ -66,7 +66,7 @@ _ONE = {"n": {"type": "integer"}, "title": {"type": "string"}, "about": {"type":
 
 
 # what a model says of this very text: not that it is down, or that the request is wrong
-REFUSED = re.compile(r"cloud model refused|moderation|flagged|(usage|content) polic|content_filter|invalid_prompt", re.I)
+REFUSED = re.compile(r"cloud model refused|moderation|flagged|(usage|content) polic|content_filter", re.I)
 
 
 class Wait(Exception):
