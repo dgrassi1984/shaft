@@ -262,7 +262,8 @@ def _take_run_lock(name: str, wait: bool, kind: str = ""):
         except BlockingIOError:
             f.close()
             raise Busy(name) from None
-        if _replies_here.get(name) or not (_measuring_elsewhere(name) or alongside.elsewhere(name)
+        if _replies_here.get(name) or not (_measuring_elsewhere(name)
+                                           or alongside.elsewhere(name) and not alongside.preparing_here(name)
                                            or alongside.reserved_elsewhere(name)):
             break
         fcntl.flock(f, fcntl.LOCK_UN)
@@ -452,7 +453,7 @@ def reply_running(name: str) -> bool:
     """A queued or running reply, including the API run that may still be settling its changes. A preparation is not
     one: nobody waits for it, and it ends with the API."""
     by = busy_with(name) or ""
-    return any(not r.startswith(f"{alongside.PREPARING}-") for r in replying(name)) or by.startswith("api") and not by.startswith(PREPARING_TYPED)
+    return bool(replying(name)) or by.startswith("api") and not by.startswith(PREPARING_TYPED)
 
 
 def Reply(name: str, kind: str) -> Presence:
@@ -1826,6 +1827,8 @@ def _run_writing(name: str, root: Path, kind: str, agent_args: list[str], intera
                             raise _NotBegun
                         paused = _pause(name, root, kind, proc, held, run, broker, until=ends, preparing=preparing)
                         ends = ends + paused if ends is not None else None
+                    elif along is not None and alongside.preparing(name):
+                        along.enter(root, preparation=True)       # or not: it goes on, and the preparation gives up
             finally:
                 if take_back:
                     take_back()
@@ -3012,15 +3015,19 @@ class Turn:
         self._begin_held(stack)
         reply.served()
 
-    def try_begin_warm(self, talk_id: str, waits=lambda: False) -> None:
+    def try_begin_warm(self, talk_id: str, waits=lambda: False, yields=lambda: False) -> None:
         """Take an idle instance for a warm-up, without registering a Reply that would pause a cycle. `waits()`: whether
         to go on waiting for a busy one (a conversation the operator is having aloud already pauses its cycle, and
-        api.beside_cycle has it go on beside a typed preparation)."""
+        api.beside_cycle has it go on beside a typed preparation). `yields()`: whether a real reply came meanwhile, which
+        then has the instance instead."""
         while True:
             stack = ExitStack()
             try:
                 stack.enter_context(run_lock(self.name, wait=False, kind=f"api-warm:{talk_id}"))
-                break
+                if not yields():
+                    break
+                stack.close()
+                raise Busy(self.name)
             except Busy:
                 stack.close()
                 if not waits():
@@ -3310,7 +3317,8 @@ class Warm:
                         return Warm.ALREADY
                     key = "typed:" + self.talk_id if self.typed else self.talk_id
                     self.turn.try_begin_warm(key, lambda: not self.wanted and not self.closed
-                                             and not cancelled() and on_wait is not None and on_wait())
+                                             and not cancelled() and on_wait is not None and on_wait(),
+                                             yields=lambda: self.typed and (self.wanted > 0 or bool(replying(self.name))))
                 else:
                     self.turn.begin(on_wait)
             except Busy:

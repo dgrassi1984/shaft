@@ -745,29 +745,23 @@ def memory_short() -> bool:
                   ctypes.c_size_t(0)) == 0 and level.value > 1
 
 
-def may_prepare_beside(name: str, busy: str) -> bool:
-    """Whether what holds the instance (`busy`, busy_with's) is a cycle that goes on beside a typed reply, so that one can
-    be made ready meanwhile. Never for anything a registered reply would stop: a sleep, a measurement, a cycle on a
-    model server of its own or one whose code does not know of it."""
-    return (PREPARE_BESIDE and CYCLES_BESIDE_TYPED and busy.startswith("live ") and alongside.allowed(name)
-            and runner.knows_beside(name) and not memory_short())
-
-
 @contextlib.contextmanager
 def beside_cycle(name: str):
-    """Yields Warm.reply's `on_wait` for a typed preparation that finds a cycle at work: registered as talk, so that the
-    cycle goes on beside it as beside the reply itself (alongside.py), until the preparation is over. Registered only
-    once the instance is found busy: a process already up needs nothing of the cycle. A cycle that does not let go
-    at once is at its own checks: the preparation gives up, and the cycle loses nothing."""
+    """Yields Warm.reply's `on_wait` for a typed preparation that finds a cycle at work: it asks the cycle to go on beside
+    it (alongside.prepare), as it would beside the reply itself, until the preparation is over. Asked only once the
+    instance is found busy: a process already up needs nothing of the cycle. Only a cycle that goes on beside a typed reply
+    is asked; one that does not let go at once is at its own checks: the preparation gives up, and it loses nothing."""
     with contextlib.ExitStack() as held:
         until = None
 
         def waits() -> bool:
             nonlocal until
+            if runner.replying(name):
+                return False
             if until is None:
-                if not (busy_with(name) or "live ").startswith("live "):       # None: free by now, taken at the next try
-                    return False                                            # another run took it: that one would stop
-                held.enter_context(Reply(name, alongside.PREPARING))
+                if memory_short() or not alongside.allowed(name) or not runner.knows_beside(name):
+                    return False
+                held.enter_context(alongside.prepare(name))
                 until = time.monotonic() + PREPARE_BESIDE_WAIT_S
             return time.monotonic() < until
         yield waits
@@ -1166,7 +1160,8 @@ class Handler(BaseHTTPRequestHandler):
         elif typed and self._on_local_model(model, pick):
             why = "the local model may have to be loaded first"     # minutes, with the instance held: only for a reply
         elif typed and (runner.replying(model) or runner.settling(model).locked()
-                        or (b := busy_with(model)) and not may_prepare_beside(model, b)):
+                        or (b := busy_with(model))
+                        and not (PREPARE_BESIDE and CYCLES_BESIDE_TYPED and b.startswith("live "))):
             why = "the instance is busy"
         else:
             try:

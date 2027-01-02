@@ -298,6 +298,42 @@ class GoesOnTest(RunningCycleCase):
         t.join(30)
         self.assertEqual(self.settles, [False])
 
+    def test_a_typed_reply_made_ready_borrows_the_instance_and_the_cycle_is_settled_and_measured_as_always(self):
+        t = self.cycle()
+        self.assertTrue(until(lambda: len(self.lines()) > 3))
+        with alongside.prepare("kiln"):
+            self.assertTrue(until(lambda: alongside.active("kiln")))
+            self.assertEqual(runner.replying("kiln"), [])
+            self.assertFalse(runner.reply_running("kiln"))               # it holds no restart
+            with runner.run_lock("kiln", wait=False, kind="api-warm:typed:x"):
+                (self.root / "end").write_text("")
+                time.sleep(1.5)
+                self.assertTrue(t.is_alive())                            # it ended meanwhile: its settle waits
+                self.assertEqual(self.settles, [])
+        t.join(30)
+        self.assertNotIn("signalled", self.lines())
+        self.assertEqual((self.result["code"], self.settles), (0, [False]))
+
+    def test_a_preparation_the_cycle_cannot_go_beside_changes_nothing_for_it(self):
+        """Bug guarded (Codex review): a handoff that failed went on to the pause meant for a real reply."""
+        t = self.cycle()
+        self.assertTrue(until(lambda: len(self.lines()) > 3))
+        with mock.patch.object(alongside.Alongside, "show", return_value=False), alongside.prepare("kiln"):
+            before = len(self.lines())
+            self.assertTrue(until(lambda: len(self.lines()) > before + 8))
+            self.assertFalse(alongside.active("kiln"))
+        (self.root / "end").write_text("")
+        t.join(30)
+        self.assertNotIn("signalled", self.lines())
+        self.assertEqual(self.settles, [False])
+
+    def test_a_sleep_never_gives_way_to_a_preparation(self):
+        held = mock.Mock()
+        with alongside.prepare("kiln"):
+            self.assertFalse(alongside.Alongside("kiln", held, live=False).enter(self.root, preparation=True))
+            self.assertFalse(alongside.Alongside("kiln", held).enter(self.root))      # nor is it talk
+        held.release.assert_not_called()
+
 
 class LocalModelTest(RunningCycleCase):
     server = "127.0.0.1:8780"

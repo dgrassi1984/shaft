@@ -870,7 +870,7 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
             while not over.wait(0.02):
                 if along.on:
                     along.come_back()
-                elif goes_beside and runner.replying(self.name) and along.enter(self.root):
+                elif goes_beside and alongside.preparing(self.name) and along.enter(self.root, preparation=True):
                     went.append(runner.replying(self.name))
         t = threading.Thread(target=loop)
         t.start()
@@ -891,8 +891,8 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
         self.code["shaft/talk.py"] += runner.TYPED_PREPARE
         with self.cycle() as went:
             self.assertEqual(self.typed_prepare(), {"warming": True})
-            self.assertEqual(len(went), 1)
-            self.assertFalse(runner.replying(self.name))
+            self.assertEqual(went, [[]])                # no reply was registered: nothing else was told to make way
+            self.assertFalse(alongside.preparing(self.name))
             self.assertTrue(wait_for(lambda: not alongside.active(self.name)))
             self.assertRegex(runner.busy_with(self.name), "^live since")
             self.assertIn("already", self.typed_prepare()["why"])       # still up: the cycle is left alone
@@ -916,16 +916,22 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
         self.code["shaft/talk.py"] += runner.TYPED_PREPARE
         with self.cycle(goes_beside=False), mock.patch.object(api, "PREPARE_BESIDE_WAIT_S", 0.3):
             self.assertIn("busy", self.typed_prepare()["why"])
-            self.assertFalse(runner.replying(self.name))
+            self.assertFalse(alongside.preparing(self.name))
             self.assertRegex(runner.busy_with(self.name), "^live since")
         self.assertFalse(self.launched)
 
-    def test_a_preparation_beside_a_cycle_holds_no_restart(self):
-        with runner.Reply(self.name, alongside.PREPARING):
-            self.assertTrue(alongside.TALKING in runner.replying(self.name)[0])
-            self.assertFalse(runner.reply_running(self.name))
-            with runner.Reply(self.name, "api"):
-                self.assertTrue(runner.reply_running(self.name))
+    def test_a_real_reply_that_comes_while_the_cycle_lets_go_has_the_instance(self):
+        """Bug guarded (Codex review): the preparation took the lock the reply was waiting for, and started its process."""
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        enter = alongside.Alongside.enter
+        with self.cycle(), contextlib.ExitStack() as came:
+            def let_go(along, *a, **k):
+                if went := enter(along, *a, **k):
+                    came.enter_context(runner.Reply(self.name, "api"))
+                return went
+            with mock.patch.object(alongside.Alongside, "enter", let_go):
+                self.assertIn("busy", self.typed_prepare()["why"])
+        self.assertFalse(self.launched)
 
     def test_repeated_typed_prepare_refreshes_idle_without_another_request_or_a_talk(self):
         self.code["shaft/talk.py"] += runner.TYPED_PREPARE
