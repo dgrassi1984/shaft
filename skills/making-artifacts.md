@@ -78,8 +78,11 @@ The widget shows my change within about 30 minutes, when the iPhone allows it.
 
 The operator can tick an open item in the widget when it comes from my page's own checkboxes. SHAFT presses the same
 checkbox, so the page must save each tick with `SHAFT.state` within about a second and show the saved ticks when it
-opens. Each item needs its own name. A list from `SHAFT.widget`, a tick that asks for confirmation and a tick that calls
-`SHAFT.propose` cannot be ticked there.
+opens. Each item needs its own name. A tick that asks for confirmation or calls `SHAFT.propose` cannot be made there.
+
+For a page that lists Apple Reminders, I publish each item with the reminder's id and its exact title:
+`SHAFT.widget({items: [{text: "Milk", reminder: "1A2B3C4D"}]})`. A tick in the widget then completes it in Apple
+Reminders, in the lists I was granted. Other items from `SHAFT.widget` and repeating reminders cannot be ticked there.
 
 ## Letting the operator ask me from the page
 
