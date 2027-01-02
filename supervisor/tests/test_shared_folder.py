@@ -221,8 +221,19 @@ class SettingsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 core.add_shared_folder("shaft", bad[0], write=True)
             self.assertNotIn(".ssh", core.shared_writable("shaft"))
+
+    def test_outside_the_home_only_named_places_are_written(self):
+        """/etc is /private/etc: a list of the first names to refuse let it through (2027-01-02)."""
+        for refused in ("/", "/etc", "/private", "/private/etc", "/private/etc/pam.d", "/private/var", "/var/db", "/tmp", "/private/tmp",
+                        "/cores", "/Volumes", "/Users", "/Library/LaunchDaemons", "/System", "/usr/local/bin", "/opt/homebrew", "/dev"):
+            with self.subTest(refused), self.assertRaises(ValueError) as e:
+                core.check_shared_write(core._on_disk(refused))
+            self.assertIn("can only be shared read-only", str(e.exception))
         with self.assertRaises(ValueError):
-            core.check_shared_write(Path("/Library/LaunchDaemons"))
+            core.check_shared_write(core._on_disk(tempfile.gettempdir()))      # itself: every program's temporary files
+        for allowed in ("/Volumes/Disk", "/Volumes/Disk/Work", "/Users/Shared/Work", str(self.folder)):
+            with self.subTest(allowed):
+                core.check_shared_write(core._on_disk(allowed))
 
     def test_a_folder_that_holds_what_programs_obey_is_not_written(self):
         """Denying writes on `.git` alone let an instance move the project out to its own folder, change .git/config and

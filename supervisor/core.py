@@ -1210,7 +1210,15 @@ def check_shared_folder(folder: Path | str) -> Path:
 
 
 # Where a file written is a program this Mac runs by itself, or a setting of one: outside the sandbox, as the operator.
-_RUN_BY_THE_MAC = ("Applications", "Library", "System", "bin", "opt", "sbin", "usr")
+_RUN_BY_THE_MAC = ("Applications", "Library", "bin")      # in the home
+
+
+def _outside_home_writable(path: Path) -> bool:
+    """Outside the home the places are named that may be written in, since the rest is the system's (/etc is
+    /private/etc): a folder in /Users, one disk in /Volumes but not all of them, and one in this user's temporary folder."""
+    if path.parts[1:2] in (("Users",), ("Volumes",)):
+        return len(path.parts) > 2
+    return _on_disk(tempfile.gettempdir()) in path.parents
 
 
 def _cloud_drive(parts: tuple) -> bool:
@@ -1270,9 +1278,12 @@ def check_shared_write(path: Path) -> None:
     ~/Library but its cloud drives, the system's own, and any that holds one of OBEYED_NAMES. They may still be shared
     read-only. Checked when the operator allows it and again when each run or reply starts."""
     home = _on_disk(HOME)
-    parts = path.relative_to(home).parts if path.is_relative_to(home) else path.parts[1:]
-    drive = path.is_relative_to(home) and _cloud_drive(parts)
-    if any(p.startswith(".") for p in parts) or parts[:1] and parts[0] in _RUN_BY_THE_MAC and not drive:
+    if path.is_relative_to(home):
+        parts = path.relative_to(home).parts
+        closed = parts[:1] and parts[0] in _RUN_BY_THE_MAC and not _cloud_drive(parts)
+    else:
+        parts, closed = path.parts[1:], not _outside_home_writable(path)
+    if closed or any(p.startswith(".") for p in parts):
         raise ValueError(f"{path} can only be shared read-only: this Mac or its programs run or obey files kept there")
     if path.is_dir() and (why := _obeyed_inside(path)):
         raise ValueError(f"{path} can only be shared read-only: {why}")

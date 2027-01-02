@@ -187,7 +187,9 @@ With write access an instance can change, add, move and delete whatever is in th
 
 Some folders can only be shared read-only, because this Mac or its programs run or obey the files in them: hidden
 folders (`.ssh`, `.config`), `~/Library` except its cloud drives (Apple's own iCloud folders other than iCloud Drive,
-such as Shortcuts, stay read-only), `~/Applications`, `~/bin` and the system's folders.
+such as Shortcuts, stay read-only), `~/Applications` and `~/bin`. Outside your home only a folder in `/Users`, an external disk or
+a folder on it, and a folder in your own temporary folder can be shared for writing. Everything else, such as `/etc`,
+`/private/var`, `/tmp` and `/Volumes` as a whole, belongs to the system.
 
 So can a folder that holds, at any depth, `.git`, `.hg`, `.svn`, `.envrc`, `.vscode`, `.claude`, `.mcp.json`, `.cursor`,
 `.idea` or `.husky`: a git hook written there, for example, would run as you at your next git command. SHAFT looks
