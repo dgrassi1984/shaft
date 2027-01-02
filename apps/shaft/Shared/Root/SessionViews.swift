@@ -483,6 +483,9 @@ struct InstancesList: View {
     @Environment(InstancesStore.self) private var store
     @Environment(ContactsStore.self) private var contactsStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    @Environment(\.appUpdates) private var appUpdates
+    #endif
     @AppStorage(SidebarDisclosure.key) private var expanded = ""
     @AppStorage(ThreadGroupFolding.key) private var foldedRaw = ""
     @AppStorage(SidebarSections.storageKey) private var hiddenRaw = ""
@@ -575,6 +578,9 @@ struct InstancesList: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 HeartbeatFooter(sidebarVisible: sidebarVisible)
+                #if os(macOS)
+                if let appUpdates { AppUpdateFooter(updates: appUpdates) }
+                #endif
                 WhatsNewFooter { whatsNew = true }
             }
         }

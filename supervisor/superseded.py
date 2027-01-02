@@ -128,8 +128,10 @@ def _entries(name: str, as_of: datetime | None) -> list[dict]:
     for chat in web_chat._all_chats(name):
         if chat.get("kind") == web_chat.FROM:       # where he answers what the instance sent outside any thread
             feed = chat["id"]
-        for t in [*(chat.get("turns") or []), *({"role": "user", **q} for q in chat.get("queued") or [])]:
-            if is_his(t):   # sent_at: one that waited in the queue was written before its turn began
+        for t in [*(chat.get("turns") or []), *({"role": "user", **web_chat.queued_whole(chat, q)} for q in chat.get("queued") or [])]:
+            if is_his(t):
+                t = web_chat.whole(t)
+                # sent_at: one that waited in the queue was written before its turn began
                 put(True, t.get("sent_at") or t.get("ts"), chat["id"], lines(t["shown"], False), lines(t["shown"], True),
                     t.get("edited"))
             elif t.get("role") == "assistant" and not t.get("retried"):     # aloud: only what he heard of it

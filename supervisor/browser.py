@@ -36,6 +36,13 @@ def version() -> str | None:
         return None
 
 
+def headless() -> Path | None:
+    """The shared install's headless Chromium, or None (page_draw.py runs it)."""
+    if not version():
+        return None
+    return next(iter(sorted(BROWSERS.glob("chromium_headless_shell-*/*/chrome-headless-shell"))), None)
+
+
 def profile(root: Path) -> Path:
     return Path(root) / PROFILE
 

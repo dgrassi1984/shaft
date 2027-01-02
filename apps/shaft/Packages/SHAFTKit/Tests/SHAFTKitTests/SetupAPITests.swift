@@ -139,30 +139,58 @@ struct SetupAPITests {
         #expect(requests[1].timeout < 900)
     }
 
+    @Test(arguments: [false, true])
+    func folderGrantSendsTheSpecifiedMode(writable: Bool) async throws {
+        let server = StubServer { _ in .json(200, Self.fixture("access")) }
+        _ = try await server.client.grantAccess("example", .folder("/srv/Notes", writable: writable))
+        var body = try #require(server.requests.first?.json)
+        let sentMode = body.removeValue(forKey: "writable") as? Bool
+        #expect(sentMode == writable)
+        #expect(body as? [String: String] == ["grant": "folder", "action": "grant", "what": "/srv/Notes"])
+    }
+
     @Test func accessDecodesSharedFoldersInGrantOrderAndAcceptsOlderServers() throws {
+        let reason = "This folder is read-only because it contains the symbolic link old-notes."
+        let reasonField = #", "read_only_because": "\#(reason)""#
         let current = """
-            {"instance": "example", "folder": "/Users/ada/Notes",
-             "folders": [{"label": "notes", "path": "/Users/ada/Notes"},
-                         {"label": "archive", "path": "/Users/ada/Archive"}],
+            {"instance": "example", "folder": "/srv/Notes", "folders_writable": true,
+             "folders": [{"label": "notes", "path": "/srv/Notes", "write": true\(reasonField)},
+                         {"label": "archive", "path": "/srv/Archive", "write": false}],
+             "granted": {"label": "notes", "path": "/srv/Notes", "write": true\(reasonField)},
              "browser": {"run": false}, "web_search": false, "telegram": false,
              "mail": [], "calendar": [], "drive": [], "chat": [], "google_accounts": []}
             """
         let legacy = """
-            {"instance": "example", "folder": "/Users/ada/Notes",
+            {"instance": "example", "folder": "/srv/Notes",
              "browser": {"run": false}, "web_search": false, "telegram": false,
              "mail": [], "calendar": [], "drive": [], "chat": [], "google_accounts": []}
             """
         let decoder = SHAFTJSON.decoder()
         let access = try decoder.decode(AccessResponse.self, from: Data(current.utf8))
+        #expect(access.foldersWritable == true)
         #expect(access.folders == [
-            .init(label: "notes", path: "/Users/ada/Notes"),
-            .init(label: "archive", path: "/Users/ada/Archive")
+            .init(label: "notes", path: "/srv/Notes", write: true, readOnlyBecause: reason),
+            .init(label: "archive", path: "/srv/Archive", write: false)
         ])
-        #expect(access.folder == "/Users/ada/Notes")
+        #expect(access.granted == access.folders?.first)
+        #expect(access.folder == "/srv/Notes")
+
+        let beforeModes = current.replacingOccurrences(of: #", "folders_writable": true"#, with: "")
+            .replacingOccurrences(of: reasonField, with: "")
+            .replacingOccurrences(of: #", "write": true"#, with: "")
+            .replacingOccurrences(of: #", "write": false"#, with: "")
+        let readOnly = try decoder.decode(AccessResponse.self, from: Data(beforeModes.utf8))
+        #expect(readOnly.foldersWritable == nil)
+        #expect(readOnly.folders == [
+            .init(label: "notes", path: "/srv/Notes"),
+            .init(label: "archive", path: "/srv/Archive")
+        ])
+        #expect(readOnly.granted == readOnly.folders?.first)
+
         let oldAccess = try decoder.decode(AccessResponse.self, from: Data(legacy.utf8))
         #expect(oldAccess.folders == nil)
         #expect(oldAccess.messengers == nil)
-        #expect(oldAccess.folder == "/Users/ada/Notes")
+        #expect(oldAccess.folder == "/srv/Notes")
     }
 
     @Test func remarkableDecodesOptionalAccessAndBothStatusShapes() async throws {

@@ -1465,6 +1465,8 @@ def setup(base: Path, port: int):
                     code = settings_mod.command(args[1], items, expect, unset, from_web=from_web)
             return code == 0 and not (out and out[-1].startswith("refused")), out[-1] if out else ""
         if verb == "share" and len(args) in (3, 4):        # the real check and setting, on this folder
+            write = {"--write": True, "--read-only": False}.get(args[2])
+            args = [a for a in args if a not in ("--write", "--read-only")]
             name = args[1]
             if name not in names():
                 return False, f"no instance named {name!r}"
@@ -1472,11 +1474,11 @@ def setup(base: Path, port: int):
                 if args[2] == "off":
                     core.remove_shared_folder(name, args[3] if len(args) == 4 else None)
                 else:
-                    core.add_shared_folder(name, args[2])
+                    core.add_shared_folder(name, args[2], write)
             except ValueError as e:
                 return False, str(e)
             held = core.shared_folders(name)
-            return True, "; ".join(f"{name} may read {p} as shared/{label}/ (read-only)" for label, p in held.items()) \
+            return True, "; ".join(f"{name} may read {p} as shared/{label}/" for label, p in held.items()) \
                 or f"{name} has no shared folder"
         if verb == "kill" and len(args) >= 2:              # nothing runs in a fixture: pause, as `shaft kill` does
             if args[1] not in names():

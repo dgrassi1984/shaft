@@ -3088,6 +3088,8 @@ def artifact_state(n: str, method: str, query: dict, data: dict) -> dict:
                     apns.refresh_widgets()
             else:
                 text = artifacts.set_state(n, s, key, data.get("json"), remove=op == "remove")
+                if artifacts.widget_reads(n, s):
+                    apns.refresh_widgets()
     except artifacts.Missing as e:
         raise Refusal(404, "not_found", str(e)) from None
     except artifacts.Invalid as e:
@@ -3098,7 +3100,7 @@ def artifact_state(n: str, method: str, query: dict, data: dict) -> dict:
 
 
 def _widget(req: Request, instance: str) -> Response:
-    from . import artifacts, docs, web_md
+    from . import artifacts, docs, page_draw, web_md
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query, keep_blank_values=True)
     if len(query) != 1 or not query.keys() <= {"slug", "path"} or len(next(iter(query.values()))) != 1:
         raise Refusal(400, "bad_request", "Send exactly one slug or path.")
@@ -3120,7 +3122,13 @@ def _widget(req: Request, instance: str) -> Response:
         if found is None:
             raise Refusal(404, "gone", gone)
         title = found["title"]
-        summary, mtime, problem = artifacts.widget(instance, target, markdown=found.get("source") == artifacts.TEXT)
+        try:
+            summary, mtime, problem, reason = artifacts.widget(instance, target, found)
+        except page_draw.NotDrawn as e:
+            core.log(f"[{instance}] widget: {target} could not be read: {e}")
+            raise Refusal(503, "not_drawn", f"The page could not be read: {e}.") from None
+        except artifacts.Refused as e:
+            raise Refusal(409, "refused", str(e)) from None
     else:
         kind = "document"
         for again in (True, False):
@@ -3135,12 +3143,14 @@ def _widget(req: Request, instance: str) -> Response:
         title, mtime = docs.shown_title(instance, target), info[2] / 1e9
         summary = web_md.widget_summary(source) if source is not None else {}
         problem = "The document is too big to show." if digest == "too-big" else ""
+        reason = "" if problem or summary.get("text") or "items" in summary else "empty"
     items = summary.get("items")
     open_items = [item["text"] for item in items or [] if not item.get("done", False)]
+    done_items = [item["text"] for item in items or [] if item.get("done", False)]
     return _json(200, {"kind": kind, "title": title, "text": summary.get("text", ""), "items": open_items[:12],
-                       "open": len(open_items) if items is not None else None,
-                       "done": len(items) - len(open_items) if items is not None else None,
-                       "updated": stamp(mtime), "problem": problem})
+                       "done_items": done_items[:12], "open": len(open_items) if items is not None else None,
+                       "done": len(done_items) if items is not None else None,
+                       "updated": stamp(mtime), "problem": problem, "reason": reason})
 
 
 def artifact_message(n: str, login: str, data: dict, surface: dict) -> dict:
@@ -4800,7 +4810,7 @@ def _setup_hello(req: Request, n: str) -> Response:
 
 
 # -- access (§18.6) ---------------------------------------------------------------------------------------------------
-GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
+GRANT_FIELDS = {"folder": {"what", "writable"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "mail_watch": {"alias", "what"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "docs": {"alias", "what"}, "chat": {"alias", "writable", "signed"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
@@ -4829,10 +4839,15 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
                                           "(writable, all and signed are true or false).")
     if grant == "folder":
         if action == "revoke":   # one folder (what: its path or shared/ label), or every one
+            if "writable" in data:
+                raise Refusal(400, "bad_request", "to take back writing alone, grant the folder with writable: false.")
             return [["share", n, "off", *([_text(data, "what", 4096)] if "what" in data else [])]]
         if (what := _text(data, "what", 4096)) == "off":   # the CLI's word for removing every folder, never a grant
             raise Refusal(400, "bad_request", "what is a folder's path (\"off\" is not one).")
-        return [["share", n, what]]
+        if what.startswith("-"):   # a path, never one of the verb's options
+            raise Refusal(400, "bad_request", "what is a folder's path.")
+        mode = [] if "writable" not in data else ["--write"] if data["writable"] else ["--read-only"]
+        return [["share", n, *mode, what]]
     if grant == "archive":   # one section (what: its id), or (all: true) every one, later ones too. everything: the operator
         # was shown that it has the documents of every instance that enter by themselves, those of later instances too
         every = data.get("all") is True
@@ -5000,7 +5015,7 @@ def _set_access(req: Request, n: str) -> Response:
         # message (shared/<label>/), never a guess from the list, which another device's grant may have grown meanwhile
         path = str(core.check_shared_folder(data["what"]))
         label = next((lbl for lbl, held in core.shared_folders(n).items() if str(held) == path), None)
-        answer["granted"] = {"label": label, "path": path} if label else None
+        answer["granted"] = {"label": label, "path": path, "write": label in core.shared_writable(n)} if label else None
     return _json(200, answer)
 
 

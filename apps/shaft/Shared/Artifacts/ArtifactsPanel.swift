@@ -903,6 +903,7 @@ struct ArtifactPageView: View {
 
     private struct PageChange {
         let editedText: String?
+        var wordsMissing = false
     }
     @State private var versionsSupported = false
     @State private var googleSupported = false
@@ -1012,11 +1013,24 @@ struct ArtifactPageView: View {
 
     private func closePageMessage(_ draft: PageMessageDraft, changed: Bool = false) {
         guard pageDraft === draft, !draft.sending else { return }
-        if changed {
-            pendingPageChange = PageChange(editedText: draft.edited ? draft.text : nil)
-        }
+        if changed, draft.closing { return }
+        draft.finishing = false
         draft.proposal.finish(sent: false)
-        pageDraft = nil
+        guard changed, draft.dictation.hasPendingAudio else {
+            if changed { pendingPageChange = PageChange(editedText: draft.edited ? draft.text : nil) }
+            pageDraft = nil
+            return
+        }
+        // He is dictating: what he said last goes into the text he can copy.
+        draft.closing = true
+        Task {
+            let finished = await draft.dictation.finishForSend(timeout: .seconds(4))
+            guard pageDraft === draft else { return }           // closed by him meanwhile
+            draft.dictation.dismissProblem()                    // the alert below says it
+            pendingPageChange = PageChange(editedText: draft.edited ? draft.text : nil,
+                                           wordsMissing: !finished || !draft.dictation.wroteWords)
+            pageDraft = nil
+        }
     }
 
     private func pageDidChange() {
@@ -1217,6 +1231,8 @@ struct ArtifactPageView: View {
                 Button(String(localized: "Copy My Text", table: "PageMessage")) { Clipboard.copy(text) }
             }
             Button("Done", role: .cancel) {}
+        } message: { change in
+            if change.wordsMissing { Text("The last words you dictated may be missing.", tableName: "PageMessage") }
         }
         .sheet(isPresented: $showingHistory) {
             if let page, let rules {
