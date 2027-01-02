@@ -46,6 +46,9 @@ final class ReadAloudRequests {
         voiceOwners.remove(ObjectIdentifier(owner))
     }
 
+    /// Talk is open in some chat.
+    var voiceOpen: Bool { !voiceOwners.isEmpty }
+
     /// The last voice assignment for this instance and language.
     private func identifier(_ client: APIClient, _ instance: String, _ language: VoiceLanguage) -> String? {
         client.cachedVoice(instance, language: language)?.identifier

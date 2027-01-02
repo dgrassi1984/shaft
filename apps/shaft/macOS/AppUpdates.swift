@@ -3,28 +3,30 @@ import Foundation
 import Sparkle
 import SwiftUI
 
-/// The Mac app's self-update (Sparkle), for the Developer ID download only. Started only when `UpdateFeed` allows it:
-/// once a day it asks the feed for the newest version (Info.plist: no prompt first, no system profile), shows
-/// Sparkle's own dialog when there is one, and installs only when the user says so. Checking by hand is the app
-/// menu's "Check for Updates…"; Settings turns the daily check off. A check that fails on its own (offline, the feed
-/// unreachable) shows nothing; one asked for by hand says what went wrong.
+/// The Developer ID app checks hourly when enabled and offers scheduled updates in the sidebar,
+/// with Sparkle's dialog too when the app was just opened or the Mac has been idle, unless the operator is speaking.
+/// The app menu checks by hand. Sparkle handles the dialog and installs only when the operator chooses.
 @MainActor
-final class AppUpdates: ObservableObject {
+final class AppUpdates: NSObject, ObservableObject, @preconcurrency SPUStandardUserDriverDelegate,
+                        SPUUpdaterDelegate {
     let feed: UpdateFeed
-    /// Sparkle can start a check now (none is running).
+    /// Sparkle can start a check or bring its current update into focus.
     @Published private(set) var canCheck = false
     @Published private(set) var automaticallyChecks = false
-    private let controller: SPUStandardUpdaterController?
+    @Published private(set) var ready: String?
+    /// The operator is speaking to the Mac (Talk, dictation, Co-work, a meeting being recorded): no keys are touched
+    /// then, which Sparkle takes for an idle Mac.
+    var speaking: @MainActor () -> Bool = { false }
+    private var controller: SPUStandardUpdaterController?
+    private var reminder = UpdateReminder()
     private var watching: Set<AnyCancellable> = []
 
     init(info: [String: Any]? = Bundle.main.infoDictionary) {
         feed = UpdateFeed.availability(info: info)
-        guard case .on = feed else {
-            controller = nil
-            return
-        }
-        let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil,
-                                                      userDriverDelegate: nil)
+        super.init()
+        guard case .on = feed else { return }
+        let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self,
+                                                      userDriverDelegate: self)
         self.controller = controller
         controller.updater.publisher(for: \.canCheckForUpdates)
             .receive(on: DispatchQueue.main)
@@ -34,6 +36,7 @@ final class AppUpdates: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] on in self?.automaticallyChecks = on }
             .store(in: &watching)
+        controller.startUpdater()
     }
 
     /// The build updates itself (the menu item and the Settings rows act).
@@ -45,6 +48,43 @@ final class AppUpdates: ObservableObject {
 
     func setAutomaticallyChecks(_ on: Bool) {
         controller?.updater.automaticallyChecksForUpdates = on
+    }
+
+    var supportsGentleScheduledUpdateReminders: Bool { true }
+
+    func standardUserDriverShouldHandleShowingScheduledUpdate(_ update: SUAppcastItem,
+                                                             andInImmediateFocus immediateFocus: Bool) -> Bool {
+        UpdateReminder.opensDialog(immediateFocus: immediateFocus, speaking: speaking())
+    }
+
+    func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem,
+                                                   state: SPUUserUpdateState) {
+        reminder.found(update.displayVersionString, userInitiated: state.userInitiated)
+        if ready != reminder.ready { ready = reminder.ready }
+    }
+
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate update: SUAppcastItem,
+                 state: SPUUserUpdateState) {
+        // Choosing Install starts the download. Wait until Sparkle reaches installation.
+        switch choice {
+        case .skip: reminder.record(.skip)
+        case .dismiss: reminder.record(.dismiss)
+        case .install: break
+        @unknown default: break
+        }
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
+        reminder.record(.install)
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: any Error) {
+        reminder.foundNothing()
+    }
+
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        reminder.finish(successfully: error == nil)
+        if ready != reminder.ready { ready = reminder.ready }
     }
 }
 
@@ -65,7 +105,7 @@ struct CheckForUpdatesCommand: View {
     }
 }
 
-/// Settings' updates rows: the daily check and Check Now, or why this build has neither.
+/// Settings' updates rows: the automatic check and Check Now, or why this build has neither.
 struct AppUpdatesRows: View {
     @ObservedObject var updates: AppUpdates
 
@@ -81,7 +121,32 @@ struct AppUpdatesRows: View {
     }
 }
 
+struct AppUpdateFooter: View {
+    @ObservedObject var updates: AppUpdates
+
+    var body: some View {
+        if let version = updates.ready {
+            VStack(spacing: 0) {
+                Divider().overlay(Color.hairline)
+                Button(action: updates.checkNow) {
+                    Label("Update to \(version)", systemImage: "arrow.down.circle")
+                        .font(.callout)
+                        .foregroundStyle(Color.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Design.Space.s16)
+                        .padding(.vertical, Design.Space.s12)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!updates.canCheck)
+                .accessibilityHint("Opens the app update dialog")
+            }
+            .background(Color.elevated)
+        }
+    }
+}
+
 extension EnvironmentValues {
-    /// The app's updater, for Settings' updates rows (absent outside the Mac app's windows: no rows).
+    /// The app's updater for the sidebar and Settings.
     @Entry var appUpdates: AppUpdates? = nil
 }

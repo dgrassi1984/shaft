@@ -103,8 +103,9 @@ The Mac app installs and runs SHAFT for you. Its download is a Developer ID sign
 attached to the [releases](https://github.com/dgrassi1984/shaft/releases) cut after the Mac app's installer landed;
 until a release carries one, use the [terminal quickstart](#quickstart-cloud-only) below, or build the app yourself
 ([native apps](apps/shaft/README.md)).
-The downloaded app checks for updates once a day and installs them when you click Install;
-Settings lets you turn the check off.
+The downloaded app checks for updates hourly. When an update is available, **Update to `<version>`** appears above
+**What's new** in the sidebar. Open it to review the update and choose whether to install it. Settings lets you turn
+automatic checks off.
 
 1. Download `SHAFT-<version>.dmg` from a release that has one, open it and drag SHAFT to Applications. Without
    administrator rights, put it in the Applications folder of your home folder instead (`~/Applications`; create it
