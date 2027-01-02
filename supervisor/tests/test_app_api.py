@@ -2746,6 +2746,15 @@ class DocsTest(AppTest):
         post("label", {"id": a, "add": [{"kind": "x", "name": "y"}]}, 409, "refused")
         post("label", {"id": a, "add": [{"kind": "tag"}]}, 400, "bad_request")
         post("label", {"id": "doc_x", "add": [tag]}, 404, "not_found")
+        post("label", {"id": a, "add": [{"kind": "topic", "name": "Home"}]})
+        self.assertEqual(post("label", {"id": a, "add": [{"kind": "topic", "name": "Travel"}]}),
+                         {"labels": [{"kind": "topic", "name": "Travel", "by": "operator"}]})
+        post("working", {"id": a, "working": True})
+        post("working", {"id": a, "working": "yes"}, 400, "bad_request")
+        post("working", {"id": "doc_x", "working": True}, 404, "not_found")
+        for shown in (self.get(f"/app/v1/archive/doc?id={a}"), next(d for d in self.get("/app/v1/archive")["documents"] if d["id"] == a)):
+            self.assertEqual([shown[k] for k in ("shown_title", "about", "working", "sorted")], ["Plan", None, True, False])
+        self.assertEqual(set(self.get("/app/v1/archive/intake")["sorting"]), {"waiting", "held"})
         sha = self.get(f"/app/v1/archive/doc?id={b}")["sha"]
         quote = {"exact": "roof is red", "prefix": "the ", "suffix": "", "start": 4}
         cite = {"id": a, "to": b, "kind": "cites", "anchor": quote}

@@ -2138,10 +2138,10 @@ answers `404 not_found`.
 Every route answers `503 archive_unavailable` when the archive cannot be opened or written, with what to do.
 
 **`GET /app/v1/archive`** → `{"documents": [document], "sections": [{id, title, instance, own, private, readers}], "folders": {"<n>": [path]},
-"backup": {at, kept, bytes}, "can_lead": true, "can_share": true, "can_label": true, "can_leave_out": true, "readers": [{instance, level, everything}]}`, with documents last changed first.
+"backup": {at, kept, bytes}, "can_lead": true, "can_share": true, "can_label": true, "can_leave_out": true, "can_sort": true, "readers": [{instance, level, everything}]}`, with documents last changed first.
 Offer `lead` and its companions when `can_lead` is true, and section and access changes when `can_share` is true.
 Offer labels, links, citations and the search in the text when `can_label` is true, and the intake below when
-`can_leave_out` is true. An older server may omit these flags. A section's `own` is true when the operator made it. Its `instance` is null
+`can_leave_out` is true, and topics, `working` and what goes with them when `can_sort` is true. An older server may omit these flags. A section's `own` is true when the operator made it. Its `instance` is null
 if it has no instance or that instance is gone. Its `readers` are `[{instance, level, via}]`, where `via` is `section`
 or `all` and `level` is the stronger grant if both apply. A tie shows `section`. The top-level `readers` have a grant
 for the whole archive, including sections made later. Their `everything` is false when that grant leaves out the
@@ -2167,7 +2167,11 @@ A `document`:
 | `leads` | bool | the archive's version counts, and the file is the instance's copy |
 | `waiting` | list | `{id, at, why, reason, by, by_can_read}`: texts for the operator to take or discard. `by` names the contributing instance, or is empty for the document's own instance. `by_can_read` false: that instance may no longer read the document, so say it beside the text. `why` is readable text. `reason` is a key to say it in the app's own language: `conflict`, `costly`, `long`, `long_together`, `empty`, `not_text`, `older`, `alone`, `stopped`, `late`, `deleted`, `restored`, `unwritten`, `first`, `before`, `asks`, `follows`. They are in no backup and no export |
 | `trashed` | str or null | since when it is in the trash. Show these apart |
-| `labels` | list | `{kind, name, by}`: `kind` is `collection`, `tag`, `person` or `date` (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`). Two names that differ only in upper and lower case are one label. `by` is `operator` or an instance |
+| `shown_title` | str | to show: the name the operator gave it, else a readable one the archive gave it, else its file's name as words |
+| `about` | str or null | one sentence on what it says |
+| `working` | bool | a working note of its instance (logs, state, plans of its own work): show these apart |
+| `sorted` | bool | false while it waits for its topic |
+| `labels` | list | `{kind, name, by}`: `kind` is `topic` (one at most), `collection`, `tag`, `person` or `date` (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`). Two names that differ only in upper and lower case are one label. `by` is `operator`, an instance, or `@auto` for what the archive put on by itself |
 | `added`, `at` | str | when it entered; when its last version was made |
 | `by` | str | who made the last version: `operator` or an instance name |
 | `sha`, `bytes`, `versions`, `open_comments` | | of the last version; how many versions; how many open threads |
@@ -2192,7 +2196,8 @@ how far the documents that enter by themselves are. `documents` is how many file
 `failed`, and `text` then says what went wrong, or `doubt`: under a new name it may be a document that is out, and `of` says
 how that one is (`left_out`, `deleted` or `trash`; `moved`: it is in the archive, outside the instance's own section, and its file is gone).
 The operator decides: letting that `document` in with `"out": false`
-ends the doubt, and leaving it out keeps it out. `left_out`: `[{kind, path}]`, what the operator left out. `on` is false until
+ends the doubt, and leaving it out keeps it out. Beside `instances`, `"sorting": {"waiting": int, "held": [{instance, why}]}`:
+how many documents have no topic yet, and the instances whose model cannot be asked now, with the reason as readable text. `left_out`: `[{kind, path}]`, what the operator left out. `on` is false until
 the first one enters.
 **`POST /app/v1/archive/intake`** `{"instance", "kind": "folder" or "document", "path", "out": bool, "trash": bool}` → the same with
 `trashed`: int. Leave a folder (`""` is the whole instance) or a document out, or let it in again. What is in stays there, or
@@ -2238,6 +2243,9 @@ passages (none when only the title has the words). `q` has 1 to 200 characters.
 
 **`POST /app/v1/archive/label`** `{"id", "add": [{kind, name}], "remove": [{kind, name}]}` → `{"labels"}`, the document's
 labels afterwards. All or nothing. A document has at most 50 of a kind, and a name 1 to 80 characters on one line.
+Adding a `topic` takes the place of the one there. What the operator adds or takes off of a kind stops the archive from
+changing that kind on that document by itself.
+**`POST /app/v1/archive/working`** `{"id", "working": bool}` → `{"said"}`: whether it is a working note. It stays so.
 **`POST /app/v1/archive/label/rename`** `{"kind", "name", "to"}` → `{"changed": int}`, on every document that has it. An
 existing name joins the two. `"to": null` takes it off them all. A date is changed on each document (`409 refused`).
 What the operator takes off a document no instance puts back.

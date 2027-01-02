@@ -36,7 +36,7 @@ from pathlib import Path
 
 from . import archive_folder, core, docs
 
-SCHEMA = 3                         # 1 until the first label or link, 2 until documents enter by themselves
+SCHEMA = 4                         # 1 until the first label or link, 2 until documents enter by themselves, 3 until one has a topic
 KEEP_FREE = 10 * 10 ** 9            # what an export leaves on SHAFT's own disk
 DAILY, WEEKLY = 7, 4               # backups kept: the last of each of 7 days, and of each of 4 weeks
 BACKUP_HOUR = 3
@@ -87,7 +87,13 @@ _INTAKE = (
     """CREATE TABLE left_out (generation TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, at TEXT NOT NULL,
        of TEXT NOT NULL DEFAULT '', PRIMARY KEY (generation, kind, path))""",
 )
-_LATER = {2: _ABOUT, 3: _INTAKE}
+# What a document was sorted as (archive_sort.py). Since 4. sha: of the version read; rules: of archive_sort.RULES, 0 while
+# it is still to sort; tries: in vain; fixed: the operator said whether it is a working note
+_SORTING = (
+    """CREATE TABLE sorting (doc TEXT PRIMARY KEY REFERENCES document(id), sha TEXT, rules INTEGER NOT NULL, tries INTEGER NOT NULL,
+       title TEXT NOT NULL, about TEXT NOT NULL, working INTEGER NOT NULL, fixed INTEGER NOT NULL, at TEXT NOT NULL)""",
+)
+_LATER = {2: _ABOUT, 3: _INTAKE, 4: _SORTING}
 
 
 class Refused(Exception):
@@ -1102,7 +1108,7 @@ def _note_erased(lines: list[str]) -> None:
 
 def _erase(db, doc: str, gen: str, rel: str) -> None:
     section, = db.execute("SELECT section FROM document WHERE id=?", (doc,)).fetchone()
-    for table in ("revision", "comment", "binding", "label", "link"):
+    for table in ("revision", "comment", "binding", "label", "link", "sorting"):
         db.execute(f"DELETE FROM {table} WHERE doc=?", (doc,))
     db.execute("DELETE FROM document WHERE id=?", (doc,))
     _unquote(db)
@@ -1217,12 +1223,14 @@ def _shown(db, where: str = "", args: tuple = ()) -> list[dict]:
 
 
 def listing() -> dict:
-    """{"documents": the last changed first, the trash too, each with its `labels`, "sections", "folders": {instance: [...]}, "backup"}."""
-    from . import archive_about
+    """{"documents": the last changed first, the trash too, each with its `labels` and what archive_sort.shown says, "sections", "folders": {instance: [...]}, "backup"}."""
+    from . import archive_about, archive_sort
     with _db() as db:
         found, labels = sorted(_shown(db), key=lambda d: d["at"], reverse=True), archive_about.labels(db)
+        sorted_as = archive_sort.rows(db)
         for doc in found:
             doc["labels"] = labels.get(doc["id"], [])
+            doc.update(archive_sort.shown(sorted_as.get(doc["id"]), doc["title"], doc["path"]))
         # instance: whose own it is, while that is there. own: the operator made it
         # private: documents enter it by themselves, and no grant given before that covers it
         sections = [{"id": i, "title": t, "instance": n if n and generation(n) == (of or g) else None, "own": not n, "private": bool(of)}
@@ -1363,13 +1371,14 @@ def _catch_up(doc: str) -> None:
 
 def read(doc: str) -> dict:
     """One document as listing() tells it, with its `text`, `links` and `threads` (as doc_comments.threads gives them)."""
-    from . import archive_about
+    from . import archive_about, archive_sort
     _catch_up(doc)
     with _db() as db:
         if not (found := _shown(db, "WHERE d.id=?", (doc,))):
             raise Missing("there is no such document in the archive")
         text = _blob(db, found[0]["sha"]).decode(errors="replace")
-        about = {"labels": archive_about.of(db, doc), "links": archive_about.links(db, doc)}
+        about = {"labels": archive_about.of(db, doc), "links": archive_about.links(db, doc),
+                 **archive_sort.shown(archive_sort.rows(db, doc).get(doc), found[0]["title"], found[0]["path"])}
         threads, seen = [], {}
         for tid, body in db.execute("SELECT tid, body FROM comment WHERE doc=? ORDER BY path<>?, path, "
                                     "CAST(SUBSTR(tid, 2) AS INTEGER)", (doc, found[0]["path"])):
@@ -1464,6 +1473,8 @@ def verify(path: Path) -> dict:
 def _joined(db) -> bool:
     """Whether every label and link is whole, and a citation has a version with a text of the document it is to."""
     return (all(archive_folder.labelled(*row) for row in db.execute("SELECT kind, fold, name FROM label"))
+            and not db.execute("SELECT 1 FROM label WHERE kind='topic' AND off=0 GROUP BY doc HAVING COUNT(*)>1").fetchone()
+            and all(archive_folder.sorted_as(*row) for row in db.execute("SELECT title, about FROM sorting"))
             and all(archive_folder.linked(*row) for row in db.execute("SELECT kind, rev, exact, prefix, suffix, start, target IN (SELECT id FROM document) FROM link"))
             and not db.execute("SELECT 1 FROM link l WHERE (rev IS NOT NULL AND NOT EXISTS (SELECT 1 FROM revision "
                                "WHERE id=l.rev AND doc=l.target AND sha IS NOT NULL)) OR target=doc OR "
@@ -1765,8 +1776,13 @@ def _export_rows(db) -> dict:
         documents[rev["doc"]]["revisions"].append(dict(rev, file=archive_folder._history(rev)))
     version, entering = 1, {}
     intake, left = rows("intake", "section"), rows("left_out", "generation, kind, path")
-    if intake or left:
-        version, entering = 3, dict(intake=intake, left_out=left)
+    sorting = {row["doc"]: row for row in rows("sorting", "doc")}
+    topics = sorting or db.execute("SELECT 1 FROM label WHERE kind='topic'").fetchone()
+    if intake or left or topics:
+        version, entering = 4 if topics else 3, dict(intake=intake, left_out=left)
+    if topics:
+        for doc in documents.values():
+            doc["sorting"] = sorting.get(doc["id"], {})
     if version > 1 or db.execute("SELECT 1 FROM label UNION ALL SELECT 1 FROM link").fetchone():
         version = max(version, 2)
         for doc in documents.values():
@@ -1947,6 +1963,7 @@ def _insert_rows(db, rows: dict, text=None) -> None:
         insert("revision", doc["revisions"])
         insert("label", doc.get("labels", []))
         insert("link", doc.get("links", []))
+        insert("sorting", [row] if (row := doc.get("sorting")) else [])
 
 
 def _read_folder(folder: Path) -> tuple:
@@ -2091,7 +2108,7 @@ def tick(children: dict, start, now: datetime | None = None) -> None:
     """Every turn of the scheduler: what changed, and the night's backup as a child of its own. Never raises."""
     now = now or datetime.now()
     try:
-        from . import archive_intake
+        from . import archive_intake, archive_sort
         if not _started():
             archive_intake.fill()
             return
@@ -2101,6 +2118,7 @@ def tick(children: dict, start, now: datetime | None = None) -> None:
                 sync(name)
             _retry["sync"] = 0.0
             archive_intake.fill()
+            archive_sort.tick(children, start)
         if not _filled():
             return
         if backup_due(now) and "archive backup" not in children and time.monotonic() >= _retry["backup"]:
@@ -2130,7 +2148,7 @@ DOUBT = {"left_out": "one you left out", "deleted": "one you deleted for good", 
 
 # -- shaft archive ----------------------------------------------------------------------------------------------------
 def command(action: str | None, args: list[str], off: bool = False, yes: bool = False, dry_run: bool = False, seen: str = "") -> int:
-    usage = {"add": (2, 2), "folder": (1, 2), "out": (1, 2), "intake": (0, 0), "show": (1, 1), "versions": (1, 2), "trash": (1, 1), "untrash": (1, 1),
+    usage = {"add": (2, 2), "folder": (1, 2), "out": (1, 2), "intake": (0, 0), "sort": (0, 0), "show": (1, 1), "versions": (1, 2), "trash": (1, 1), "untrash": (1, 1),
              "lead": (2, 2), "release": (0, 2), "proposals": (1, 2), "accept": (2, 2), "discard": (2, 2),
              "access": (1, 3), "sections": (0, 0), "section": (1, 2), "move": (2, 2), "delete": (1, 1), "moved": (2, 2), "export": (1, 1), "check": (0, 1), "restore": (1, 1)}
     low, high = usage.get(action, (0, 0))
@@ -2185,6 +2203,14 @@ def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool, 
                 print(f"  {d['path']}: " + (f"it may be {DOUBT[d['of']]}, under a new name; to let it in: "
                                             f"shaft archive out {one['instance']} {d['path']} --off" if d["why"] == "doubt"
                                             else WHY_OUT.get(d["why"], d["text"])))
+        from . import archive_sort
+        sorting = archive_sort.state()
+        print(f"{sorting['waiting']} still to sort by topic")
+        for one in sorting["held"]:
+            print(f"  {one['instance']}: {one['why']}")
+    elif action == "sort":
+        from . import archive_sort
+        print(f"{archive_sort.run_within()} document(s) read")
     elif action == "show":
         sys.stdout.write(read(args[0])["text"])
     elif action == "versions" and len(args) == 2:

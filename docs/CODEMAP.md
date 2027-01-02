@@ -15,18 +15,18 @@ is behind the code, regenerate it.**
 
 |  |  |
 |---|---|
-| Tracked files | 1945 |
-| Languages | 757 Swift, 722 Python, 143 Markdown, 92 JSON, 35 JavaScript, 19 HTML, 16 Kotlin, 7 CSS, 6 Shell, 3 YAML |
-| Tests | 556 |
-| Python files | 722 |
-| Python modules with public symbols | 717 |
+| Tracked files | 1944 |
+| Languages | 757 Swift, 720 Python, 144 Markdown, 92 JSON, 35 JavaScript, 19 HTML, 16 Kotlin, 7 CSS, 6 Shell, 3 YAML |
+| Tests | 555 |
+| Python files | 720 |
+| Python modules with public symbols | 715 |
 
 ## Layout
 
 | Path | Files |
 |---|---|
 | `apps/` | 978 |
-| `supervisor/` | 919 |
+| `supervisor/` | 918 |
 | `docs/` | 21 |
 | `relay/` | 13 |
 | `(root)` | 9 |
@@ -36,7 +36,7 @@ is behind the code, regenerate it.**
 
 ## Python
 
-717 modules expose a public class or function. Full list:
+715 modules expose a public class or function. Full list:
 [codemap/python.md](codemap/python.md).
 
 ## Tests
@@ -45,4 +45,4 @@ is behind the code, regenerate it.**
 |---|---|
 | `apps/` | 21 |
 | `relay/` | 4 |
-| `supervisor/` | 531 |
+| `supervisor/` | 530 |
