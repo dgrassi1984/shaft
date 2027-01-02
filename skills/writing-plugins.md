@@ -44,7 +44,7 @@ Add a `schedule` to its `plugin.json` and the supervisor's scheduler runs it for
   send_message — the cycle it wakes does those.
 - It may write only `.jobs/<name>/` (its own state between runs, e.g. the last id it saw: `SHAFT_JOB_STATE` holds
   the path), `.tmp/` and my browser profile `.browser/`. 120 s and 30 tool calls per run. A run still going when the next comes due means the
-  next is skipped. A direct write to `notes/` fails (EPERM) — and a dry run through `run` hides that, because `run`
+  next is skipped. What it starts ends with it: `run()` waits for it, and nothing of a job stays on between runs. A direct write to `notes/` fails (EPERM) — and a dry run through `run` hides that, because `run`
   may write `notes/`: write only where the job may, and check its first real run in `record(kind='jobs')`.
 - **New mail or calendar changes need no polling job:** set `WATCH_MAIL` / `WATCH_CALENDAR` to `inbox` or `wake`
   with `set_config`, and the supervisor puts one line per change in my inbox (and wakes me, at most every 15 min).
