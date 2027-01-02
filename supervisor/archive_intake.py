@@ -231,10 +231,11 @@ def _how(why: str, of: str) -> str:
     return of if why == "doubt" else "left_out" if why == "folder" else why
 
 
-def known(name: str, gen: str, d: dict, outside: tuple[list[Gone], dict[str, str]]) -> bool:
+def known(name: str, gen: str, d: dict, outside: tuple[list[Gone], dict[str, str]], outs: set | None = None) -> bool:
     """Whether this new file is, or may be, a document that is out: then it stays out too, and it is written down, so that
     it does also once its text or the other's history has changed. Certain is the last text of one whose file is gone.
-    Where it is not, the operator decides: an older text, a copy, or half of the words."""
+    Where it is not, the operator decides: an older text, a copy, or half of the words. What it writes down is added to
+    `outs` (archive._outs): only what the operator says meanwhile is news there."""
     rel, sha = d["path"], d["sha"]
     with archive._db() as db:
         if sha in ("too-big", EMPTY) or rel in archive.Rules(db, gen, True).let:
@@ -261,6 +262,8 @@ def known(name: str, gen: str, d: dict, outside: tuple[list[Gone], dict[str, str
             db.execute("INSERT OR IGNORE INTO excluded VALUES (?, ?)", (gen, archive._path_sha(rel)))
         else:
             db.execute("INSERT OR IGNORE INTO left_out VALUES (?, ?, ?, ?, ?)", (gen, kind, rel, archive._now(), of))
+    if outs is not None and kind in ("deleted", "document"):
+        outs.add(("gone", archive._path_sha(rel)) if kind == "deleted" else (kind, rel))
     if kind == "deleted":
         archive._note_erased([f"{gen} {archive._path_sha(rel)}"])
     return True

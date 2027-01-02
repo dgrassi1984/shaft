@@ -256,6 +256,47 @@ class FillTest(Base):
                     self.assertIn(copy, self.why())
                     self.assertIn(other, self.of("wisp"))                # the others go on
 
+    def entering(self, rel, act):
+        """One scan, in which the operator does `act` right before `rel` enters."""
+        fitting, done = archive._fitting, []
+
+        def meanwhile(name, path):
+            if path == rel and not done:
+                done.append(1)
+                act()
+            return fitting(name, path)
+        with mock.patch.object(archive, "_fitting", meanwhile):
+            self.fill()
+        self.assertEqual(done, [1])
+        self.fill()
+
+    def test_a_copy_stays_out_when_a_folder_kept_in_one_that_is_out_is_taken_back(self):
+        text = " ".join(f"word{n}" for n in range(40)) + "\n"
+        intake.leave_out("wisp", "folder", "f", True)
+        intake.leave_out("wisp", "folder", "f/sub", False)
+        self.doc(text, "f/sub/a.md", age=0)                                              # still being written: it waits
+        self.doc(text, "copy.md")
+        self.entering("copy.md", lambda: intake.leave_out("wisp", "folder", "f", True))
+        self.assertEqual((self.of("wisp"), self.why()["copy.md"]), ({}, "doubt"))
+
+    def test_what_the_scan_writes_of_a_file_hides_nothing_the_operator_says_of_it(self):
+        """a.md was held in doubt by the scan, then left out by the operator: its copy entered."""
+        old, text = (" ".join(f"{w}{n}" for n in range(40)) + "\n" for w in ("old", "new"))
+        self.save(old, "x.md")
+        self.save(" ".join(f"last{n}" for n in range(40)) + "\n", "x.md")
+        intake.leave_out("wisp", "document", "x.md", True)
+        self.file("x.md").unlink()
+        self.save(old, "a.md")
+        self.save(text, "a.md")
+        self.doc(text, "a.md", age=2000)
+        self.doc(text, "b.md")
+        order = lambda listing: sorted(listing, key=lambda d: d["path"])      # noqa: E731
+        real = archive._new
+        with mock.patch.object(archive, "_new", lambda *args: order(real(*args))):
+            self.entering("b.md", lambda: intake.leave_out("wisp", "document", "a.md", True))
+        self.assertEqual(self.of("wisp"), {})
+        self.assertEqual(set(self.why()), {"a.md", "b.md"})
+
     def deciding(self, on, when, scan):
         """`scan` runs, and the operator says it of b.md right before it writes, as `when` is reached."""
         decide = lambda: intake.leave_out("wisp", "document", "b.md", on)      # noqa: E731
