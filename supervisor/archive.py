@@ -277,7 +277,8 @@ def forget_generation(name: str) -> None:
     if (found := _generation_file(name)).startswith(DETACHED):
         from . import doc_lead
         doc_lead.ended(found.removeprefix(DETACHED))
-    _generation_path(name).unlink(missing_ok=True)
+    if (path := _generation_path(name)).exists():
+        path.unlink(missing_ok=True)
 
 
 def _write_generation(name: str, value: str) -> str:
