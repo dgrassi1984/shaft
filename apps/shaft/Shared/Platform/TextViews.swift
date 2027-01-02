@@ -91,10 +91,9 @@ extension View {
                 // A held Return is swallowed: its repeats would edit the text while Send waits for dictation.
                 if press.phase == .down { send() }
             case .newLine:
-                guard let editor else { return .ignored }
-                // A text field's editor refuses a typed line break; a TextEditor's ignores the command.
-                if editor.isFieldEditor { editor.insertNewlineIgnoringFieldEditor(nil) }
-                else { editor.insertText("\n", replacementRange: editor.selectedRange()) }
+                // A TextEditor writes its own line, and SwiftUI undoes one written into it from here.
+                guard let editor, editor.isFieldEditor else { return .ignored }
+                editor.insertNewlineIgnoringFieldEditor(nil)
             }
             return .handled
         }
