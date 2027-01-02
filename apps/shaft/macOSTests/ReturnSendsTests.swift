@@ -121,6 +121,36 @@ struct ReturnSendsTests {
         #expect(sends == 2)
     }
 
+    /// 2027-01-02: Cmd-Return held since before a page opened its message: a keyboard shortcut gets the repeats, and one
+    /// of them would have sent it once the sheet took keys.
+    @Test func aHeldCommandReturnDoesNotSendFromItsShortcut() async throws {
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 240, height: 100),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var sends = 0, repeats = 0
+        window.contentView = NSHostingView(rootView:
+            Button("") { if NSApp.keyRepeats { repeats += 1 } else { sends += 1 } }
+                .keyboardShortcut(.return, modifiers: .command))
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+
+        func press(held: Bool) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                                      windowNumber: window.windowNumber, context: nil, characters: "\r",
+                                                      charactersIgnoringModifiers: "\r", isARepeat: held, keyCode: 36))
+            NSApplication.shared.postEvent(event, atStart: true)
+            let next = try #require(NSApplication.shared.nextEvent(matching: .keyDown, until: .distantPast,
+                                                                   inMode: .default, dequeue: true))
+            _ = window.performKeyEquivalent(with: next)
+        }
+        try press(held: true)
+        #expect(sends == 0)
+        #expect(repeats == 1)
+        try press(held: false)
+        #expect(sends == 1)
+    }
+
     private func editableView(in view: NSView) -> NSView? {
         if (view as? NSTextField)?.isEditable == true || (view as? NSTextView)?.isEditable == true {
             return view
