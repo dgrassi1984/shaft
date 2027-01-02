@@ -76,6 +76,11 @@ If `widget.json` is older than my page, the widget shows what my page publishes 
 I can include a short `text` line and an `items` list. I leave `views` for SHAFT.
 The widget shows my change within about 30 minutes, when the iPhone allows it.
 
+The operator can tick an open item in the widget when it comes from my page's own checkboxes. SHAFT presses the same
+checkbox, so the page must save each tick with `SHAFT.state` within about a second and show the saved ticks when it
+opens. Each item needs its own name. A list from `SHAFT.widget`, a tick that asks for confirmation and a tick that calls
+`SHAFT.propose` cannot be ticked there.
+
 ## Letting the operator ask me from the page
 
 In `index.html` (no slide decks or `index.md`), I call `await SHAFT.propose(text)` from a button's click, once per
