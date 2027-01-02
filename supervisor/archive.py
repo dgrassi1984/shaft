@@ -612,17 +612,21 @@ class Rules:
         return self.folders.get(folder, self.auto)
 
     def enters(self, rel: str) -> bool:
-        """As of(), for a document: not one that was left out or deleted for good, or that may be one under a new name."""
-        return rel not in self.out and rel not in self.held and _path_sha(rel) not in self.gone and self.of(rel.rpartition("/")[0])
+        """As of(), for a document: one that was let in by itself, and not one that was left out or deleted for good, or that
+        may be one under a new name."""
+        return rel in self.let or rel not in self.out and rel not in self.held and _path_sha(rel) not in self.gone and self.of(rel.rpartition("/")[0])
 
     @property
     def any(self) -> bool:
-        return self.of("") or any(self.folders.values())
+        return self.of("") or any(self.folders.values()) or bool(self.let)
 
 
 def decided(db, gen: str, rel: str) -> str:
     """"in" or "out" where the operator said so of this file or its folder, "" where they did not. Asked in the transaction
-    that writes what a scan found: what they said while it looked wins."""
+    that writes what a scan found: what they said while it looked wins. "out" also of one that is in by now: nothing is to be
+    written of it."""
+    if db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
+        return "out"
     rules = Rules(db, gen, True)
     return "in" if rel in rules.let else "" if rules.enters(rel) else "out"
 

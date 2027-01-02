@@ -276,6 +276,39 @@ class FillTest(Base):
         self.fill()
         self.assertIn("b.md", self.of("wisp"))
 
+    def test_what_the_operator_adds_while_it_is_compared_is_not_written_down_as_out(self):
+        self.doc("# Notes\n", "a.md")
+        self.fill()
+        intake.leave_out("wisp", "document", "a.md", True, trash=True)
+        self.doc("# Notes\n", "b.md")
+        gen, new = archive.generation("wisp"), next(d for d in archive.docs.listing("wisp") if d["path"] == "b.md")
+        out, real = intake.outside("wisp", gen), intake.doc_history.rows
+
+        def meanwhile(*args):
+            with mock.patch.object(intake.doc_history, "rows", real):
+                archive.add("wisp", "b.md")
+            return real(*args)
+        with mock.patch.object(intake.doc_history, "rows", meanwhile):
+            self.assertTrue(intake.known("wisp", gen, new, out))
+        self.assertIn("b.md", self.of("wisp"))
+        with archive._db() as db:
+            self.assertEqual(db.execute("SELECT kind FROM left_out WHERE path='b.md'").fetchall(), [])
+
+    def test_one_let_in_of_a_folder_that_is_out_enters_until_the_folder_is_left_out_again(self):
+        for folder in ("sub", ""):
+            with self.subTest(folder=folder):
+                intake.leave_out("wisp", "folder", folder, True)
+                for name in ("in", "late", "other"):
+                    self.doc(f"{folder} {name}\n", f"sub/{name}{len(folder)}.md")
+                mine = [f"sub/{name}{len(folder)}.md" for name in ("in", "late", "other")]
+                intake.leave_out("wisp", "document", mine[0], False)
+                self.fill()
+                self.assertEqual([p in self.of("wisp") for p in mine], [True, False, False])
+                intake.leave_out("wisp", "document", mine[1], False)
+                intake.leave_out("wisp", "folder", folder, True)
+                self.fill()
+                self.assertEqual([p in self.of("wisp") for p in mine], [True, False, False])
+
     def test_an_archive_from_before_asks_too_when_nothing_else_is_to_enter(self):
         self.instance("moth")
         self.doc("# Notes\n", "a.md")
