@@ -582,6 +582,66 @@ struct SetupAPITests {
         #expect(requests[3].json as? [String: String] == ["name": "github"])
     }
 
+    @Test func instanceAccountRevealAndChangeSendExactPathsBodiesAndNeverCache() async throws {
+        let secretValue = "Ex4mple-S1tter!9876"
+        let rotatedValue = "R0tated-S1tter!4321"
+        let folder = FileManager.default.temporaryDirectory.appending(path: "shaft-account-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("POST", "/app/v1/keys/wisp/reveal"):
+                if request.json?["name"] as? String == "missing" {
+                    return .json(404, #"{"error":{"code":"not_found","message":"No account named missing."}}"#)
+                }
+                return .json(200, #"{"name":"sitter","username":"operator@example.com","password":"\#(secretValue)"}"#,
+                             headers: ["Cache-Control": "no-store"])
+            case ("POST", "/app/v1/keys/wisp/account"):
+                return .json(200, #"""
+                    {"keys":[{"name":"sitter","kind":"account","hosts":["sitter.example"],
+                              "address":"new@sitter.example","account":{"state":"registered"}}]}
+                    """#)
+            default:
+                return .json(404, #"{"error":{"code":"not_found","message":"no"}}"#)
+            }
+        }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+
+        let revealed = try await client.revealInstanceAccount("wisp", name: "sitter")
+        #expect(revealed == InstanceAccountSecret(name: "sitter", username: "operator@example.com", password: secretValue))
+
+        let missing = await #expect(throws: APIError.self) {
+            _ = try await client.revealInstanceAccount("wisp", name: "missing")
+        }
+        #expect(missing?.status == 404 && missing?.code == "not_found")
+
+        let renamed = try await client.changeInstanceAccount("wisp", name: "sitter", username: "new@sitter.example")
+        #expect(renamed.keys.first?.account?.state == "registered")
+        _ = try await client.changeInstanceAccount("wisp", name: "sitter", password: rotatedValue)
+        _ = try await client.changeInstanceAccount("wisp", name: "sitter", username: "both@sitter.example",
+                                                   password: rotatedValue)
+
+        let requests = server.requests
+        #expect(requests.map { "\($0.method) \($0.path)" } == [
+            "POST /app/v1/keys/wisp/reveal",
+            "POST /app/v1/keys/wisp/reveal",
+            "POST /app/v1/keys/wisp/account",
+            "POST /app/v1/keys/wisp/account",
+            "POST /app/v1/keys/wisp/account",
+        ])
+        #expect(requests.allSatisfy { $0.header("Cache-Control") == "no-store" && $0.url.query == nil })
+        #expect(requests[0].json as? [String: String] == ["name": "sitter"])
+        #expect(requests[2].json as? [String: String] == ["name": "sitter", "username": "new@sitter.example"])
+        #expect(requests[3].json as? [String: String] == ["name": "sitter", "password": rotatedValue])
+        #expect(requests[4].json as? [String: String] == [
+            "name": "sitter", "username": "both@sitter.example", "password": rotatedValue,
+        ])
+        #expect(!requests[3].url.absoluteString.contains(rotatedValue))
+
+        let cachedFiles = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        #expect(cachedFiles.isEmpty)
+    }
+
     @Test func standingOrdersListAddAndDropSendExactPathsAndBodies() async throws {
         let activeJSON = #"""
         {

@@ -49,7 +49,7 @@ export function isHTML(contentType, text) {
 
 // The version of the code that is running, sent to SHAFT. The manifest's own can be newer: after an app update the
 // browser may show the new manifest and still run the old worker. Keep it equal to the manifest's (a test checks).
-export const codeVersion = "0.4.0";
+export const codeVersion = "0.5.0";
 
 // Local, private and tailnet addresses, by spelling. The supervisor also checks what names resolve to.
 // One pattern each: Chromium refuses a rule whose regex compiles to more than 2 KB, as all of them in one did.
@@ -82,19 +82,43 @@ export function submitRule(id, tabId) {
 }
 
 const frames = ["main_frame", "sub_frame"];
+const scripts = ["xmlhttprequest", "ping", "other"];
+const files = ["stylesheet", "script", "image", "font", "object", "csp_report", "media", "websocket", "webtransport", "webbundle"];
 
 // What may not load while an action runs, in its tab and in any tab the action opens: such a tab starts loading before
 // anyone could add it to a rule, so its rules name every other tab instead. Local addresses in the tab itself are the
 // guard's; form requests in it are the submit rule's.
-export function actRules(tabId, page, otherTabs, never, approved) {
+// With a password filled in the page, `destination` is the one host that may get a form: the page's own code can change
+// where it goes after the last look, and a redirect with 307 or 308 carries it on. Empty, the tab goes nowhere and no
+// script may send anything: the action was only to fill something in. `secret` may be in no address at all.
+// A form can also name a tab that was open before: there only forms are held, since the operator may be using that tab on
+// the same site, and its scripts save what he does.
+export function actRules(tabId, page, otherTabs, never, approved, destination, secret) {
   const here = { tabIds: [tabId] };
   const opened = { excludedTabIds: otherTabs, initiatorDomains: [new URL(page).hostname] };
   const conditions = [
     ...localPatterns.map(regexFilter => ({ ...opened, regexFilter, isUrlFilterCaseSensitive: false })),
     ...(approved ? [] : [{ ...opened, requestMethods: ["post", "put", "patch", "delete"] }]),
   ];
-  for (const where of [here, opened]) {
+  const before = otherTabs.filter(id => id !== tabId);
+  const named = { tabIds: before, initiatorDomains: opened.initiatorDomains };
+  for (const where of [here, opened, ...(before.length && destination !== undefined ? [named] : [])]) {
+    const sends = { ...where, requestMethods: ["post", "put", "patch", "delete"] };
+    if (destination === "") {
+      conditions.push(...(where === named ? [sends] :
+        [where, { ...sends, resourceTypes: scripts }, { ...where, resourceTypes: ["websocket", "webtransport"] }]));
+    } else if (destination !== undefined) {
+      const name = destination.replace(/\./g, "\\.");
+      conditions.push({ ...sends, excludedRequestDomains: [destination] },   // this leaves its subdomains
+        { ...sends, regexFilter: `^[a-z]+://(?:[^/?#@]*@)?[^/?#@]+\\.${name}\\.?(?::\\d+)?(?:[/?#]|$)` },
+        // The checked address has no port of its own (tabs.openable): another port is another server.
+        { ...sends, regexFilter: `^[a-z]+://(?:[^/?#@]*@)?${name}\\.?:\\d+` }, { ...sends, regexFilter: "^http:" });
+    }
+    for (const urlFilter of inAddress(secret)) {
+      conditions.push({ ...where, urlFilter, isUrlFilterCaseSensitive: false, resourceTypes: [...frames, ...scripts, ...files] });
+    }
     if (never.length) conditions.push({ ...where, requestDomains: never });
+    if (where === named) continue;
     // Extensions may not use the debugger's own download switch, so the response is refused by its headers.
     conditions.push({ ...where, responseHeaders: [
       { header: "content-disposition", values: ["attachment*"] },
@@ -102,20 +126,74 @@ export function actRules(tabId, page, otherTabs, never, approved) {
     ] });
   }
   return conditions.map((condition, index) => ({
-    id: 200 + index, priority: 1, action: { type: "block" }, condition: { ...condition, resourceTypes: frames },
+    id: 200 + index, priority: 1, action: { type: "block" }, condition: { resourceTypes: frames, ...condition },
   }));
 }
 
+// A password as an address spells it: by a form, by a script, by a strict writer, and by the browser when it is put there
+// as it is. Matched in any case, for %2b and %2B. In a filter `*` stands for anything and `|` for an end, so both are left to match anything.
+export function inAddress(secret) {
+  if (typeof secret !== "string" || secret === "") return [];
+  const script = encodeURIComponent(secret.toWellFormed());
+  const spelled = [new URLSearchParams([["", secret]]).toString().slice(1), script,
+    script.replace(/[!'()*]/g, sign => "%" + sign.charCodeAt(0).toString(16).toUpperCase()),
+    new URL("https://site.example/?" + secret.replace(/#/g, "%23")).search.slice(1)];
+  return [...new Set(spelled.map(text => text.replace(/[|*]+/g, "*")))];
+}
+
 export function sensitiveField(type, autocomplete, name, label) {
-  const hint = `${name} ${label}`.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase();
-  if (type === "password" || /(?:^|\s)(?:current-password|new-password)(?:\s|$)/i.test(autocomplete) ||
-      /password|passwort|mot de passe|contrase[ñn]a|\b(?:pwd|passwd|passphrase)\b/.test(hint)) return "password";
-  if (/(?:^|\s)cc-[\w-]+(?:\s|$)/i.test(autocomplete) ||
-      /credit ?card|debit ?card|card ?(?:number|no|num|name|holder|exp|cvc|cvv|code)|\b(?:ccnum|cc ?number|cc ?exp|cvc|cvv|csc|pan)\b|numero (?:della |di )?carta|scadenza carta|\b(?:exp|expiry|expiration) ?(?:month|year|date)\b/.test(hint)) return "card";
-  if (/\bone-time-code\b/i.test(autocomplete) ||
-      [...name.split(" "), label].some(text => /^\W*(?:code|codice|passcode|token)\W*$/i.test(text)) ||
-      /\b(?:otp|totp|mfa|2fa|pin)\b|(?:one ?time|verification|security|auth(?:entication)?|access|codice) ?(?:code|otp|passcode|token)|codice di (?:verifica|sicurezza)/.test(hint)) return "code";
-  return "";
+  return inspectPage("classify-sensitive-field", [type, autocomplete, name, label]);
+}
+
+// Copied into the page as source, so each one stands alone: no calls out to this module.
+export function conceal(text, secret) {
+  const value = String(text ?? "");
+  if (typeof secret !== "string" || secret === "" || !value.includes(secret)) return value;
+  return value.split(secret).join("(hidden)");
+}
+
+export function concealValue(value, secret) {
+  if (typeof value === "string") {
+    if (typeof secret !== "string" || secret === "" || !value.includes(secret)) return value;
+    return value.split(secret).join("(hidden)");
+  }
+  if (Array.isArray(value)) return value.map(item => concealValue(item, secret));
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, concealValue(item, secret)]));
+  }
+  return value;
+}
+
+// Rows are the form's controls, or the same wider set a form-less element is judged on. `own` is true only when a
+// secret was given and every sensitive control is a password field holding that exact value. A card or a code, an
+// empty password, or a different one makes it false.
+export function scopeSecrets(rows, secret) {
+  const given = typeof secret === "string" && secret !== "";
+  const marked = rows.filter(row => row.sensitive);
+  return {
+    own: given && marked.length > 0 && marked.every(row =>
+      row.type === "password" && row.sensitive === "password" && row.value === secret),
+    passwords: rows.filter(row => row.type === "password").length,
+    new_password: rows.some(row => /(?:^|\s)new-password(?:\s|$)/i.test(String(row.autocomplete ?? ""))),
+  };
+}
+
+function securePage(url) {
+  return /^https:/i.test(String(url ?? ""));
+}
+
+export function passwordAllowed(facts) {
+  return !!facts && facts.tag === "input" && facts.type === "password" && facts.sensitive === "password" &&
+    facts.editable === true && facts.disabled !== true && securePage(facts.url);
+}
+
+export function ownSubmitAllowed(facts, args) {
+  const form = facts?.form;
+  const submits = facts?.submits === true || args?.action === "press" && args?.key === "Enter";
+  // On a page with no form its script sends what is filled in: then every filled password there must be this one.
+  return !!submits && typeof args?.secret === "string" && args.secret !== "" &&
+    typeof args?.account === "string" && args.account !== "" && (form ?? facts)?.own === true &&
+    securePage(facts?.url) && (!form || securePage(form.action));
 }
 
 export function canonicalJSON(value) {
@@ -127,12 +205,17 @@ export function canonicalJSON(value) {
 }
 
 // `kept` is part of what is approved but never leaves the extension, such as the values of hidden fields.
-export async function actionDigest(facts, args, kept) {
+// The account secret is not one of these keys: it must not be an input to the digest.
+export function digestInput(facts, args, kept) {
   const action = { action: args.action };
   for (const key of ["ref", "text", "key", "option"]) {
     if (args[key] !== undefined) action[key] = args[key];
   }
-  const bytes = new TextEncoder().encode(canonicalJSON({ facts, kept, ...action }));
+  return { facts, kept, ...action };
+}
+
+export async function actionDigest(facts, args, kept) {
+  const bytes = new TextEncoder().encode(canonicalJSON(digestInput(facts, args, kept)));
   const hash = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -153,12 +236,29 @@ export function sellsSomething(address, text) {
     /(?<!\p{L})(?:add to (?:cart|basket)|your cart|shopping cart|check ?out|carrello|panier|warenkorb|carrito)(?!\p{L})/iu.test(text);
 }
 
-// This function runs in a CDP isolated world. Values are masked before crossing that boundary.
-export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonicalJSON) {
+// This function runs in an isolated world. Values are masked before crossing that boundary.
+export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonicalJSON, scopeSecrets, conceal, concealValue) {
+  // Keep the classifier in the source injected into each frame.
+  function classifySensitiveField(type, autocomplete, name, label) {
+    const hint = `${name} ${label}`.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase();
+    if (/(?:^|\s)cc-[\w-]+(?:\s|$)/i.test(autocomplete) ||
+        /credit ?card|debit ?card|card ?(?:number|no|num|name|holder|exp|cvc|cvv|code)|\b(?:ccnum|cc ?number|cc ?exp|cvc|cvv|csc|pan)\b|numero (?:della |di )?carta|scadenza carta|\b(?:exp|expiry|expiration) ?(?:month|year|date)\b/.test(hint)) return "card";
+    if (/\bone-time-code\b/i.test(autocomplete) ||
+        [...name.split(" "), label].some(text => /^\W*(?:code|codice|passcode|token)\W*$/i.test(text)) ||
+        /\b(?:otp|totp|mfa|2fa|pin)\b|(?:one ?time|verification|security|auth(?:entication)?|access|codice) ?(?:code|otp|passcode|token)|codice di (?:verifica|sicurezza)/.test(hint)) return "code";
+    // Last: a masked card or one-time code is a password field too, and no account password goes there.
+    if (type === "password" || /(?:^|\s)(?:current-password|new-password)(?:\s|$)/i.test(autocomplete) ||
+        /password|passwort|mot de passe|contrase[ñn]a|\b(?:pwd|passwd|passphrase)\b/.test(hint)) return "password";
+    return "";
+  }
+  if (mode === "classify-sensitive-field") return classifySensitiveField(...arg);
+  sensitiveField ??= classifySensitiveField;
+
   const interactiveRoles = new Set(["button", "link", "textbox", "searchbox", "checkbox", "radio",
     "switch", "combobox", "listbox", "option", "tab", "menuitem", "menuitemcheckbox", "menuitemradio",
     "slider", "spinbutton", "treeitem"]);
   const attr = (el, name) => el?.getAttribute(name) ?? "";
+  const bare = text => String(text ?? "").replace(/\s+/g, "").toLowerCase();
   const clean = text => String(text ?? "").replace(/\s+/g, " ").trim();
   const tag = el => el?.localName ?? "";
   // Web components: the parent as drawn, and everything below a node, both through open shadow roots.
@@ -213,6 +313,9 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
   const sensitive = el => el && (["input", "select", "textarea"].includes(tag(el)) ||
     el.isContentEditable || ["textbox", "searchbox", "combobox", "spinbutton"].includes(role(el))) ?
     sensitiveField(type(el), attr(el, "autocomplete"), nameId(el), label(el)) : "";
+  const pagePassword = () => below(document, "input, textarea, [contenteditable]")
+    .some(el => !!(el.value ?? el.textContent) && sensitive(el) === "password");
+  if (mode === "page-password") return { url: location.href, page_password: pagePassword() };
   const editable = el => !!el && (el.isContentEditable || tag(el) === "textarea" ||
     tag(el) === "input" && !["hidden", "file", "submit", "button", "reset", "image", "checkbox", "radio", "range", "color"].includes(type(el))) &&
     !el.readOnly && attr(el, "aria-readonly") !== "true";
@@ -279,28 +382,41 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
     const matches = arg.action === "select" && tag(el) === "select" ?
       Array.from(el.options).filter(option => option.label === arg.option) : [];
     const selected = matches.length === 1 ? matches[0] : null;
+    const raw = field => field.isContentEditable ? String(field.innerText ?? "") : String(field.value ?? "");
+    // own is one of the approved facts, so the check immediately before a submit sees a password that no longer matches.
+    const scope = scopeSecrets(candidates.map(field => ({
+      type: type(field), sensitive: sensitive(field), value: raw(field), autocomplete: attr(field, "autocomplete"),
+    })).filter(row => form || !row.sensitive || row.value), arg.secret);   // with no form, another form's empty field is not in it
     const facts = {
       url: location.href, doc: arg.doc, frame_url: location.href, title: document.title,
       tag: tag(el), type: kind, role: role(el), label: label(el),
       text: el && !editable(el) && tag(el) !== "select" ? clean(labelText(el)).slice(0, 300) : "",
+      // Text in the element that nobody sees can name it as something else.
+      hidden_mismatch: !!el && !["input", "select", "textarea"].includes(tag(el)) &&
+        bare(labelText(el)) !== bare(el.innerText),
       href: tag(el) === "a" ? String(el.href?.baseVal ?? el.href ?? "") : "", download: !!el?.hasAttribute("download"), target,
       editable: editable(el), autocomplete: attr(el, "autocomplete"), name_id: nameId(el), disabled: disabled(el),
       submits, toggle: toggle(el), popup: !!el && (el.hasAttribute("aria-haspopup") || el.hasAttribute("aria-expanded")),
       search: kind === "search" || role(el) === "searchbox" || form && method === "get" &&
         !!form.closest('[role="search"]') || false,
-      sensitive: sensitive(el), in_form: !!form,
+      sensitive: sensitive(el), in_form: !!form, own: scope.own, passwords: scope.passwords, new_password: scope.new_password,
       form: form ? { method, action: destination, sensitive: candidates.some(field => !!sensitive(field)),
-        files: candidates.some(field => type(field) === "file" && field.files.length > 0) } : null,
+        files: candidates.some(field => type(field) === "file" && field.files.length > 0),
+        own: scope.own, passwords: scope.passwords, new_password: scope.new_password } : null,
       fields, fields_more: fields.length > 40,
       hidden_fields: candidates.filter(field => type(field) === "hidden").length,
       shop: sellsSomething(`${location.pathname} ${location.search} ${document.title}`,
         [document.body?.innerText ?? "", ...below(document, "*").map(node => node.shadowRoot?.textContent ?? "")].join(" ")),
+      // A script can send a filled password at any click or key, whatever the control is called.
+      page_password: pagePassword(),
       page_sensitive_card: below(document, "input, textarea, select, [contenteditable]").some(field => sensitive(field) === "card"),
       select: selected ? { value: sensitive(el) ? "(hidden)" : selected.value, text: sensitive(el) ? "(hidden)" : selected.label } : null,
     };
     const kept = form ? [submitter ? [submitter.name, submitter.value] : null,
       ...Array.from(formProperty("elements"), field => [field.name, String(field.value ?? ""), !!field.checked])] : null;
-    return { facts, kept, submitter, selectValid: !!selected && !selected.disabled && !selected.parentElement?.disabled };
+    const secret = arg.secret;
+    return { facts: concealValue(facts, secret), kept: concealValue(kept, secret), submitter,
+      selectValid: !!selected && !selected.disabled && !selected.parentElement?.disabled };
   };
   // The page's own code runs at every event: what was approved must still be there at the next step.
   const same = () => { const { facts, kept } = gather(arg.args); return canonicalJSON(JSON.parse(JSON.stringify([facts, kept]))) === arg.expected; };
@@ -425,6 +541,7 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
   if (mode === "look") {
     const outline = [], nodes = [];
     let size = 0, truncated = false;
+    const secret = arg?.secret;
     function add(row, el) {
       const length = JSON.stringify(row).length + 24;
       if (size + length > 199_000) {
@@ -442,7 +559,7 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
       if (truncated) return;
       if (node.nodeType === Node.TEXT_NODE) {
         const text = clean(node.nodeValue);
-        if (text) add({ text });
+        if (text) add({ text: conceal(text, secret) });
         return;
       }
       if (node.nodeType !== Node.ELEMENT_NODE || !visible(node) ||
@@ -451,14 +568,14 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
       if (["iframe", "frame"].includes(tag(node))) {
         let host = "unknown";
         try { host = new URL(node.src, location.href).host || "unknown"; } catch {}
-        add({ text: `[frame from ${host}: not reachable]` });
+        add({ text: conceal(`[frame from ${host}: not reachable]`, secret) });
         return;
       }
       if (interactive(node)) {
-        const row = { role: role(node) || "button", name: label(node) };
+        const row = { role: role(node) || "button", name: conceal(label(node), secret) };
         if (tag(node) === "select" && !sensitive(node)) {
-          row.value = Array.from(node.selectedOptions, option => option.label).join(", ");
-        } else if (editable(node) || sensitive(node)) row.value = value(node);
+          row.value = conceal(Array.from(node.selectedOptions, option => option.label).join(", "), secret);
+        } else if (editable(node) || sensitive(node)) row.value = conceal(value(node), secret);
         if (toggle(node)) row.checked = checked(node);
         if (node.hasAttribute("aria-expanded")) row.expanded = attr(node, "aria-expanded") === "true";
         if (disabled(node)) row.disabled = true;
@@ -466,7 +583,7 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
         if (tag(node) === "select" && !sensitive(node)) {
           for (const option of node.options) {
             if (truncated) break;
-            add({ text: option.label });
+            add({ text: conceal(option.label, secret) });
           }
         }
         return;
@@ -476,7 +593,7 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
     }
     if (document.body) walk(document.body);
     else if (document.documentElement) walk(document.documentElement);
-    return { url: location.href, title: document.title, outline, nodes, truncated };
+    return { url: conceal(location.href, secret), title: conceal(document.title, secret), outline, nodes, truncated };
   }
 
   const { submitter: _, ...found } = gather(arg);
