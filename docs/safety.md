@@ -312,9 +312,9 @@ cloud drives in `~/Library/CloudStorage` and `~/Library/Mobile Documents`. It ca
 such as Documents, is synced elsewhere by another program: an instance that reads that drive could read the export.
 Keep the export where only the intended readers can access it. Deleting a document for good does not remove it from
 exports already made. `SHA256SUMS` can show damage. Anyone who changes the files can also replace their checksums. The
-native apps download the same unencrypted export as a ZIP from a private temporary folder on the server that SHAFT
-removes when the download ends or is abandoned. Only a paired device's own key opens that route, and each download is
-in `supervisor.log`.
+native apps download the same unencrypted export as a ZIP made in `.supervisor/archive/download/`, which SHAFT empties
+when the download ends or is abandoned, when the web server starts and before each export. Only a paired device's own
+key opens that route, and each download is in `supervisor.log`.
 
 ### Shortcuts grants
 

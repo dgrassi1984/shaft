@@ -52,7 +52,7 @@ def folder(path: str) -> str:
     p = str(path).strip("/ \t\n")
     p = "" if p == DIR else p.removeprefix(DIR + "/")
     parts = p.split("/") if p else []
-    if not all(NAME.match(x) and x not in (".", "..") for x in parts) or len(parts) > 3:
+    if not all(NAME.fullmatch(x) and x not in (".", "..") for x in parts) or len(parts) > 3:
         raise Refused(f"{path!r}: a folder under {DIR}/ is named with letters, digits, space, . _ -, at most 3 deep")
     return p
 

@@ -11,6 +11,7 @@ import stat
 import subprocess
 import threading
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -42,6 +43,10 @@ def checksums(folder):
 
 
 class FolderArchiveTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(archive, "KEEP_FREE", 0))            # whatever this Mac has left
+
     def command(self, *args, status=0):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
@@ -253,14 +258,69 @@ class FolderArchiveTest(Base):
         archive.restore(folder)
         self.assertEqual(archive.folders("wisp"), ["later"])
 
-    def test_the_copy_of_a_killed_export_goes_after_a_day(self):
+    def test_the_copies_of_a_killed_export_go_but_not_those_of_one_going_on(self):
         self.source()
-        old, new = (archive._root() / f".part-export-{n}" for n in ("old", "new"))
-        for path in (old, new):
-            path.write_bytes(b"x")
-        os.utime(old, (1, 1))
-        archive.backup()
-        self.assertEqual((old.exists(), new.exists()), (False, True))
+
+        def left():
+            (archive._root() / "download").mkdir()
+            (archive._root() / "download" / "all.zip").write_bytes(b"x")
+            (archive._root() / ".part-export-x").write_bytes(b"x")
+
+        def there():
+            return (archive._root() / "download").exists(), (archive._root() / ".part-export-x").exists()
+
+        def download():
+            with archive.export_zip():
+                self.assertEqual(len(list((archive._root() / "download").iterdir())), 1)
+
+        for clear in (archive.clear_exports, archive.backup, lambda: archive.export(self.base / "next"), download):
+            left()
+            clear()
+            self.assertEqual(there(), (False, False))
+        with archive._exporting():
+            left()
+            archive.clear_exports()
+            archive.backup(datetime(2027, 1, 1))
+            self.assertEqual(there(), (True, True))
+            with self.assertRaises(archive.Busy):
+                archive.export(self.base / "second")
+
+    def test_an_export_without_room_is_refused_before_it_writes(self):
+        self.source()
+        before = tree(self.base)
+        for free, reserve, fits in ((10 ** 6, 10 ** 6, False), (10 ** 4, 0, False), (10 ** 6, 0, True)):
+            with (self.subTest(free=free, reserve=reserve), mock.patch.object(archive, "KEEP_FREE", reserve),
+                  mock.patch.object(shutil, "disk_usage", return_value=SimpleNamespace(free=free))):
+                if fits:
+                    archive.export(self.base / "fits")
+                else:
+                    with self.assertRaisesRegex(archive.Refused, "not enough free space"):
+                        archive.export(self.base / "new")
+                    self.assertEqual(tree(self.base), before)
+
+    def test_two_moves_of_one_document_do_not_mix(self):
+        """The second, from another process, still believed the first place and appended its versions again."""
+        doc, _ = self.source()
+        file = docs._path("wisp", "plan.md")
+        for name in ("b.md", "c.md"):
+            shutil.copyfile(file, docs._path("wisp", name))
+        file.unlink()
+        archive.sync("wisp")
+        real, first = doc_history.observe, []
+
+        def meanwhile(name, seen, *args, **kwargs):              # after moved() read where it is, before its locks
+            if "c.md" in seen and not first:
+                first.append(True)
+                believed = dict(archive._taken)
+                archive.moved(doc, "b.md")
+                first.append(self.snapshot())
+                archive._taken.clear()
+                archive._taken.update(believed)
+            return real(name, seen, *args, **kwargs)
+
+        with mock.patch.object(doc_history, "observe", meanwhile), self.assertRaisesRegex(archive.Busy, "try again"):
+            archive.moved(doc, "c.md")
+        self.assertEqual(self.snapshot(), first[1])
 
     def test_restore_refuses_nonempty_and_damaged_archives_and_accepts_a_missing_file(self):
         doc, folder = self.source()
@@ -528,6 +588,8 @@ class FolderArchiveTest(Base):
             ("kept folder path",
              lambda: update(lambda r: r["folders"].append(dict(generation=archive._id("gen"), path="/a"))),
              "folder field 'path'"),
+            ("line break in a path",
+             lambda: update(lambda r: document(r)["binding"].update(path="example\n/demo.md")), "field 'path'"),
             ("manifest file path", lambda: update(lambda r: revision(r).update(file="/outside.md")), "revision file"),
             ("text size mismatch", lambda: update(lambda r: revision(r).update(size=0)), "wrong size"),
             ("text too large", lambda: update(lambda r: revision(r).update(size=archive_folder.MAX_TEXT + 1)), "size of"),

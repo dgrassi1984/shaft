@@ -102,7 +102,10 @@ struct DocumentArchiveScreen: View {
                                color: Color.textSecondary)
             }
         }
-        .task { await refresh() }
+        .task {
+            _ = try? ArchiveZIP.folder()
+            await refresh()
+        }
         .task(id: preparingExport) {
             if preparingExport { await prepareExport() }
         }
@@ -113,12 +116,12 @@ struct DocumentArchiveScreen: View {
         } onCancellation: {
             clearExport()
         }
-        .onDisappear { clearExport() }
     }
 
     private func prepareExport() async {
         exportProblem = nil
-        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).zip")
+        guard let folder = try? ArchiveZIP.folder() else { preparingExport = false; return }
+        let url = folder.appending(path: "\(UUID().uuidString).zip")
         defer {
             preparingExport = false
             if exportFile?.url != url { try? FileManager.default.removeItem(at: url) }
@@ -208,6 +211,20 @@ struct DocumentArchiveScreen: View {
 
 private struct ArchiveZIP: Transferable {
     let url: URL
+
+    /// Where the ZIPs wait to be saved. The system may still be copying one after this screen has closed, so closing
+    /// removes nothing: one that was never removed goes the next time, once it is an hour old.
+    static func folder() throws -> URL {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(path: "ArchiveExport")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        for old in try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
+        where try old.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .now
+            < .now.addingTimeInterval(-3600) {
+            try? files.removeItem(at: old)
+        }
+        return folder
+    }
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(exportedContentType: .zip) { (archive: ArchiveZIP) in

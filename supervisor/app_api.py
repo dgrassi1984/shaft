@@ -2510,9 +2510,6 @@ def _archive(req: Request) -> Response:
                        "backup": {**found["backup"], "at": at and stamp(at)}})
 
 
-_archive_export_lock = threading.Lock()
-
-
 def _archive_zip_pieces(resources, file):
     try:
         yield  # Start the generator before handing it off, so close() always releases the resources.
@@ -2527,16 +2524,16 @@ def _archive_export(req: Request) -> Response:
     from . import archive
     who = _who(req)
     with contextlib.ExitStack() as resources, _archive_refusals():
-        if not _archive_export_lock.acquire(blocking=False):
-            raise Refusal(409, "busy", "An archive export is already in progress.")
-        resources.callback(_archive_export_lock.release)
-        filename, file, length = resources.enter_context(archive.export_zip())
+        try:
+            filename, file, length = resources.enter_context(archive.export_zip())
+        except archive.Busy as e:
+            raise Refusal(409, "busy", str(e)) from None
         headers = {"Content-Type": "application/zip", "Content-Disposition": f'attachment; filename="{filename}"',
                    "Content-Length": str(length)}
         stream = _archive_zip_pieces(resources.pop_all(), file)
         next(stream)
         log(f"app api: {who} downloads the whole document archive ({length} bytes)")
-        return Response(200, b"", headers, stream=stream)
+        return Response(200, b"", headers, stream=stream, stall_s=120)
 
 
 def _archive_doc(req: Request) -> Response:

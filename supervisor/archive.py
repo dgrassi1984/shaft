@@ -23,7 +23,6 @@ import shutil
 import sqlite3
 import stat
 import sys
-import tempfile
 import time
 import unicodedata
 import zipfile
@@ -35,6 +34,7 @@ from pathlib import Path
 from . import archive_folder, core, docs
 
 SCHEMA = 1
+KEEP_FREE = 10 * 10 ** 9            # what an export leaves on SHAFT's own disk
 DAILY, WEEKLY = 7, 4               # backups kept: the last of each of 7 days, and of each of 4 weeks
 BACKUP_HOUR = 3
 STALE = timedelta(days=3)          # with no good backup for this long, the operator is told
@@ -865,12 +865,14 @@ def _move(name: str, gen: str, doc: str, old: str, rel: str) -> None:
             raise Busy("its last versions are still being copied: try again in a moment")
         with _db() as db:
             _, sha, _, at, _ = _head(db, doc)
-            epoch, = db.execute("SELECT epoch FROM binding WHERE doc=?", (doc,)).fetchone()
+            row = db.execute("SELECT epoch FROM binding WHERE doc=? AND path=?", (doc, old)).fetchone()
+        if row is None:
+            raise Busy("it was moved meanwhile: try again")
         same = [r for r in doc_history.rows(name, rel) if r["sha"] == sha]
         first = next((r for r in same if r["at"] >= at), same[-1] if same else None)
         if first is None:
             raise Refused(f"{docs.DIR}/{rel} never had this document's last text: add it to the archive as one of its own")
-        epoch, rows, problem = _versions(name, rel, epoch + 1, first["id"] - 1, ())
+        epoch, rows, problem = _versions(name, rel, row[0] + 1, first["id"] - 1, ())
         with _db(write=True) as db:
             if db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
                 raise Refused(f"{docs.DIR}/{rel} is already another document of the archive")
@@ -1146,6 +1148,7 @@ def backup(now: datetime | None = None) -> Path:
     """A copy of the archive as it is, which counts only once all of it was read back. Then the old ones go."""
     if not _path().exists():
         raise Refused("nothing is in the archive yet")
+    clear_exports()
     folder, now = _backups(), now or datetime.now()
     folder.mkdir(mode=0o700, exist_ok=True)
     final = folder / f"archive-{now:%Y%m%d-%H%M%S}.db"
@@ -1187,12 +1190,10 @@ def _before() -> Path:
 
 
 def _clear_parts() -> None:
-    """Copies left by a restore or an export that was killed. Its caller holds the archive, so no restore is going on; an
-    export reads its copy after it let the archive go, for less than a day."""
+    """Copies left by a restore that was killed. Its caller holds the archive, so none is being made."""
     for left in _root().glob(".part-*"):
-        with suppress(FileNotFoundError):
-            if not left.name.startswith(".part-export-") or time.time() - left.stat().st_mtime > 86400:
-                left.unlink()
+        if not left.name.startswith(".part-export-"):            # clear_exports
+            left.unlink(missing_ok=True)
 
 
 def _erased(path: Path) -> tuple[set[str], set[tuple[str, str]]]:
@@ -1386,6 +1387,49 @@ def _publish_export(part: Path, folder: Path) -> None:
         raise
 
 
+@contextmanager
+def _exporting():
+    """One export at a time, in any process: what the one before left, killed, is then nobody's."""
+    def clear():
+        if (folder := _root() / "download").exists():
+            shutil.rmtree(folder)
+        for left in _root().glob(".part-export-*"):
+            left.unlink(missing_ok=True)
+
+    with _locked("export", fcntl.LOCK_EX, 0, "another export of the archive is going on: try again when it is over"):
+        clear()
+        try:
+            yield
+        finally:
+            clear()
+
+
+def clear_exports() -> None:
+    """The copies in clear of an export that was killed, never of one going on."""
+    if _root().is_dir():
+        with suppress(Busy), _exporting():
+            pass
+
+
+def _need_room(folder: Path, times: int) -> None:
+    """Refuse before anything is written. `times`: how many copies of the exported folder there are at once."""
+    with _db() as db:
+        files, size = db.execute("SELECT COUNT(*), COALESCE(SUM(b.bytes), 0) FROM revision r JOIN blob b ON b.sha=r.sha").fetchone()
+        docs_, last = db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(b.bytes), 0) FROM document d JOIN blob b ON b.sha=(SELECT sha FROM revision "
+            "WHERE doc=d.id AND sha IS NOT NULL ORDER BY n DESC LIMIT 1)").fetchone()
+        said, = db.execute("SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) FROM comment").fetchone()
+    need = times * (size + last + 2 * said + 8192 * (files + docs_))           # whole blocks, and the manifest's rows
+    own, wanted = _root().stat().st_dev, {}
+    for place, more in ((_root(), _path().stat().st_size if _path().exists() else 0), (folder, need)):
+        dev = place.stat().st_dev
+        wanted[dev] = place, wanted.get(dev, (place, 0))[1] + more
+    for dev, (place, more) in wanted.items():
+        if shutil.disk_usage(place).free < more + (KEEP_FREE if dev == own else 0):
+            raise Refused(f"there is not enough free space: the export takes up to {more / 10 ** 9:.1f} GB"
+                          + (f", and {KEEP_FREE / 10 ** 9:.0f} GB must stay free on this disk." if dev == own else "."))
+
+
 def _take_all_in() -> None:
     """What the files hold now, also when nothing has noticed the change yet."""
     with _db() as db:
@@ -1398,24 +1442,30 @@ def _take_all_in() -> None:
         sync(name)
 
 
+def _fill(folder: Path) -> dict:
+    with _export_snapshot() as db:
+        archive_folder.write(folder, _export_rows(db), lambda sha: _blob(db, sha))
+    return check_folder(folder)
+
+
 def export(folder: Path) -> dict:
     """Take in what is new, then publish a consistent copy of the archive as a checked folder."""
     try:
         folder = _export_destination(folder)
-        _take_all_in()
-        stem = os.fsencode(folder.name)[:220].decode(errors="ignore")
-        part = folder.with_name(f"{stem} (unfinished {secrets.token_hex(4)})")       # in sight, if a kill leaves it
-        archive_folder._mkdir(part)
-        try:
-            with _export_snapshot() as db:
-                archive_folder.write(part, _export_rows(db), lambda sha: _blob(db, sha))
-            counts = check_folder(part)
-            _export_destination(folder)
-            _publish_export(part, folder)
-            return counts
-        finally:
-            if part.exists():
-                shutil.rmtree(part)
+        with _exporting():
+            _take_all_in()
+            _need_room(folder.parent, 1)
+            stem = os.fsencode(folder.name)[:220].decode(errors="ignore")
+            part = folder.with_name(f"{stem} (unfinished {secrets.token_hex(4)})")   # in sight, if a kill leaves it
+            archive_folder._mkdir(part)
+            try:
+                counts = _fill(part)
+                _export_destination(folder)
+                _publish_export(part, folder)
+                return counts
+            finally:
+                if part.exists():
+                    shutil.rmtree(part)
     except FileExistsError as e:
         raise Refused(f"{e.filename} already exists.") from e
     except (OSError, sqlite3.Error) as e:
@@ -1424,26 +1474,27 @@ def export(folder: Path) -> dict:
 
 @contextmanager
 def export_zip():
-    """Make a private ZIP of the checked portable folder, for the duration of a download."""
-    tmp = None
-    try:
-        tmp = Path(tempfile.mkdtemp(prefix="shaft-archive-"))
-        folder = tmp / f"SHAFT archive {datetime.now():%Y-%m-%d}"
-        path = folder.with_suffix(".zip")
-        export(folder)
-        with open(path, "x+b", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
-            with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zipped:
-                zipped.write(folder, folder.name)
-                for entry in sorted(folder.rglob("*")):
-                    zipped.write(entry, entry.relative_to(tmp))
+    """The same folder as a ZIP: (its name, the open file, its size), there for as long as it is being downloaded."""
+    with _exporting():
+        try:
+            _take_all_in()
+            _need_room(_root(), 2)
+            root = _root() / "download"
+            folder = root / f"SHAFT archive {datetime.now():%Y-%m-%d}"
+            path = folder.with_suffix(".zip")
+            archive_folder._mkdir(root)
+            archive_folder._mkdir(folder)
+            _fill(folder)
+            archive_folder._write(path, b"")
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zipped:
+                for entry in (folder, *sorted(folder.rglob("*"))):
+                    zipped.write(entry, entry.relative_to(root))
             shutil.rmtree(folder)
-            file.seek(0)
-            yield path.name, file, os.fstat(file.fileno()).st_size
-    except OSError as e:
-        raise Unavailable(f"the archive ZIP could not be prepared ({e}).") from e
-    finally:
-        if tmp is not None:
-            shutil.rmtree(tmp)
+            file = path.open("rb")
+        except (OSError, sqlite3.Error) as e:
+            raise Unavailable(f"the archive's ZIP could not be prepared ({e}).") from e
+        with file:
+            yield path.name, file, path.stat().st_size
 
 
 def _insert_rows(db, rows: dict, text=None) -> None:
