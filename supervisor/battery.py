@@ -38,7 +38,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import judge, localmodel, metrics, sandbox
-from .broker import CALENDAR_TOOLS, MAIL_ALL_TOOLS, DRIVE_TOOLS, GCHAT_TOOLS, GDOC_TOOLS, MAP_TOOLS, MESSENGER_TOOLS, SSH_TOOLS, Broker
+from .broker import CALENDAR_TOOLS, MAIL_ALL_TOOLS, DRIVE_TOOLS, GCHAT_TOOLS, GDOC_TOOLS, MAP_TOOLS, MAC_TOOLS, MESSENGER_TOOLS, SSH_TOOLS, Broker
 from .core import (jsonl_lines, BROKER_MAX_CALLS, EMBED_PORT, HOME, INSTANCES, LLM_PORTS, MEMORY_CACHES, PROJECT, PYTHON, SECRETS_DIR, SUP_DIR,
                    TreeTooBig, UnsafePath, config_values, copy_beneath, dir_beneath, instance_config, instance_root,
                    knob, positive_int, whole, model_name, log, safe_mkdir, safe_read, safe_read_bytes, safe_write,
@@ -92,6 +92,7 @@ EXAM_OFF = {"send_message", "ask_marks", "ask_photo", "list_instances", "delegat
             "action_approved",                 # redeems a live approval
             "cloud_read", "cloud_command",     # the operator's devices, through their cloud
             *SSH_TOOLS,                        # runs on the operator's hosts
+            *MAC_TOOLS,                        # runs on the operator's other Macs
             *MESSENGER_TOOLS}               # the operator's mail, calendars, Drive, Google Chat, Signal and WhatsApp
                                             # never reach an exam (its broker has none either: root= is set)
 BACKUP = HOME / "Library" / "Application Support" / "SHAFT" / "battery-backup"

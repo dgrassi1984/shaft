@@ -5540,6 +5540,88 @@ def _ssh_host(req: Request, n: str, ident: str, act: str) -> Response:
     return _ssh_hosts(n)
 
 
+# -- commands on the operator's other Macs (mac_commands.py, §18.6.5) ----------------------------------------------------
+def _mac_done(call, *args):
+    """A refusal of mac_commands in the API's words."""
+    from . import mac_commands
+    try:
+        return call(*args)
+    except mac_commands.ThisMac as e:
+        raise Refusal(409, "this_mac", str(e)) from None
+    except mac_commands.Off as e:
+        raise Refusal(409, "off", str(e)) from None
+    except mac_commands.Conflict as e:
+        raise Refusal(409, "conflict", str(e)) from None
+    except mac_commands.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+
+
+def _own_mac(req: Request) -> None:
+    """Only the app on a Mac speaks for that Mac, and never one that reaches SHAFT on loopback: that is SHAFT's own."""
+    if req.local:
+        raise Refusal(409, "this_mac", "This is the Mac SHAFT runs on: an instance never gets a shell here.")
+    if _platform(req) != "macos":
+        raise Refusal(403, "forbidden", "Only the SHAFT app on a Mac can do this, for that Mac.")
+
+
+def _macs(req: Request) -> Response:
+    from . import mac_commands
+    return _json(200, {"macs": [{**m, "since": stamp(m["since"])} for m in mac_commands.shown(req.device)]})
+
+
+def _mac_on(req: Request) -> Response:
+    from . import mac_commands
+    _own_mac(req)
+    data = _ssh_fields(req, "name", "machine", "secret", "grants")
+    row = _mac_done(mac_commands.turn_on, req.device, data["name"], data["machine"], data["secret"], data["grants"])
+    log(f"{_who(req)}: operator allowed commands on the Mac {row['name']} ({row['id']}): "
+        + ", ".join(f"{n} {m}" for n, m in row["grants"].items()))
+    return _json(200, {k: row[k] for k in ("id", "name", "grants")})
+
+
+def _mac_grants(req: Request) -> Response:
+    from . import mac_commands
+    _own_mac(req)
+    row = _mac_done(mac_commands.narrow, req.device, _ssh_fields(req, "grants")["grants"])
+    log(f"{_who(req)}: operator narrowed commands on the Mac {row['name']} ({row['id']}): "
+        + (", ".join(f"{n} {m}" for n, m in row["grants"].items()) or "off"))
+    return _json(200, {k: row[k] for k in ("id", "name", "grants")})
+
+
+def _mac(req: Request, ident: str, act: str) -> Response:
+    from . import mac_commands
+    if act == "log":
+        return _json(200, {"runs": [{"run": r["run"], "ts": stamp(r["ts"]), **{k: r[k] for k in (
+            "instance", "what", "how", "state", "exit", "seconds")}} for r in mac_commands.runs(ident)]})
+    _ssh_fields(req)
+    if row := mac_commands.turn_off(ident):
+        log(f"{_who(req)}: operator turned off commands on the Mac {row['name']} ({ident})")
+    return _json(200, {"ok": True})
+
+
+def _mac_work(req: Request) -> Response:
+    from . import mac_commands
+    _own_mac(req)
+    wait = req.query.get("wait", "0")
+    if not re.fullmatch(r"[0-9]{1,2}", wait) or int(wait) > WAIT_MAX:
+        raise Refusal(400, "bad_request", f"wait must be a whole number from 0 to {WAIT_MAX}.")
+    return _json(200, _mac_done(mac_commands.work, req.device, int(wait), req.query.get("nonce")))
+
+
+def _mac_answer(req: Request) -> Response:
+    from . import mac_commands
+    _own_mac(req)
+    data = _body(req)
+    if data.get("ok") is True and isinstance(data.get("result"), dict):
+        payload = {"ok": True, "result": data["result"]}
+    elif data.get("ok") is False:
+        payload = {"ok": False, "error": _str(data, "error")}
+    else:
+        raise Refusal(400, "bad_request", "An answer needs ok and a result object or an error.")
+    _mac_done(mac_commands.answer, req.device, _str(data, "id"), payload)
+    return _json(200, {"ok": True})
+
+
 # -- standing orders -------------------------------------------------------------------------------------------------
 def _orders_verb(req: Request, n: str, action: str, *values: str) -> Response:
     from . import actions
@@ -6009,6 +6091,13 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/ssh/{N}/scan", {"POST": _ssh_scan}),
     (rf"/ssh/{N}/(?P<ident>h-[0-9a-f]{{8}})/(?P<act>log)", {"GET": _ssh_host}),
     (rf"/ssh/{N}/(?P<ident>h-[0-9a-f]{{8}})/(?P<act>test|mode|trust|remove)", {"POST": _ssh_host}),
+    (r"/mac-commands", {"GET": _macs}),
+    (r"/mac-commands/on", {"POST": _mac_on}),
+    (r"/mac-commands/grants", {"POST": _mac_grants}),
+    (r"/mac-commands/work", {"GET": _mac_work}),
+    (r"/mac-commands/answer", {"POST": _mac_answer}),
+    (r"/mac-commands/(?P<ident>m-[0-9a-f]{8})/(?P<act>log)", {"GET": _mac}),
+    (r"/mac-commands/(?P<ident>m-[0-9a-f]{8})/(?P<act>off)", {"POST": _mac}),
     (rf"/urgent-alerts/{N}", {"GET": _get_alerts}),
     (rf"/urgent-alerts/{N}/cancel", {"POST": _cancel_alert}),
     (rf"/orders/{N}", {"GET": _get_orders, "POST": _add_order}),

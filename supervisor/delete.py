@@ -65,6 +65,7 @@ def own_files(name: str) -> list[Path]:
              s / "matured" / f"{name}.jsonl", s / "matured" / f"{name}.day", s / "code_changes" / f"{name}.jsonl",
              s / "gate-held" / name, s / "gate-runs" / f"{name}.jsonl",
              s / "probation" / f"{name}.json", s / "ssh" / f"{name}.jsonl", s / "ssh-keys" / name,
+             s / "mac-commands" / f"{name}.jsonl",
              s / "egress" / f"{name}.jsonl", s / "egress" / f"{name}-offline.jsonl",
              s / "egress" / f"{name}-control-offline.jsonl", s / "trials" / f"egress-{name}.jsonl", s / "trials" / name,
              s / "jobs" / f"{name}.jsonl", s / "watch" / name, s / "battery" / f"off-{name}", s / "battery" / "results" / f"{name}.jsonl",
@@ -510,7 +511,7 @@ Its Telegram bot token is not here: `shaft telegram token {name}` sets one again
 def delete(name: str, *, keep_archive: bool = True, unsaved: str = "", say=print) -> int:
     """Remove the instance (refusals raise Refused). The caller has asked for the confirmation. `unsaved`: the token of
     the list of documents missing from the document archive that the operator agreed to lose (documents.unsaved)."""
-    from . import archive as documents, browser, core, doc_search, docs, kill, mind, pinned_cards, telegram, work
+    from . import archive as documents, browser, core, doc_search, docs, kill, mac_commands, mind, pinned_cards, telegram, work
     from .runner import Busy, end_warm, run_lock
     if not NAME_RE.match(name) or name == "operator":
         raise Refused(f"not an instance name: {name!r}")
@@ -551,6 +552,7 @@ def delete(name: str, *, keep_archive: bool = True, unsaved: str = "", say=print
                 raise
             log(f"delete {name} by operator: " + ", ".join(found.describe())
                 + (f"; archived to {_shown(where)}" if where else "; no archive (--no-archive)"))
+            mac_commands.forget(name)
             if found.folder:
                 browser.sweep(found.folder)   # no orphaned Chromium keeps its profile open
             telegram_edits = _telegram_edits(name)

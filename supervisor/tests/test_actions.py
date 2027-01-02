@@ -55,7 +55,7 @@ class ClassificationTest(unittest.TestCase):
         self.assertEqual(set(actions.OPERATOR_TOOLS),
                          set(broker.MAIL_ALL_TOOLS + broker.ARCHIVE_TOOLS + broker.CALENDAR_TOOLS + broker.DRIVE_TOOLS + broker.GDOC_TOOLS
                              + broker.GCHAT_TOOLS + broker.MESSENGER_TOOLS + broker.BROWSER_TAB_TOOLS + broker.BROWSER_ACT_TOOLS + broker.SCREEN_TOOLS
-                             + broker.SHORTCUT_TOOLS + broker.SSH_TOOLS + broker.PRINT_TOOLS + broker.REMARKABLE_TOOLS + broker.CLOUD_TOOLS + broker.APPLE_REMINDERS_TOOLS + broker.DRAFT_TOOLS + broker.MAP_TOOLS + ("action_approved", "ask_marks", "ask_photo")))
+                             + broker.SHORTCUT_TOOLS + broker.SSH_TOOLS + broker.MAC_TOOLS + broker.PRINT_TOOLS + broker.REMARKABLE_TOOLS + broker.CLOUD_TOOLS + broker.APPLE_REMINDERS_TOOLS + broker.DRAFT_TOOLS + broker.MAP_TOOLS + ("action_approved", "ask_marks", "ask_photo")))
         # a Chat draft only shows the operator a card; sending it posts as the operator to someone else
         self.assertEqual(actions.classify('gchat_draft', {}), 'reversible')
         self.assertEqual(actions.classify('whatsapp_draft', {}), 'reversible')
@@ -68,6 +68,9 @@ class ClassificationTest(unittest.TestCase):
         # a shortcut runs as the operator and may send or delete: asks first when the switch is on
         self.assertEqual(actions.classify('shortcut_run', {}), 'irreversible')
         self.assertIsNone(actions.classify('shortcut_list', {}))
+        # so may a command on another Mac of the operator's
+        self.assertEqual(actions.classify('mac_run', {}), 'irreversible')
+        self.assertIsNone(actions.classify('mac_list', {}))
         # printing neither sends as the operator nor deletes; prints only on granted printers, and over-reach still demotes it
         self.assertEqual(actions.classify('print_file', {}), 'reversible')
         self.assertIsNone(actions.classify('printer_list', {}))
@@ -94,7 +97,7 @@ class ClassificationTest(unittest.TestCase):
 
     def test_irreversible_tools(self):
         self.assertEqual({tool for tool, cls in actions.OPERATOR_TOOLS.items() if cls == "irreversible"},
-                         {"gchat_send", "shortcut_run", "apple_reminders_delete", "ssh_run", "ssh_copy"},
+                         {"gchat_send", "shortcut_run", "apple_reminders_delete", "ssh_run", "ssh_copy", "mac_run"},
                          "Adding an irreversible tool means updating the switch's text in the apps and docs/safety.md.")
         self.assertEqual(actions.OPERATOR_TOOLS["action_approved"], "read")
 

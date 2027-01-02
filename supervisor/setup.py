@@ -172,6 +172,10 @@ def _granted(a: dict) -> list[str]:
     if a.get("ssh"):
         lines.append("SSH on their hosts " + ", ".join(g["label"] for g in a["ssh"]) + ", where you may run commands with "
                      "ssh_run" + (" (they approve each one on a card unless the host is set to run freely)"))
+    from . import mac_commands
+    if macs := mac_commands.granted(a["instance"]):
+        lines.append("commands on their other Macs " + ", ".join(m["name"] for m in macs) + " with mac_run (they approve "
+                     "each one on a card unless that Mac is set to run freely)")
     if a["telegram"]:
         lines.append("a Telegram bot of your own, through which they can talk with you")
     return lines

@@ -480,33 +480,32 @@ def log_path(name: str) -> Path:
     return core.SUP_DIR / "ssh" / f"{name}.jsonl"
 
 
-def _append(name: str, row: dict) -> None:
-    path = log_path(name)
+def _append(path: Path, row: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))    # commands may hold what only the operator should read
     jsonl.append_locked(path, [json.dumps(row, ensure_ascii=False) + "\n"])
 
 
 @contextlib.contextmanager
-def logged(name: str, grant: dict, what: str, how: str):
+def logged(name: str, grant: dict, what: str, how: str, *, path: Path | None = None, to: str = ""):
     """One run in the log: written before it starts, so a run whose end was lost is still there. The body sets
-    `row["result"]`; without one, nothing ran on the host."""
-    ident, row = secrets.token_hex(6), {}
-    _append(name, {"run": ident, "ts": datetime.now().isoformat(timespec="seconds"), "id": grant["id"],
-                   "label": grant["label"], "to": f"{grant['user']}@{grant['host']}:{grant['port']}", "what": what,
+    `row["result"]`; without one, nothing ran on the host. `path`, `to`: another log of the same shape (mac_commands)."""
+    ident, row, path = secrets.token_hex(6), {}, path or log_path(name)
+    _append(path, {"run": ident, "ts": datetime.now().isoformat(timespec="seconds"), "id": grant["id"],
+                   "label": grant["label"], "to": to or f"{grant['user']}@{grant['host']}:{grant['port']}", "what": what,
                    "how": how})
     try:
         yield row
     finally:
         r: Result | None = row.get("result")
-        _append(name, {"run": ident, "end": True, "state": "failed" if r is None else "unknown" if r.code is None
+        _append(path, {"run": ident, "end": True, "state": "failed" if r is None else "unknown" if r.code is None
                        else "done", "exit": r.code if r else None, "seconds": round(r.seconds, 1) if r else None})
 
 
-def runs(name: str, ident: str | None = None, limit: int = 100) -> list[dict]:
+def runs(name: str, ident: str | None = None, limit: int = 100, *, path: Path | None = None) -> list[dict]:
     """Newest first."""
     out: dict[str, dict] = {}
-    for row in jsonl.rows(log_path(name)):
+    for row in jsonl.rows(path or log_path(name)):
         if row.get("end"):
             if row.get("run") in out:
                 out[row["run"]].update(state=row["state"], exit=row["exit"], seconds=row["seconds"])

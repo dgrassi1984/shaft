@@ -86,6 +86,8 @@ OPERATOR_TOOLS = {
     # Run freely lets SSH calls run directly while the irreversible class is staged. A refused class still blocks them.
     # ssh_approved runs what the operator's Run on the card already decided
     'ssh_hosts': 'read', 'ssh_run': 'irreversible', 'ssh_copy': 'irreversible', 'ssh_approved': 'read',
+    # on another Mac of his (mac_commands.py): as for SSH, Run freely there runs directly while the class is staged
+    'mac_list': 'read', 'mac_run': 'irreversible',
     # neither sends as the operator nor deletes; prints only on printers the operator granted, when asked;
     # an over-reach still demotes reversible to staged (refused until restored)
     'printer_list': 'read', 'print_file': 'reversible',
