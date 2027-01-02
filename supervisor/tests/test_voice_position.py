@@ -380,11 +380,33 @@ class PositionTest(AppTest):
         chat = self.paused("Look at", "this one")
         chat["turns"][-1]["content"] = "[screen]\n\nthis one\n\n- photo.png"
         self.assertEqual(self.said(chat)[-1]["content"], "[screen]\n\nLook at this one\n\n- photo.png")
+        chat["turns"][-1].update(content="[this one is open]\n\nthis one")      # the same words before his
+        self.assertEqual(self.said(chat)[-1]["content"], "[this one is open]\n\nLook at this one")
 
     def test_a_message_that_goes_on_never_reaches_back_over_a_clear(self):
         chat = self.paused("Book the table", "for four")
         chat["clears"] = [{"at": TS, "turn": 2}]
         self.assertEqual(self.said(chat)[-1]["content"], "for four")
+        whole = web_chat.dialogue(chat)                                  # read_thread reads past the clear
+        self.assertEqual(whole[-1][2], "for four")
+        self.assertNotIn("had not finished", whole[1][2])
+
+    def test_messages_queued_from_two_screens_are_not_taken_for_one_said_in_the_car(self):
+        chat = self.paused("Book the table", "")
+        queued = [turn("user", TS, words, shown=words, via="voice", surface=on, mid=words)
+                  for words, on in (("from the phone", {"on": "iphone"}), ("for four", self.CAR))]
+        chat["turns"].pop()
+        chat["queued"] = queued
+        self.assertTrue(web_chat._flush_queue(chat))
+        self.assertEqual(self.said(chat)[-1]["content"], "from the phone\n\nfor four")
+
+    def test_the_feed_says_nothing_of_a_message_that_has_not_gone_on_yet(self):
+        chat = self.paused("Book the table", "for four", "on Friday")
+        chat["turns"].pop()
+        web_chat.save(chat)
+        lines = [i["spoken"]["line"] for i in self.get(f"/app/v1/chat/wisp/{CID}")["items"] if i.get("spoken")]
+        self.assertIn("You went on speaking", lines[0])
+        self.assertEqual(lines[1], "Interrupted before any of it was heard aloud")
 
     def test_what_is_prepared_while_the_operator_goes_on_is_the_whole_message(self):
         """Prepared for the last words alone, memory was searched for them and then again for the whole."""

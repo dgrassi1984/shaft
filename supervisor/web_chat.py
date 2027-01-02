@@ -847,9 +847,9 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
     last_answer = max((k for k, t in enumerate(turns) if t["role"] != "user" and not t.get("retried")
                        and not t.get("reaction_only")), default=-1)
     items = []
-    clears = chat.get("clears") or []
-    cut, before, _ = _went_on(turns, clears[-1]["turn"] if clears else 0)
-    cut = cut if before else set()               # nothing said after it yet: it may not go on
+    cut, _, waiting = _went_on(chat)
+    if waiting:                                  # nothing said after the last one yet: it may not go on
+        cut.discard(max(cut))
     listened = None                              # what the device measured of the spoken turn last shown (voice_heard)
     for k, t in enumerate(turns):
         if t.get("hidden"):                      # the opening (opening): the instance read it, the operator never wrote it
@@ -1460,6 +1460,8 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
         turn["via"] = "voice"
         if any(t.get("via") != "voice" for t in queued):
             turn["all_spoken"] = False
+        if len({(t.get("surface") or {}).get("on") for t in queued}) > 1:
+            turn["screens_mixed"] = True           # not all of it was said where the last was (_went_on)
         from . import manner
         if merged := manner.merge([t.get("manner") for t in queued if t.get("via") == "voice" and t.get("manner")]):
             turn["manner"] = merged
@@ -1822,8 +1824,7 @@ def warm_voice(chat: dict, text: str = "", over: bool = False, *, changed: bool 
     from . import voices
     name = chat["instance"]
     if text and (surface or {}).get("on", "carplay") in ("carplay", "iphone"):     # memory is searched for what the reply will be asked
-        clears = chat.get("clears") or []
-        text = " ".join(filter(None, (_went_on(chat["turns"], clears[-1]["turn"] if clears else 0)[2], text)))
+        text = " ".join(filter(None, (_went_on(chat)[2], text)))
     try:
         so_far = [] if over else _api_messages(chat, voiced=True)
         messages = [m for m in so_far if m["role"] == "system"]
@@ -1910,18 +1911,24 @@ def _valid_spoken(turn: dict) -> dict | None:
     return position
 
 
-def _went_on(turns: list[dict], start: int = 0) -> tuple[set[int], dict[int, str], str]:
+def _went_on(chat: dict) -> tuple[set[int], dict[int, str], str]:
     """In the car a pause ends the message, and often the operator had only stopped to think: they go on speaking before
-    a word of the answer is heard. Then it is one message. From turns[start:]: the answers cut that way, what was said
+    a word of the answer is heard. Then it is one message (never across a clear). The answers cut that way, what was said
     before each message that goes on (by its index), and what was said so far when the last answer was cut and nothing
     followed yet. Read from the turns each time, which stay as they were sent."""
     cut, before, said, waiting, last = set(), {}, "", "", None
-    for k, t in enumerate(turns):
-        if k < start or t.get("retried") or t.get("hidden"):
+    clears = {c["turn"] for c in chat.get("clears") or []}
+    for k, t in enumerate(chat.get("turns") or []):
+        if k in clears:
+            if waiting:
+                cut.discard(last)
+            said = waiting = ""
+        if t.get("retried") or t.get("hidden"):
             continue
         if t["role"] == "user":
             words = t.get("shown", t.get("content", "")).strip()
             in_car = (t.get("via") == "voice" and t.get("all_spoken", True) and not t.get("page") and "after" not in t
+                      and not t.get("screens_mixed")
                       and (t.get("surface") or {}).get("on") == "carplay")
             if waiting and in_car:
                 before[k] = waiting
@@ -1944,9 +1951,9 @@ def _went_on(turns: list[dict], start: int = 0) -> tuple[set[int], dict[int, str
 def _whole(before: str, turn: dict) -> str:
     """The content of a message that goes on with what was said `before` it, from the start."""
     shown, content = turn.get("shown", "").strip(), turn["content"]
-    if not shown or shown not in content:
-        return f"{before} {content}".strip()
-    return content.replace(shown, f"{before} {shown}", 1)
+    if shown and not content.startswith(shown) and (at := content.find(f"\n\n{shown}")) >= 0:
+        return f"{content[:at]}\n\n{before} {content[at + 2:]}"       # after what the screen showed (deck.looking)
+    return f"{before} {content}".strip()
 
 
 def _spoken_text(turn: dict, omit_remainder: bool, went_on: bool = False) -> str:
@@ -1985,7 +1992,8 @@ def _spoken_text(turn: dict, omit_remainder: bool, went_on: bool = False) -> str
 # so doing the work again could do it twice.
 NOT_SPOKEN_NOTE = (
     "If the operator says they had not spoken when an answer of yours was interrupted aloud, what you were given as their "
-    "message after it was your own voice heard back, not their words: do not act on it. Say the rest of that answer from "
+    "message after it was your own voice heard back, not their words (where it was given whole, only what comes after "
+    "what they had said before): do not act on it. Say the rest of that answer from "
     "where it stopped, without starting over (read_thread shows what was written). If work of that answer was stopped "
     "too, do not go on with it or repeat any of it yet: say what you know had been started, and that something more may "
     "have been, then ask whether to go on. Before you go on, check what was really done wherever you can.")
@@ -2047,7 +2055,7 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         line = reactions.note(reacted.get(reactions.key(target)), name)
         return f"{text}\n{line}" if line else text
     own = []
-    cut, before, _ = _went_on(turns, mark["turn"] if mark else 0)
+    cut, before, _ = _went_on(chat)
     for k, t in enumerate(turns):
         position = _valid_spoken(t)
         if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only")
