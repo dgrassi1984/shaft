@@ -161,7 +161,8 @@ def _flock(name: str, what: str, wait: bool):
 
 
 def leave_unscrubbed(name: str, since: datetime, marks: dict[str, int]) -> None:
-    """A reply's changes go with the next commit: from where that one must look for secrets."""
+    """What a reply, or a cycle that lends the instance, wrote goes with the next commit: from where that one must look
+    for secrets."""
     folder = _locks() / f"{name}.unscrubbed"
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / f"{time.time_ns()}-{os.getpid()}.tmp"
@@ -189,12 +190,7 @@ def _told(name: str) -> dict:
 def baseline(name: str) -> tuple[datetime, dict[str, int]] | None:
     """(when it began, the sizes of its append-only mind files then) of a cycle going on beside this process's reply:
     what it wrote since is committed with the reply, so secrets are looked for from there (redact.scrub_mind)."""
-    return lender(name) if elsewhere(name) else None
-
-
-def lender(name: str) -> tuple[datetime, dict[str, int]] | None:
-    """The same of the last cycle that lent the instance, ended or crashed since: its marker file still says it."""
-    if not (told := _told(name)).get("started"):
+    if not elsewhere(name) or not (told := _told(name)).get("started"):
         return None
     return datetime.fromisoformat(told["started"]), told.get("marks") or {}
 
@@ -322,6 +318,8 @@ class Alongside:
 
     def _tell(self) -> None:
         started = self.before.get("started")
+        if started:          # should it crash, whoever commits next still looks for secrets from where it began
+            leave_unscrubbed(self.name, started, self.before.get("marks") or {})
         told = {"pid": os.getpid(), "at": f"{datetime.now():%H:%M}", "marks": self.before.get("marks") or {},
                 **({"started": started.isoformat()} if started else {})}
         self.marker.seek(0)

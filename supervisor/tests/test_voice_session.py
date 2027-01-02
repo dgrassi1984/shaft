@@ -988,6 +988,12 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
                     mock.patch.dict(sessions.sessions, {("going", True): going}):
                 sessions.sweep()
                 self.assertEqual(stop.called, stopped)
+        stop.reset_mock()
+        going = mock.Mock(lent=True, wanted=0, stop_preparing=stop, busy=lambda: True)     # a reply comes during the look
+        with mock.patch.object(api, "has_room", side_effect=lambda gb: setattr(going, "wanted", 1)), \
+                mock.patch.dict(sessions.sessions, {("going", True): going}):
+            sessions.sweep()
+        stop.assert_not_called()
 
     def test_a_real_reply_that_comes_while_the_cycle_lets_go_has_the_instance(self):
         """Bug guarded (Codex review): the preparation took the lock the reply was waiting for, and started its process."""

@@ -1125,7 +1125,7 @@ def _scrub_mind(name: str, root: Path, before: dict):
         except Exception as e:
             log(f"{name}: secrets NOT scrubbed from its mind files — {type(e).__name__}: {e}")
             return False
-    if look():
+    if look() and cycle is None:                 # a cycle beside it writes on: its own settle looks again, or who finds it dead
         for path, _, _ in left:
             path.unlink(missing_ok=True)
     return look
@@ -3078,12 +3078,8 @@ class Turn:
                 self.writer.end(self.ok)
             handoffs = self.broker.handoffs[self.handoffs_seen:] if self.broker else []
             configured = self.broker.config_writes[self.config_seen:] if self.broker else []
-            if self.before.get("borrowed"):      # a typed reply made ready in a cycle's place
-                # Whoever commits next looks for secrets from where that cycle began: it may crash now, or have already.
-                if began := alongside.lender(self.name):
-                    alongside.leave_unscrubbed(self.name, *began)
-                if _left_to_cycle(self.name, configured):
-                    return                       # what there is to commit is the cycle's, half done
+            if self.before.get("borrowed") and _left_to_cycle(self.name, configured):
+                return       # a typed reply made ready in a cycle's place: what there is to commit is the cycle's, half done
             if self.shared:
                 with settling(self.name):
                     _settle_shared(self.name, self, partial(_settle, self.name, self.root, self.kind, self.before,

@@ -580,8 +580,7 @@ class SettleBesideTest(unittest.TestCase):
         from supervisor import mind
         note = self.root / "memory/half.md"
         note.parent.mkdir(exist_ok=True)
-        began = datetime.now() - timedelta(hours=1)
-        beside = self.cycle_beside(started=began.isoformat(), marks={"memory/journal.md": 3})
+        beside = self.cycle_beside()
         for borrowed, cycle, commits in ((True, True, False), (True, False, True), (False, False, True)):
             with self.subTest(borrowed=borrowed, cycle=cycle):
                 if not cycle:
@@ -592,28 +591,39 @@ class SettleBesideTest(unittest.TestCase):
                 with mock.patch.object(mind, "commit", wraps=mind.commit) as committed:
                     turn.end()
                 self.assertEqual(committed.called, commits)
-                if not commits:                      # Codex review: should the cycle crash, its secrets are still looked for
-                    with mock.patch("supervisor.redact.scrub_mind") as scrub:
-                        runner._scrub_mind("kiln", self.root, {"started": datetime.now(), "marks": {"memory/journal.md": 10 ** 6}})
-                    self.assertEqual(scrub.call_args.args[2:4], (began, {"memory/journal.md": 3}))
                 self.assertEqual(note.read_text(), f"half {borrowed} {cycle}\n")
                 self.assertIsNone(turn.held)
 
-    def test_a_cycle_that_died_while_a_reply_was_made_ready_leaves_no_secret_unlooked_for(self):
-        """Bug guarded (pre-gate review): the preparation's own commit looked only from where the preparation began."""
+    def test_a_cycle_that_dies_after_it_lent_the_instance_leaves_no_secret_unlooked_for(self):
+        """Bug guarded (pre-gate and Codex reviews): the next commit looked only from where its own run began, whether it
+        was the preparation's, a reconcile's before it, or a later run's."""
         journal = self.root / "memory/journal.md"
         journal.parent.mkdir(exist_ok=True)
-        journal.write_text("old\n")
-        beside = self.cycle_beside(started=(datetime.now() - timedelta(hours=1)).isoformat(), marks={"memory/journal.md": 4})
-        with journal.open("a") as f:
-            f.write("the value is hunter2-hunter2\n" + "and then a long day of work\n" * 40)
-        turn = runner.Turn("kiln", self.root, "api", shared=True)
-        turn.before, turn.held = {**runner._snapshot(self.root), "borrowed": True}, runner.ExitStack()
-        beside.close()
-        with mock.patch("supervisor.redact.secret_values", return_value={"hunter2-hunter2": "KEY"}):
-            turn.end()
-        self.assertNotIn("hunter2", journal.read_text())
-        self.assertEqual(alongside.unscrubbed("kiln"), [])
+        began = {"started": datetime.now() - timedelta(hours=1), "marks": {"memory/journal.md": 4}}
+        secret, later = "the value is hunter2-hunter2\n", "and then a long day of work\n" * 40
+        for how in ("a reply made ready", "any run", "a reply was settled beside it first"):
+            with self.subTest(how), mock.patch.object(runner, "model_server", return_value=None), \
+                    mock.patch("supervisor.redact.secret_values", return_value={"hunter2-hunter2": "KEY"}):
+                journal.write_text("old\n")
+                held = runner._Held("kiln", "live")
+                held.acquire(wait=False)
+                along = alongside.Alongside("kiln", held)
+                along.before = began
+                with alongside.prepare("kiln"):
+                    self.assertTrue(along.enter(preparation=True))
+                if "first" in how:
+                    with mock.patch.dict(alongside._here, clear=True):       # as the API's process sees it
+                        self.assertTrue(alongside.elsewhere("kiln"))
+                        runner._scrub_mind("kiln", self.root, runner._snapshot(self.root))
+                with journal.open("a") as f:
+                    f.write(secret + later)
+                alongside._here.pop("kiln")
+                along.marker.close()                                         # it crashed
+                turn = runner.Turn("kiln", self.root, "api", shared=True)
+                turn.before, turn.held = {**runner._snapshot(self.root), "borrowed": how == "a reply made ready"}, runner.ExitStack()
+                turn.end()
+                self.assertNotIn("hunter2", journal.read_text())
+                self.assertEqual(alongside.unscrubbed("kiln"), [])           # once
 
     def test_secrets_are_looked_for_from_where_the_cycle_began(self):
         """The reply's commit carries what the cycle wrote before the reply started."""

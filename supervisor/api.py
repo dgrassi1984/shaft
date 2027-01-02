@@ -910,7 +910,7 @@ class VoiceSessions:
             return
         names = set(instance_names())
         for key, s in sessions:
-            if s.lent and not s.wanted and (stop := s.stop_preparing) and not has_room(PREPARE_ROOM_GB / 2):
+            if s.lent and (stop := s.stop_preparing) and not has_room(PREPARE_ROOM_GB / 2) and not s.wanted:
                 stop()                           # its process is ended by the next sweep (why_end)
             if s.busy() or not (why := self.why_end(s, names)):
                 continue
