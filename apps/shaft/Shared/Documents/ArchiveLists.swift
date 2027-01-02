@@ -34,6 +34,7 @@ struct ArchiveLists: View {
     private var topic: ArchiveBrowser.Topic? {
         switch route {
         case .topic(let key): .named(key)
+        case .folder(let key): .folder(key)
         case .other: .other
         default: nil
         }
@@ -49,6 +50,7 @@ struct ArchiveLists: View {
     private var title: String {
         switch route {
         case .topic(let key): topicName ?? key
+        case .folder(let key): archiveFolderTitle(key, in: browser)
         case .other: String(localized: "Other", table: "DocumentArchive")
         case .working: String(localized: "Instances’ working notes", table: "DocumentArchive")
         default: String(localized: "All Documents", table: "DocumentArchive")

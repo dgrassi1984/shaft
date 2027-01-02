@@ -154,13 +154,39 @@ struct DocumentArchiveTests {
         #expect(browser.topics.compactMap(\.name) == ["Garden", "Work"])
         #expect(browser.topics.map(\.count) == [3, 1])
         #expect(browser.other.map(\.id) == ["other", "seventh"])
-        #expect(browser.documents(in: .waiting).map(\.id) == ["waiting"])
+        #expect(browser.documents(in: .folder("")).map(\.id) == ["waiting"])
         #expect(browser.workingCount == 2)
         #expect(browser.working.map(\.id) == ["ada", "wisp"])
         #expect(browser.working.map { $0.documents.map(\.id) } == [["working-older"], ["working-newest"]])
         #expect(browser.waiting == 1)
         #expect(browser.trash.map(\.id) == ["trash"])
         #expect(browser.titles["title"] == "Soil report")
+    }
+
+    /// The first hours: nothing has a topic yet, and a flat list was all there was to go by.
+    @Test func whatIsStillToBeSortedIsFoundByFolderUntilItHasATopic() throws {
+        func archive(_ sorted: String) throws -> DocumentArchive {
+            let rows = [("a", "field-notes/one.md"), ("b", "Field-Notes/deep/two.md"), ("c", "work/three.md"), ("d", "four.md"),
+                        ("e", "drafts/five.md")].map { id, path in
+                """
+                {"id":"\(id)","section":"s1","title":"File","instance":"wisp","path":"\(path)","file":"there",
+                 "at":"2026-12-0\(id == "a" ? 2 : 1)T12:00:00Z","added":"2026-11-01T10:00:00Z","by":"wisp","sha":"abc",
+                 "bytes":24,"versions":1,"open_comments":0,"working":\(id == "e"),\(id == "a" || id == "c" ? sorted : #""sorted":false"#)}
+                """
+            }
+            return try decode(DocumentArchive.self, """
+                {"documents":[\(rows.joined(separator: ","))],"sections":[],"folders":{},"backup":{"kept":0,"bytes":0},"can_sort":true}
+                """)
+        }
+        let first = ArchiveBrowser(try archive(#""sorted":false"#))
+        #expect(first.folders.map(\.name) == ["Field notes", "Work", nil])
+        #expect(first.folders.map(\.count) == [2, 1, 1])
+        #expect(first.documents(in: .folder("field-notes")).map(\.id) == ["a", "b"])
+        #expect(first.topics.isEmpty && first.other.isEmpty)
+        let later = ArchiveBrowser(try archive(#""sorted":true,"labels":[{"kind":"topic","name":"Garden","by":"shaft"}]"#))
+        #expect(later.folders.map(\.count) == [1, 1])
+        #expect(later.folders.map(\.id) == [.folder("field-notes"), .folder("")])
+        #expect(later.topics.map(\.count) == [2])
     }
 
     @Test func topicTagsAndChangeMonthGroups() throws {

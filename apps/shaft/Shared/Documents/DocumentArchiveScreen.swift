@@ -114,6 +114,17 @@ struct DocumentArchiveScreen: View {
         } message: { Text(sectionProblem ?? "") }
     }
 
+    private var pages: ArchivePages {
+        let back: (() -> Void)? = path.isEmpty ? nil : { pop() }
+        let close: (() -> Void)? = layout == .sheet ? { dismiss() } : nil
+        let before: ArchiveRoute? = path.dropLast().last
+        return ArchivePages(follow: { path.append($0) }, back: back, backTitle: before.map { title(of: $0) } ?? archiveTitle,
+                            close: close, search: {
+            path.removeAll()
+            searchFocus += 1
+        })
+    }
+
     private var content: some View {
         ZStack {
             home
@@ -126,16 +137,7 @@ struct DocumentArchiveScreen: View {
         }
         .background(Color.canvas)
         .uxScreen("archive")
-        .environment(\.archivePages, ArchivePages(
-            follow: { path.append($0) },
-            back: path.isEmpty ? nil : pop,
-            backTitle: path.dropLast().last.map { title(of: $0) } ?? archiveTitle,
-            close: layout == .sheet ? { dismiss() } : nil,
-            search: {
-                path.removeAll()
-                searchFocus += 1
-            }
-        ))
+        .environment(\.archivePages, pages)
         #if os(macOS)
         .navigationTitle(windowTitle ?? archiveTitle)
         #else
@@ -167,7 +169,7 @@ struct DocumentArchiveScreen: View {
     @ViewBuilder
     private func destination(_ route: ArchiveRoute, depth: Int) -> some View {
         switch route {
-        case .topic, .other, .all, .working:
+        case .topic, .folder, .other, .all, .working:
             if let browser, let archive {
                 ArchiveLists(route: route, browser: browser, archive: archive, revision: turn,
                              client: client, refresh: refresh, renameTopic: { name in
@@ -237,6 +239,7 @@ struct DocumentArchiveScreen: View {
     private func title(of route: ArchiveRoute) -> String {
         switch route {
         case .topic(let key): browser?.topics.first { $0.id == .named(key) }?.name ?? key
+        case .folder(let key): archiveFolderTitle(key, in: browser)
         case .other: String(localized: "Other", table: "DocumentArchive")
         case .all: String(localized: "All Documents", table: "DocumentArchive")
         case .working: String(localized: "Instances’ working notes", table: "DocumentArchive")
@@ -365,7 +368,12 @@ struct DocumentArchiveScreen: View {
                 turn += 1
             }
             // A topic without documents has no page: its last one went elsewhere, or it was renamed on another device.
-            if case .topic(let key)? = path.last, browser?.documents(in: .named(key)).isEmpty != false { pop() }
+            // So has a folder whose documents all have their topic by now.
+            switch path.last {
+            case .topic(let key): if browser?.documents(in: .named(key)).isEmpty != false { pop() }
+            case .folder(let key): if browser?.documents(in: .folder(key)).isEmpty != false { pop() }
+            default: break
+            }
             pass += 1
             read.succeed()
         } catch {

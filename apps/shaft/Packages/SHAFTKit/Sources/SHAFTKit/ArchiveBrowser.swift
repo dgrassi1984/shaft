@@ -3,8 +3,9 @@ import Foundation
 public struct ArchiveBrowser: Sendable {
     public enum Topic: Sendable, Hashable {
         case named(String), other
-        /// Not looked at yet: it has no topic because nobody has read it, not because none fits.
-        case waiting
+        /// Not looked at yet: it has no topic because nobody has read it, not because none fits. Until then it is found by
+        /// its first folder, "" for none.
+        case folder(String)
     }
 
     public struct TopicCount: Sendable, Identifiable {
@@ -43,6 +44,8 @@ public struct ArchiveBrowser: Sendable {
     public let topics: [TopicCount]
     public let topicNames: [String]
     public let other: [ArchivedDocument]
+    /// Where the documents still to be sorted are: one leaves as its document gets its topic.
+    public let folders: [TopicCount]
     public let working: [Group<String>]
     public let workingCount: Int
     public let waiting: Int
@@ -81,6 +84,13 @@ public struct ArchiveBrowser: Sendable {
             if $0.count != $1.count { return $0.count > $1.count }
             return ($0.name ?? "").localizedStandardCompare($1.name ?? "") == .orderedAscending
         }
+        folders = grouped.compactMap { key, docs in
+            guard case .folder(let folder) = key else { return nil }
+            return TopicCount(id: key, name: folder.isEmpty ? nil : docs.first.map { Self.readable(Self.folder($0)) }, count: docs.count)
+        }.sorted {
+            guard let lhs = $0.name, let rhs = $1.name else { return $0.name != nil }
+            return lhs.localizedStandardCompare(rhs) == .orderedAscending
+        }
         topicNames = Self.names(.topic, in: live)
         sectionsByID = Dictionary(archive.sections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let partition = archive.grouped(newest)
@@ -97,8 +107,20 @@ public struct ArchiveBrowser: Sendable {
     }
 
     public static func topic(_ doc: ArchivedDocument) -> Topic {
-        guard let name = doc.topic else { return doc.sorted ? .other : .waiting }
+        guard let name = doc.topic else {
+            return doc.sorted ? .other : .folder(folder(doc).folding(options: .caseInsensitive, locale: nil))
+        }
         return .named(name.folding(options: .caseInsensitive, locale: nil))
+    }
+
+    private static func folder(_ doc: ArchivedDocument) -> String {
+        doc.path.firstIndex(of: "/").map { String(doc.path[..<$0]) } ?? ""
+    }
+
+    /// A folder's name as words, as the server makes a file's.
+    private static func readable(_ name: String) -> String {
+        let words = name.split { $0 == "-" || $0 == "_" || $0.isWhitespace }.joined(separator: " ")
+        return words.isEmpty ? name : words.prefix(1).uppercased() + words.dropFirst()
     }
 
     public func documents(in topic: Topic) -> [ArchivedDocument] { byTopic[topic] ?? [] }

@@ -123,8 +123,7 @@ struct ArchiveHome: View {
                         Text("Topics", tableName: "DocumentArchive").archiveSectionHeading()
                             .padding(.top, Design.Space.s12)
                     }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 210 : (width >= 700 ? 185 : 132)),
-                                                 spacing: Design.Space.s12)], spacing: Design.Space.s12) {
+                    tiles {
                         ForEach(browser.topics) { topic in
                             if case .named(let key) = topic.id, let name = topic.name {
                                 topicTile(Text(name), count: topic.count, route: .topic(key))
@@ -135,6 +134,19 @@ struct ArchiveHome: View {
                         }
                     }
                 }
+            }
+            if !browser.folders.isEmpty {
+                Text("Folders", tableName: "DocumentArchive").archiveSectionHeading()
+                    .padding(.top, Design.Space.s12)
+                tiles {
+                    ForEach(browser.folders) { folder in
+                        if case .folder(let key) = folder.id {
+                            topicTile(Text(archiveFolderTitle(key, in: browser)), count: folder.count, route: .folder(key))
+                        }
+                    }
+                }
+            }
+            if archive?.canSort == true {
                 if browser.waiting > 0, intake?.filling == nil { archiveSortingCount(browser.waiting).font(.footnote).foregroundStyle(Color.textSecondary) }
                 Divider().overlay(Color.hairline)
                 ArchivePageLink(route: .working) {
@@ -186,6 +198,11 @@ struct ArchiveHome: View {
                 }
             }
         }
+    }
+
+    private func tiles<Tiles: View>(@ViewBuilder _ contents: () -> Tiles) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 210 : (width >= 700 ? 185 : 132)),
+                                     spacing: Design.Space.s12)], spacing: Design.Space.s12, content: contents)
     }
 
     private func topicTile(_ title: Text, count: Int, route: ArchiveRoute) -> some View {
@@ -314,6 +331,11 @@ extension Text {
     func archiveSectionHeading() -> some View {
         font(.title3.bold()).foregroundStyle(Color.textPrimary).accessibilityAddTraits(.isHeader)
     }
+}
+
+func archiveFolderTitle(_ key: String, in browser: ArchiveBrowser?) -> String {
+    key.isEmpty ? String(localized: "Without a folder", table: "DocumentArchive")
+                : browser?.folders.first { $0.id == .folder(key) }?.name ?? key
 }
 
 func archiveDocumentCount(_ count: Int) -> Text {

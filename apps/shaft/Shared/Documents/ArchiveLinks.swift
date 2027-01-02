@@ -5,7 +5,7 @@ import MarkdownUI
 #endif
 
 enum ArchiveRoute: Hashable {
-    case topic(String), other, all, working, trash, sections
+    case topic(String), folder(String), other, all, working, trash, sections
     case document(String), citation(String), file(SidebarPin)
 }
 
