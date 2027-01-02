@@ -15,7 +15,9 @@ extension ArchiveLevel {
 struct ArchiveLevelPicker: View {
     let title: String
     let level: ArchiveLevel?
+    let instance: String
     var wholeArchive = false
+    var keepsDocuments = false
     let choose: (ArchiveLevel?) -> Void
 
     @State private var pending: ArchiveLevel?
@@ -27,22 +29,38 @@ struct ArchiveLevelPicker: View {
                 Text(ArchiveLevel.label(level)).tag(Optional(level))
             }
         }
-        .confirmationDialog(Text("Give access to the whole archive?", tableName: "DocumentArchive"),
+        .confirmationDialog(wholeArchive
+                            ? Text("Give access to the whole archive?", tableName: "DocumentArchive")
+                            : Text("Give access to this section?", tableName: "DocumentArchive"),
                             isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
                             titleVisibility: .visible, presenting: pending) { level in
             Button { choose(level) } label: { Text("Give Access", tableName: "DocumentArchive") }
-        } message: { _ in
-            Text("This includes every section made later.", tableName: "DocumentArchive")
+        } message: { next in
+            let label = ArchiveLevel.label(next)
+            let lines = [
+                String(localized: "\(instance): \(label)", table: "DocumentArchive"),
+                wholeArchive ? String(localized: "This includes every section made later.", table: "DocumentArchive") : nil,
+                warnsAboutKeptDocuments(next)
+                    ? String(localized: "New documents written by each section’s instance in its kept folders will be seen at once.",
+                             table: "DocumentArchive") : nil
+            ]
+            Text(lines.compactMap { $0 }.joined(separator: "\n"))
         }
     }
 
     private func select(_ next: ArchiveLevel?) {
-        guard next != level else { return }
-        if wholeArchive, let next {
+        guard pending == nil, next != level else { return }
+        if let next, wholeArchive || warnsAboutKeptDocuments(next) {
             pending = next
         } else {
             choose(next)
         }
+    }
+
+    private func warnsAboutKeptDocuments(_ next: ArchiveLevel) -> Bool {
+        guard keepsDocuments else { return false }
+        guard let level else { return true }
+        return ArchiveLevel.allCases.drop(while: { $0 != level }).dropFirst().contains(next)
     }
 }
 
@@ -61,22 +79,38 @@ struct ArchiveAccessNotes: View {
 
 struct ArchiveAccessRows: View {
     let archive: ArchiveAccess
+    let instance: String
     let setGrant: (AccessGrant) -> Void
 
     var body: some View {
         ArchiveLevelPicker(title: String(localized: "Whole archive", table: "DocumentArchive"), level: archive.all,
-                           wholeArchive: true) { setGrant(.archive(section: nil, level: $0)) }
+                           instance: instance, wholeArchive: true,
+                           keepsDocuments: archive.sections.contains { $0.keeps?.isEmpty == false }) {
+            setGrant(.archive(section: nil, level: $0))
+        }
         ForEach(archive.sections) { section in
             VStack(alignment: .leading) {
-                ArchiveLevelPicker(title: section.title, level: section.level) {
+                let keepsDocuments = section.keeps?.isEmpty == false
+                ArchiveLevelPicker(title: section.title, level: section.level, instance: instance,
+                                   keepsDocuments: keepsDocuments) {
                     setGrant(.archive(section: section.id, level: $0))
                 }
                 if let all = archive.all {
                     archiveWholeAccess(all)
                 }
+                if keepsDocuments { ArchiveKeptDocumentsNote() }
             }
         }
         ArchiveAccessNotes()
+    }
+}
+
+struct ArchiveKeptDocumentsNote: View {
+    var body: some View {
+        Text("New documents enter this section by themselves, and are seen at once.", tableName: "DocumentArchive")
+            .font(.footnote)
+            .foregroundStyle(Color.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

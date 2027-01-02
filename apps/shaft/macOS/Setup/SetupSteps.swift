@@ -548,11 +548,19 @@ final class SetupSteps {
     }
 
     func setArchiveGrant(_ grant: AccessGrant, name: String, store: InstancesStore) {
-        guard accessPrepared == name, !busy else { return }
+        guard accessPrepared == name, !busy, access?.archive != nil else { return }
         perform("archive-grant", \.savingArchiveGrant, store: store) { [weak self] client, current in
-            let fresh = try await client.grantAccess(name, grant)
-            guard current(), let self, self.accessPrepared == name else { return }
-            self.access?.archive = fresh.archive
+            do {
+                let fresh = try await client.grantAccess(name, grant)
+                guard current(), let self, self.accessPrepared == name else { return }
+                self.access?.archive = fresh.archive
+            } catch {
+                let fresh = try? await client.access(name)
+                if current(), let self, self.accessPrepared == name {
+                    self.access?.archive = fresh?.archive
+                }
+                throw error
+            }
         }
     }
 

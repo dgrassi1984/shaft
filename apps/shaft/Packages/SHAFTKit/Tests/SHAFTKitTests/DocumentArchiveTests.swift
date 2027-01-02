@@ -129,13 +129,16 @@ struct DocumentArchiveTests {
             """)
         let supported = try decode(DocsList.self, """
             {"dir":"notes/docs","max_bytes":262144,"docs":[],
-             "archive":{"docs":{"notes/field.md":"doc_example"},"folders":["","notes"],"future":true}}
+             "archive":{"docs":{"notes/field.md":"doc_example"},"folders":["","notes"],
+                        "readers":[{"instance":"example","level":"propose","via":"all"}],"future":true}}
             """)
         #expect(old.archive == nil)
         #expect(unavailable.archive == nil)
         #expect(empty.archive?.docs == [:])
+        #expect(empty.archive?.readers == nil)
         #expect(supported.archive?.docs == ["notes/field.md": "doc_example"])
         #expect(supported.archive?.folders == ["", "notes"])
+        #expect(supported.archive?.readers == [ArchiveReader(instance: "example", level: .propose, via: "all")])
         let roundTrip = try SHAFTJSON.decoder().decode(DocsList.self, from: SHAFTJSON.encoder().encode(supported))
         #expect(roundTrip == supported)
     }
@@ -301,9 +304,11 @@ struct DocumentArchiveTests {
         let sample = try SHAFTJSON.decoder().decode(Fixture.self, from: data)
         #expect(sample.listing.canShare == true)
         #expect(sample.listing.readers?.first?.level == .read)
-        #expect(sample.listing.sections.first?.own == true)
+        #expect(sample.listing.sections.first?.own == false)
+        #expect(sample.listing.sections.first?.instance == "example-source")
         #expect(sample.listing.sections.first?.readers?.map(\.via) == ["all", "section"])
         #expect(sample.access.archive?.sections.first?.level == .propose)
+        #expect(sample.access.archive?.sections.first?.keeps == ["", "notes"])
         #expect(sample.access.archive?.all == nil)
         #expect(sample.waiting.by == "example-writer")
         let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -320,6 +325,10 @@ struct DocumentArchiveTests {
         #expect(old.readers == nil)
         #expect(old.sections.first?.own == nil)
         #expect(old.sections.first?.readers == nil)
+        let oldAccess = try decode(ArchiveAccess.self, """
+            {"all":null,"sections":[{"id":"sec_reference","title":"Reference","level":null}]}
+            """)
+        #expect(oldAccess.sections.first?.keeps == nil)
 
         var access = try #require(object["access"] as? [String: Any])
         for archive in [nil, NSNull()] as [NSNull?] {
@@ -408,6 +417,71 @@ struct DocumentArchiveTests {
                 ["id": "doc_example", "section": "sec_reference", "token": "old"])
         #expect(server.requests[2].json as? [String: String] ==
                 ["id": "doc_example", "section": "sec_reference", "token": "fresh"])
+    }
+
+    @Test func demoMoveTokenTracksOnlyTheDocumentAndItsSections() async throws {
+        let run = DemoServer.start(replyNow: { Date() })
+        defer { DemoServer.finish(run.id) }
+        let client = APIClient(credential: .init(baseURL: DemoServer.baseURL, device: "demo", secret: "demo",
+                                                 name: "demo", login: "demo"), session: run.session)
+        let listing = try await client.archive()
+        let document = try #require(listing.documents.first)
+        let destination = try #require(listing.sections.first { $0.id != document.section })
+        let roster = try await client.instances()
+        guard case .value(let instances, _) = roster else {
+            Issue.record("Expected a full instance list")
+            return
+        }
+        let reader = try #require(instances.instances.first { $0.name != document.instance }?.name)
+        let preview = try await client.archiveMovePreview(document.id, section: destination.id)
+
+        let other = try await client.saveArchiveSection(title: "Example")
+        _ = try await client.grantAccess(reader, .archive(section: other.id, level: .write))
+        _ = try await client.saveArchiveSection(id: other.id, title: "Another section")
+        _ = try await client.deleteArchiveSection(other.id)
+        _ = try await client.grantAccess(reader, .archive(section: other.id, level: nil))
+        #expect(try await client.archiveMovePreview(document.id, section: destination.id).token == preview.token)
+
+        _ = try await client.saveArchiveSection(id: document.section, title: "Renamed source")
+        let renamedSource = try #require(try await client.confirmArchiveMove(document.id, preview: preview))
+        _ = try await client.saveArchiveSection(id: destination.id, title: "Renamed destination")
+        let renamedDestination = try #require(try await client.confirmArchiveMove(document.id, preview: renamedSource))
+
+        _ = try await client.grantAccess(reader, .archive(section: document.section, level: .read))
+        let losesReader = try #require(try await client.confirmArchiveMove(document.id, preview: renamedDestination))
+        #expect(losesReader.loses.map(\.instance) == [reader])
+        _ = try await client.grantAccess(reader, .archive(section: destination.id, level: .write))
+        let changesLevel = try #require(try await client.confirmArchiveMove(document.id, preview: losesReader))
+        #expect(changesLevel.changes.first?.level == .write)
+
+        _ = try await client.renameDoc(document.instance, path: document.path, title: "Renamed document")
+        let renamedDocument = try #require(try await client.confirmArchiveMove(document.id, preview: changesLevel))
+        #expect(renamedDocument.title == "Renamed document")
+        #expect(try await client.confirmArchiveMove(document.id, preview: renamedDocument) == nil)
+    }
+
+    @Test func demoShowsWhoSeesKeptFolders() async throws {
+        let run = DemoServer.start(replyNow: { Date() })
+        defer { DemoServer.finish(run.id) }
+        let client = APIClient(credential: .init(baseURL: DemoServer.baseURL, device: "demo", secret: "demo",
+                                                 name: "demo", login: "demo"), session: run.session)
+        let listing = try await client.archive()
+        let section = try #require(listing.sections.first { $0.instance != nil })
+        let owner = try #require(section.instance)
+        let roster = try await client.instances()
+        guard case .value(let instances, _) = roster else {
+            Issue.record("Expected a full instance list")
+            return
+        }
+        let reader = try #require(instances.instances.first { $0.name != owner }?.name)
+        _ = try await client.setArchiveFolder(owner, folder: "", keep: true)
+        _ = try await client.grantAccess(owner, .archive(section: nil, level: .write))
+        let access = try await client.grantAccess(reader, .archive(section: section.id, level: .read))
+        #expect(access.archive?.sections.first { $0.id == section.id }?.keeps == [""])
+        #expect(try await client.archive().folders[owner] == [""])
+        let membership = try #require(try await client.docs(owner).archive)
+        #expect(membership.folders == [""])
+        #expect(membership.readers == [ArchiveReader(instance: reader, level: .read, via: "section")])
     }
 
     private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {

@@ -187,6 +187,7 @@ struct DocumentArchiveScreen: View {
                 Label { Text("Section actions", tableName: "DocumentArchive") } icon: { Image(systemName: "ellipsis.circle") }
                     .labelStyle(.iconOnly)
             }
+            .accessibilityLabel(Text("Actions for \(section.title)", tableName: "DocumentArchive"))
         }
         .disabled(savingSection)
     }
@@ -197,7 +198,7 @@ struct DocumentArchiveScreen: View {
         editingSection = true
     }
 
-    private func changeSection(_ change: @escaping () async throws -> Void) {
+    private func changeSection(_ change: @escaping @MainActor () async throws -> Void) {
         guard !savingSection else { return }
         savingSection = true
         Task {
@@ -310,7 +311,7 @@ struct ArchivedDocumentView: View {
     let id: String
     let client: APIClient
     let open: (SidebarPin) -> Void
-    let changed: () async -> Void
+    let changed: @MainActor () async -> Void
     var closeArchive: (() -> Void)? = nil
     var canShare: Bool? = nil
 

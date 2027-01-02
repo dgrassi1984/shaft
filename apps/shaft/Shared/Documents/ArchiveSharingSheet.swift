@@ -16,10 +16,12 @@ enum ArchiveShareTarget: Identifiable {
 struct ArchiveSharingSheet: View {
     let client: APIClient
     let target: ArchiveShareTarget
-    let changed: () async -> Void
+    let changed: @MainActor () async -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var people: [Person]?
+    @State private var sectionTitle: String?
+    @State private var keepsDocuments = false
     @State private var read = ReadState()
     @State private var saving = false
     @State private var problem: String?
@@ -36,15 +38,18 @@ struct ArchiveSharingSheet: View {
             Form {
                 LoadWarnings(read.failure, retry: load)
                 if let people {
+                    if target.section != nil, keepsDocuments { ArchiveKeptDocumentsNote() }
                     if people.isEmpty {
                         Text("No instances.", tableName: "DocumentArchive")
                     }
                     ForEach(people) { person in
                         VStack(alignment: .leading) {
                             if person.available {
-                                ArchiveLevelPicker(title: person.id, level: person.level, wholeArchive: target.section == nil) {
+                                ArchiveLevelPicker(title: person.id, level: person.level, instance: person.id,
+                                                   wholeArchive: target.section == nil, keepsDocuments: keepsDocuments) {
                                     setLevel($0, for: person.id)
                                 }
+                                .disabled(!read.confirmed)
                             } else {
                                 Text(person.id)
                                 Text("Archive access cannot be read now.", tableName: "DocumentArchive")
@@ -61,7 +66,7 @@ struct ArchiveSharingSheet: View {
                 }
             }
             .disabled(saving)
-            .navigationTitle(target.section?.title ?? String(localized: "Whole archive", table: "DocumentArchive"))
+            .navigationTitle(sectionTitle ?? target.section?.title ?? String(localized: "Whole archive", table: "DocumentArchive"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Text("Done", tableName: "DocumentArchive") }
@@ -82,15 +87,20 @@ struct ArchiveSharingSheet: View {
 
     private func load() async {
         do {
-            async let archive = client.archive()
-            guard case .value(let roster, _) = try await client.instances() else { return }
-            let listing = try await archive
+            async let instances = client.instances()
+            let listing = try await client.archive()
             let section = target.section.flatMap { target in listing.sections.first { $0.id == target.id } }
             if target.section != nil && section == nil {
-                people = nil
-                read.fail(String(localized: "This section is gone.", table: "DocumentArchive"))
+                sectionIsGone()
                 return
             }
+            sectionTitle = section?.title
+            keepsDocuments = if let section {
+                section.instance.flatMap { listing.folders[$0] }?.isEmpty == false
+            } else {
+                listing.folders.values.contains { !$0.isEmpty }
+            }
+            guard case .value(let roster, _) = try await instances else { return }
             let names = roster.instances.map(\.name) + (roster.paused ?? []).map(\.name)
             var rows: [Person] = []
             for name in names {
@@ -112,8 +122,13 @@ struct ArchiveSharingSheet: View {
         }
     }
 
+    private func sectionIsGone() {
+        people = nil
+        read.fail(String(localized: "This section is gone.", table: "DocumentArchive"))
+    }
+
     private func setLevel(_ level: ArchiveLevel?, for name: String) {
-        guard !saving else { return }
+        guard !saving, read.confirmed else { return }
         saving = true
         Task {
             defer { saving = false }
@@ -122,7 +137,13 @@ struct ArchiveSharingSheet: View {
                 if let index = people?.firstIndex(where: { $0.id == name }) {
                     if let access = fresh.archive {
                         if let section = target.section {
-                            people?[index].level = access.sections.first { $0.id == section.id }?.level
+                            guard let saved = access.sections.first(where: { $0.id == section.id }) else {
+                                sectionIsGone()
+                                await changed()
+                                return
+                            }
+                            sectionTitle = saved.title
+                            people?[index].level = saved.level
                         } else {
                             people?[index].level = access.all
                         }
@@ -134,6 +155,8 @@ struct ArchiveSharingSheet: View {
                 await changed()
             } catch {
                 problem = APIError.from(error)?.message
+                read.reset()
+                await load()
             }
         }
     }
@@ -142,7 +165,7 @@ struct ArchiveSharingSheet: View {
 struct ArchiveMoveSheet: View {
     let client: APIClient
     let document: ArchivedDocument
-    let moved: () async -> Void
+    let moved: @MainActor () async -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var sections: [DocumentArchive.Section]?
@@ -179,7 +202,11 @@ struct ArchiveMoveSheet: View {
                         Text("No other sections.", tableName: "DocumentArchive")
                     }
                     ForEach(sections) { section in
-                        Button(section.title) { run { preview = try await client.archiveMovePreview(document.id, section: section.id) } }
+                        Button(section.title) {
+                            run(reloadOnMissing: true) {
+                                preview = try await client.archiveMovePreview(document.id, section: section.id)
+                            }
+                        }
                     }
                 } else if !working {
                     Button { loadSections() } label: { Text("Try Again", tableName: "DocumentArchive") }
@@ -218,15 +245,17 @@ struct ArchiveMoveSheet: View {
     }
 
     private func loadSections() {
-        run {
-            let listing = try await client.archive()
-            let current = listing.documents.first { $0.id == document.id }?.section ?? document.section
-            sections = listing.sections.filter { $0.id != current }
-        }
+        run { try await fetchSections() }
+    }
+
+    private func fetchSections() async throws {
+        let listing = try await client.archive()
+        let current = listing.documents.first { $0.id == document.id }?.section ?? document.section
+        sections = listing.sections.filter { $0.id != current }
     }
 
     private func confirm(_ shown: ArchiveMovePreview) {
-        run {
+        run(reloadOnMissing: true) {
             // If fetching the replacement fails, the stale preview is no longer actionable.
             preview = nil
             updated = false
@@ -240,14 +269,22 @@ struct ArchiveMoveSheet: View {
         }
     }
 
-    private func run(_ action: @escaping () async throws -> Void) {
+    private func run(reloadOnMissing: Bool = false, _ action: @escaping @MainActor () async throws -> Void) {
         guard !working else { return }
         working = true
         problem = nil
         Task {
             defer { working = false }
             do { try await action() }
-            catch { problem = APIError.from(error)?.message }
+            catch {
+                let failure = APIError.from(error)
+                problem = failure?.message
+                if reloadOnMissing, failure?.status == 404 {
+                    preview = nil
+                    sections = nil
+                    try? await fetchSections()
+                }
+            }
         }
     }
 }

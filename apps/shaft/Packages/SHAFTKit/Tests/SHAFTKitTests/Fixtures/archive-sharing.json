@@ -6,8 +6,8 @@
       {
         "id": "sec_reference",
         "title": "Reference",
-        "instance": null,
-        "own": true,
+        "instance": "example-source",
+        "own": false,
         "readers": [
           {"instance": "example", "level": "read", "via": "all"},
           {"instance": "example-writer", "level": "propose", "via": "section"}
@@ -15,7 +15,7 @@
       }
     ],
     "documents": [],
-    "folders": {},
+    "folders": {"example-source": ["", "notes"]},
     "backup": {"at": null, "kept": 0, "bytes": 0}
   },
   "access": {
@@ -30,7 +30,7 @@
     "google_accounts": [],
     "archive": {
       "all": null,
-      "sections": [{"id": "sec_reference", "title": "Reference", "level": "propose"}]
+      "sections": [{"id": "sec_reference", "title": "Reference", "level": "propose", "keeps": ["", "notes"]}]
     }
   },
   "waiting": {

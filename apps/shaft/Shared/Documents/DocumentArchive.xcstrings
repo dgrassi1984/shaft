@@ -11,6 +11,16 @@
         }
       }
     },
+    "%@: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: %2$@"
+          }
+        }
+      }
+    },
     "%lld open comments": {
       "localizations": {
         "it": {
@@ -107,6 +117,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "L’accesso cambierà"
+          }
+        }
+      }
+    },
+    "Actions for %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Azioni per %@"
           }
         }
       }
@@ -471,6 +491,16 @@
         }
       }
     },
+    "Give access to this section?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dare accesso a questa sezione?"
+          }
+        }
+      }
+    },
     "In the Trash": {
       "localizations": {
         "it": {
@@ -597,6 +627,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Nuova sezione…"
+          }
+        }
+      }
+    },
+    "New documents enter this section by themselves, and are seen at once.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I nuovi documenti entrano automaticamente in questa sezione e sono visibili da subito."
+          }
+        }
+      }
+    },
+    "New documents written by each section’s instance in its kept folders will be seen at once.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I nuovi documenti che l’istanza di ogni sezione scrive nelle proprie cartelle conservate saranno visibili da subito."
+          }
+        }
+      }
+    },
+    "New documents in this folder will be seen at once by %@.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I nuovi documenti in questa cartella saranno visibili da subito a %@."
           }
         }
       }
@@ -1146,7 +1206,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Da tutto l’archivio: %@"
+            "value": "Accesso tramite il permesso per tutto l’archivio: %@"
           }
         }
       }
@@ -1256,7 +1316,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Non lo vedrà più"
+            "value": "Chi non potrà più vederlo"
           }
         }
       }
@@ -1266,7 +1326,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lo vedrà"
+            "value": "Chi potrà vederlo"
           }
         }
       }

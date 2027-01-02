@@ -4,6 +4,7 @@ import Foundation
 public struct DocumentArchiveMembership: Codable, Sendable, Equatable {
     public var docs: [String: String]
     public var folders: [String]
+    public var readers: [ArchiveReader]?
 }
 
 public struct DocumentArchive: Decodable, Sendable, Equatable {
@@ -79,7 +80,7 @@ public enum ArchiveLevel: String, Codable, Sendable, CaseIterable {
     case read, propose, write
 }
 
-public struct ArchiveReader: Decodable, Sendable, Equatable, Identifiable {
+public struct ArchiveReader: Codable, Sendable, Equatable, Identifiable {
     public var id: String { instance }
     public var instance: String
     public var level: ArchiveLevel
@@ -91,6 +92,7 @@ public struct ArchiveAccess: Codable, Sendable, Equatable {
         public var id: String
         public var title: String
         public var level: ArchiveLevel?
+        public var keeps: [String]?
     }
 
     public var all: ArchiveLevel?

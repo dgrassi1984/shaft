@@ -95,15 +95,21 @@ struct AccessStepView: View {
                     }
                 }
             }
-            if let archive = steps.access?.archive, let store = session.store,
-               let instance = setup.state.createdInstance {
+            if let store = session.store, let instance = setup.state.createdInstance,
+               steps.access?.archive != nil || steps.savingArchiveGrant.failure != nil {
                 group(String(localized: "Document archive", table: "DocumentArchive")) {
-                    ArchiveAccessRows(archive: archive) { grant in
-                        steps.setArchiveGrant(grant, name: instance, store: store)
+                    if let archive = steps.access?.archive {
+                        ArchiveAccessRows(archive: archive, instance: instance) { grant in
+                            steps.setArchiveGrant(grant, name: instance, store: store)
+                        }
+                        .disabled(steps.busy)
                     }
-                    .disabled(steps.busy)
                     if let failure = steps.savingArchiveGrant.failure {
-                        Text(failure).foregroundStyle(Color.warning)
+                        if steps.access?.archive == nil {
+                            SetupFailure(message: failure, retry: prepare)
+                        } else {
+                            Text(failure).foregroundStyle(Color.warning)
+                        }
                     }
                 }
             }
