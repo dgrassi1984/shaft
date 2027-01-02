@@ -1341,7 +1341,8 @@ def _no_constant(token: str):
     raise ValueError(f"{token} is not JSON")
 
 
-def _replace_json(fd: int, s: str, leaf: str, data: bytes) -> None:
+def _replace_json(fd: int, s: str, leaf: str, data: bytes, still=None) -> None:
+    """`still`: called with the new file ready, just before it takes the old one's place; it raises to stop that."""
     tmp = f".{leaf}-{secrets.token_hex(8)}.tmp"
     try:
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=fd),
@@ -1349,10 +1350,14 @@ def _replace_json(fd: int, s: str, leaf: str, data: bytes) -> None:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
+        if still:
+            still()
         os.replace(tmp, leaf, src_dir_fd=fd, dst_dir_fd=fd)
-    except OSError as e:
+    except BaseException as e:
         with contextlib.suppress(OSError):
             os.unlink(tmp, dir_fd=fd)
+        if not isinstance(e, OSError):
+            raise
         raise Refused(f"{DIR}/{s}/{leaf} cannot be written ({e.strerror})") from None
 
 
@@ -1630,7 +1635,8 @@ def tick_widget(name: str, s: str, text: str, rev: str) -> tuple[str, dict, floa
         finally:
             os.close(live)
         found, _ = current(fd)
-        _replace_json(fd, s, STATE, saved.encode())
+        # The instance writes state.json without the lock: look once more when the new file is ready
+        _replace_json(fd, s, STATE, saved.encode(), still=lambda: current(fd))
         updated = max(found["mtime"], time.time())
         with contextlib.suppress(OSError):
             updated = max(found["mtime"], os.stat(STATE, dir_fd=fd, follow_symlinks=False).st_mtime)

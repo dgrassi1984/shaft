@@ -195,7 +195,9 @@ private struct ArtifactPageBody: View {
     }
 
     private var failureNotice: String? {
-        guard let failure else { return nil }
+        guard let failure else {
+            return page.tickFailed ? String(localized: "Not ticked. Tap to open.", table: "ArtifactWidget") : nil
+        }
         return "\(failure.message) · \(refreshStamp)"
     }
 
@@ -976,6 +978,7 @@ private struct OpenItemRow: View {
                 .foregroundStyle(palette.primary)
                 .lineLimit(1)
                 .privacySensitive()
+                .accessibilityHidden(intent != nil)       // the toggle says it
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .leading) {

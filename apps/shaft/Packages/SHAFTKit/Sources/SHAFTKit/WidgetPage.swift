@@ -76,6 +76,8 @@ public struct WidgetPage: Codable, Sendable, Equatable {
     public var reason: String
     public var tickable = false
     public var rev = ""
+    /// A tick from the widget was just refused. Set by WidgetLoader, never sent or kept with the page.
+    public var tickFailed = false
 
     public init(kind: SidebarPin.Kind, title: String, text: String, items: [String],
                 doneItems: [String] = [], open: Int?, done: Int?, updated: Date?,

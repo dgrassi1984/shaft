@@ -55,7 +55,7 @@ struct TickArtifactItemIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         if let ref = WidgetPageRef(id: "\(instance)/\(slug)"), case .artifact = ref.target {
-            // WidgetKit reloads the timeline after the intent, including when a tick fails.
+            // WidgetKit reloads the timeline after the intent, including when a tick fails: the loader keeps the failure for it.
             try? await WidgetLoader.forExtension().tickItem(ref, text: text, rev: rev)
         }
         return .result()
@@ -83,6 +83,7 @@ struct ArtifactProvider: AppIntentTimelineProvider {
         }
         let minutes: Double = switch entry.content {
         case .page(_, _, failure: .some(_)), .unavailable: 15
+        case .page(let page, _, _) where page.tickFailed: 5
         default: 30
         }
         return Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(minutes * 60)))

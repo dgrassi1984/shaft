@@ -248,7 +248,8 @@ def _press(draw, document: str, state: str, text: str) -> tuple[str, dict]:
         raise NotTicked("The press did not change saved state.")
     after = draw(document, kept, "verify")
     others = rows[:matches[0]] + rows[matches[0] + 1:]
-    # The finished row can move, say when it was done, or go away: a page may hide what is done. No other may change.
+    # The finished row can move, say when it was done, or go away: a page may hide what is done. So a page that deletes
+    # the item counts as done too, as it would when the operator presses its checkbox. No other row may change.
     def count(some: list[dict]) -> Counter:
         return Counter((row["text"], row["done"]) for row in some)
     new, lost = count(after["rows"]) - count(others), count(others) - count(after["rows"])

@@ -76,9 +76,13 @@ public struct WidgetLoader: Sendable {
         // Keep the time of a deletion so a late answer cannot put the page back.
         var page: WidgetPage?
         var fetchedAt: Date
+        var tickFailedAt: Date?
 
-        func content(failure: WidgetPageFailure? = nil) -> WidgetPageContent {
-            page.map { .page($0, fetchedAt: fetchedAt, failure: failure) } ?? .gone
+        /// A refused tick is told by the loads right after it.
+        func content(at now: Date, failure: WidgetPageFailure? = nil) -> WidgetPageContent {
+            guard var page else { return .gone }
+            page.tickFailed = tickFailedAt.map { abs(now.timeIntervalSince($0)) < 60 } ?? false
+            return .page(page, fetchedAt: fetchedAt, failure: failure)
         }
     }
 
@@ -207,17 +211,17 @@ public struct WidgetLoader: Sendable {
                         try? FileManager.default.removeItem(at: file)
                         return .notPaired
                     case .failed(let reason):
-                        content = previous?.content(failure: reason) ?? .unavailable(reason)
+                        content = previous?.content(at: requestedAt, failure: reason) ?? .unavailable(reason)
                     case .received(let received):
                         if let previous, previous.fetchedAt > requestedAt {
-                            content = previous.content()
+                            content = previous.content(at: requestedAt)
                         } else {
-                            let page = KeptPage(page: received, fetchedAt: requestedAt)
+                            let page = KeptPage(page: received, fetchedAt: requestedAt, tickFailedAt: previous?.tickFailedAt)
                             var pages = kept.pages ?? [:]
                             pages[ref.id] = page
                             kept.pages = pages
                             changed = true
-                            content = page.content()
+                            content = page.content(at: requestedAt)
                         }
                     }
                     if changed { write(kept) }
@@ -231,12 +235,20 @@ public struct WidgetLoader: Sendable {
         }
     }
 
-    public func tickItem(_ ref: WidgetPageRef, text: String, rev: String) async throws {
+    /// Tick an open item as the widget showed it. When it fails, the next load says so.
+    public func tickItem(_ ref: WidgetPageRef, text: String, rev: String, now: Date = .now) async throws {
         guard let credential = try store.load() else { throw APIError.notPaired }
         let client = APIClient(credential: credential, session: session)
         // A missing reply can still mean the server applied the tick. Send it once.
-        let page = try await client.tickWidgetItem(ref, text: text, rev: rev)
-        let now = Date.now
+        let page: WidgetPage
+        do {
+            page = try await client.tickWidgetItem(ref, text: text, rev: rev)
+        } catch {
+            let failedAt = Date.now
+            update(credential, now: failedAt) { $0.pages?[ref.id]?.tickFailedAt = failedAt }
+            throw error
+        }
+        // Dated when it was asked for: a page asked for later is newer, even if this answer comes after it.
         update(credential, now: now) { kept in
             var pages = kept.pages ?? [:]
             if let previous = pages[ref.id], previous.fetchedAt > now { return }

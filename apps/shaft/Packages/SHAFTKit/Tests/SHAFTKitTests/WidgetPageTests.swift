@@ -144,11 +144,11 @@ struct WidgetPageTests {
     }
 
     @Test(arguments: ["changed", "not_ticked", "not_drawn"])
-    func refusedTickLeavesTheKeptFile(code: String) async throws {
+    func refusedTickKeepsThePageAndSaysSo(code: String) async throws {
         let f = Fixture()
         defer { f.cleanUp() }
         _ = await f.loader.loadPage(Self.artifact)
-        let before = try Data(contentsOf: f.file)
+        let before = f.loader.keptPage(Self.artifact)
         let status = code == "not_drawn" ? 503 : 409
         f.server.setAnswer { _ in .json(status, #"{"error":{"code":"\#(code)","message":"Tick failed."}}"#) }
 
@@ -157,20 +157,41 @@ struct WidgetPageTests {
         }
         #expect(error?.status == status)
         #expect(error?.code == code)
-        #expect(try Data(contentsOf: f.file) == before)
+        #expect(f.loader.keptPage(Self.artifact) == before)
+
+        f.server.setAnswer { _ in Self.response() }
+        func says(at now: Date) async -> Bool? {
+            guard case .page(let page, _, failure: nil) = await f.loader.loadPage(Self.artifact, now: now) else { return nil }
+            return page.tickFailed
+        }
+        #expect(await says(at: .now) == true)
+        #expect(await says(at: .now.addingTimeInterval(120)) == false)
     }
 
-    @Test func unreachableTickLeavesTheKeptFile() async throws {
+    @Test func unreachableTickKeepsThePage() async throws {
         let f = Fixture()
         defer { f.cleanUp() }
         _ = await f.loader.loadPage(Self.artifact)
-        let before = try Data(contentsOf: f.file)
+        let before = f.loader.keptPage(Self.artifact)
         f.server.setAnswer { _ in throw StubServer.NetworkDown() }
 
         await #expect(throws: APIError.self) {
             try await f.loader.tickItem(Self.artifact, text: "Milk", rev: "old-rev")
         }
-        #expect(try Data(contentsOf: f.file) == before)
+        #expect(f.loader.keptPage(Self.artifact) == before)
+    }
+
+    @Test func aTickAnswerDoesNotCoverAPageAskedForLater() async throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        let asked = Date.now
+        _ = await f.loader.loadPage(Self.artifact, now: asked.addingTimeInterval(5))
+        let newer = f.loader.keptPage(Self.artifact)
+        f.server.setAnswer { _ in
+            .json(200, #"{"kind":"artifact","title":"Older","text":"","items":[],"open":0,"done":1,"updated":null,"problem":""}"#)
+        }
+        try await f.loader.tickItem(Self.artifact, text: "Milk", rev: "old-rev", now: asked)
+        #expect(f.loader.keptPage(Self.artifact) == newer)
     }
 
     @Test func lostTickReplyDoesNotResendEvenIfPairingChanges() async throws {

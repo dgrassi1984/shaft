@@ -58,9 +58,9 @@ class WidgetTest(test_app_api.AppTest):
         saved = '{"checked":true,"count":1}'
         replace = artifacts._replace_json
 
-        def replace_once(fd, slug, leaf, value):
+        def replace_once(fd, slug, leaf, value, **kwargs):
             self.assertEqual(path.read_text(), '{"old":true}')
-            replace(fd, slug, leaf, value)
+            replace(fd, slug, leaf, value, **kwargs)
 
         with mock.patch.object(page_draw, "tick", return_value=(saved, drawn)) as tick, \
                 mock.patch.object(artifacts, "_replace_json", side_effect=replace_once) as write:
@@ -97,6 +97,21 @@ class WidgetTest(test_app_api.AppTest):
             self.error(self.api(self.tick_url, "POST", data), 409, "changed")
         self.assertEqual((self.page / "state.json").read_text(), '{"checked":false}')
         apns.refresh_widgets.assert_not_called()
+
+    def test_tick_gives_way_to_a_state_the_instance_writes_without_the_lock(self):
+        data = self.tick_data()
+        real = artifacts.os.fsync
+
+        def instance_writes(fd):
+            real(fd)
+            (self.page / "state.json").write_text('{"checked":false,"mine":1}')
+
+        answer = ('{"checked":true}', {"items": [{"text": "Milk", "done": True}]})
+        with mock.patch.object(page_draw, "tick", return_value=answer), \
+                mock.patch.object(artifacts.os, "fsync", side_effect=instance_writes):
+            self.error(self.api(self.tick_url, "POST", data), 409, "changed")
+        self.assertEqual((self.page / "state.json").read_text(), '{"checked":false,"mine":1}')
+        self.assertEqual(sorted(p.name for p in self.page.glob(".*.tmp")), [])
 
     def test_tick_refusals_do_not_write_or_refresh(self):
         data = self.tick_data()
