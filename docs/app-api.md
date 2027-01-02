@@ -3292,7 +3292,7 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | POST | `/ssh/<n>/<id>/test\|mode\|trust\|remove` | see §18.6.4 | 200, the fresh SSH hosts object (§18.6.4) |
 | GET | `/ssh/<n>/<id>/log` | | 200, `{"runs": [run]}` (§18.6.4) |
 | GET | `/mac-commands` | | 200, `{"macs": [mac]}` (§18.6.5) |
-| POST | `/mac-commands/on` | `{name, machine, secret, grants}` | 200, `{id, name, grants}` (§18.6.5) |
+| POST | `/mac-commands/on` | `{name, machine, secret, grants, id, held}` | 200, `{id, name, grants}` (§18.6.5) |
 | POST | `/mac-commands/grants` | `{grants}` | 200, `{id, name, grants}` (§18.6.5) |
 | GET | `/mac-commands/work` | `?wait=<seconds>&nonce=<hex>` | 200, `{id, grants, request}` (§18.6.5) |
 | POST | `/mac-commands/answer` | see §18.6.5 | 200, `{"ok": true}` |
@@ -3725,13 +3725,17 @@ routes use the calling device's pairing and require a device paired as `macos` o
 
 - `GET /mac-commands` returns `{"macs": [{id, name, live, this, grants, since}]}`. `live` means the Mac has been
   heard from in the last 40 seconds. `this` is true for the calling device's own entry. `since` is a timestamp.
-- `POST /mac-commands/on {name, machine, secret, grants}` turns on commands and returns `{id, name, grants}`.
+- `POST /mac-commands/on {name, machine, secret, grants, id, held}` turns on commands and returns `{id, name, grants}`.
   The name is 1 to 60 printable characters after whitespace normalization. Use the returned name because the
   supervisor may add a suffix for uniqueness. `machine` is the lowercase hex SHA-256 of the UTF-8 string
   `"shaft-mac:" + IOPlatformUUID`. `secret` is 32 fresh random bytes encoded as 64 lowercase hex digits. Name at
   least one existing instance in `grants`. Calling `/on` again from the same pairing keeps the id, and approvals given
   before no longer count. The secret may stay the same until the
   Mac is turned off. Adding an instance or changing `ask` to `free` goes through `/on`.
+  `id` is the Mac id this changes, or `""` for a first choice, and `held` is the grants
+  the app had until now (`{}` for a first choice). With an `id`, an instance in `held` that the supervisor no longer
+  has stays gone, one left as it was keeps at most what the supervisor has for it, and `409 off` means that commands
+  were turned off meanwhile.
 - `POST /mac-commands/grants {grants}` returns `{id, name, grants}`. It removes omitted instances and can change
   `free` to `ask`. It ignores additions and keeps `ask` when asked for `free`. It keeps the secret while any grant
   remains. An empty result turns commands off for that Mac.

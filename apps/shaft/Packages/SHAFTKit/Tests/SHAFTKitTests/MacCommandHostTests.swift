@@ -34,7 +34,7 @@ struct MacCommandHostTests {
             host.observe(server.client)
             try #require(await eventually(within: .seconds(2)) { host.availability == .available })
             #expect(!host.isOn)
-            await #expect(throws: Declined.self) { try await host.turnOn([Fixture.instance: .ask]) }
+            await #expect(throws: Declined.self) { try await host.choose(.ask, for: Fixture.instance) }
             #expect(!host.isOn)
             #expect(server.requests.allSatisfy { $0.method == "GET" })
             #expect(try store.load() == nil)
@@ -58,36 +58,35 @@ struct MacCommandHostTests {
     }
 
     @Test func serverGrantsOnlyNarrow() async throws {
+        let told = Told()
         let server = StubServer { request in
             if request.path.hasSuffix("/grants") {
-                return .json(200, #"{"id":"m-12345678","name":"Example Mac","grants":{"example":"ask"}}"#)
+                told.set(request.json?["grants"] as? [String: String] ?? [:])
+                return .json(200, #"{"id":"m-12345678","name":"Example Mac","grants":{"example":"ask","removed":"ask"}}"#)
             }
+            guard told.grants == nil else { return .json(503, "{}") }
             return try Fixture.work(grants: ["example": "free", "removed": "ask", "unknown": "free"])
         }
         let store = MemoryMacCommandStore(Fixture.record(server.client, grants: ["example": .ask, "removed": .free]))
         try await withHost(store: store) { host in
             host.observe(server.client)
-            try #require(await eventually(within: .seconds(2)) { host.isConnected && host.grants == ["example": .ask] })
-            #expect(try store.load()?.grants == ["example": .ask])
-            // The server has more than this Mac allows: it is told, by the call that only narrows.
-            try #require(await eventually(within: .seconds(2)) {
-                server.requests.contains { $0.path.hasSuffix("/grants") }
+            try #require(await eventually(within: .seconds(2)) { 
+                told.grants != nil && (try? store.load()?.pendingGrants) == false
             })
+            // The server had more than this Mac allows: it is told, by the call that only narrows.
+            #expect(told.grants == ["example": "ask", "removed": "ask"])
+            #expect(host.grants == ["example": .ask, "removed": .ask])
+            #expect(try store.load()?.grants == ["example": .ask, "removed": .ask])
             #expect(!server.requests.contains { $0.path.hasSuffix("/on") })
         }
     }
 
     /// Bug: the whole choice was sent again when one instance was added, so the name of an instance deleted meanwhile
-    /// gave its permission to a new one of that name.
-    @Test func addingOneInstanceDoesNotReviveADeletedOne() async throws {
+    /// gave its permission to a new one of that name. The server needs to know what this Mac had.
+    @Test func aChoiceSaysWhatItChanges() async throws {
         let server = StubServer { request in
             if request.path.hasSuffix("/on") {
                 return .json(200, #"{"id":"m-12345678","name":"Example Mac","grants":{"added":"ask","kept":"ask"}}"#)
-            }
-            if request.path.hasSuffix("/mac-commands") {
-                return .json(200, #"""
-                {"macs":[{"id":"m-12345678","name":"Example Mac","live":true,"this":true,"grants":{"kept":"ask"}}]}
-                """#)
             }
             return .json(503, "{}")     // no poll has told it yet
         }
@@ -95,9 +94,10 @@ struct MacCommandHostTests {
         try await withHost(store: store) { host in
             host.observe(server.client)
             try #require(await eventually(within: .seconds(2)) { host.isOn })
-            try await host.set(["kept": .ask, "deleted": .free, "added": .ask])
+            try await host.choose(.ask, for: "added")
             let sent = try #require(server.requests.last { $0.path.hasSuffix("/on") })
-            #expect(sent.json?["grants"] as? [String: String] == ["kept": "ask", "added": "ask"])
+            #expect(sent.json?["id"] as? String == "m-12345678")
+            #expect(sent.json?["held"] as? [String: String] == ["kept": "ask", "deleted": "free"])
             #expect(host.grants == ["kept": .ask, "added": .ask])
         }
     }
@@ -172,6 +172,16 @@ struct MacCommandHostTests {
         func stop(_ id: String) {}
         func stop(instance: String) {}
         func shutDown() {}
+        func waitUntilEnded() {}
+        func process(of id: String) -> ProcessIdentity? { nil }
+        func endLeftovers(_ shells: [ProcessIdentity]) {}
+    }
+
+    private final class Told: @unchecked Sendable {
+        private let lock = NSLock()
+        private var kept: [String: String]?
+        var grants: [String: String]? { lock.withLock { kept } }
+        func set(_ grants: [String: String]) { lock.withLock { kept = grants } }
     }
 
     private final class Replay: @unchecked Sendable {

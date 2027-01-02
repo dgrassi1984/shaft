@@ -1465,7 +1465,8 @@ within six hours of approval.
 
 Use **Stop** on that Mac to stop a running command. Turn commands off in **Settings → Commands** there, from any
 paired device, or with `shaft macs off "Example Mac"` on the Mac that runs the supervisor. When the receiving app
-learns commands are off, it stops running commands. A program that detaches itself completely may keep running
+learns commands are off, it stops running commands. If SHAFT on that Mac is force quit, a command can
+go on until the app opens again, which ends it. A program that detaches itself completely may keep running
 after a stop.
 
 `shaft macs log` shows recent attempts across Macs. The log includes the command, the instance, when it tried,

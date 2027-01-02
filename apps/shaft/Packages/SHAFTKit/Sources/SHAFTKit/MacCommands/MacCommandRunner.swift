@@ -8,11 +8,16 @@ protocol MacCommandRunning {
     func stop(_ id: String)
     func stop(instance: String)
     func shutDown()
+    /// At quit, after `shutDown`.
+    func waitUntilEnded()
+    func process(of id: String) -> ProcessIdentity?
+    func endLeftovers(_ shells: [ProcessIdentity])
 }
 
 @MainActor
 final class MacCommandRunner: MacCommandRunning {
     private var children: [String: MacCommandChild] = [:]
+    private var ending: [MacCommandChild] = []
 
     func start(_ request: MacCommandGate.Run) throws -> Task<MacCommandResult, any Error> {
         children = children.filter { $0.value.hasProcesses }
@@ -30,10 +35,29 @@ final class MacCommandRunner: MacCommandRunning {
 
     func shutDown() {
         for child in children.values { child.stop() }
-        // At quit and when turned off, on the main thread: a process the system holds must not hold the app.
-        let end = DispatchTime.now() + 2
-        for child in children.values { child.waitForCleanup(until: end) }
+        ending = Array(children.values)
         children.removeAll()
+    }
+
+    func waitUntilEnded() {
+        // On the main thread: a process the system holds must not hold the app.
+        let end = DispatchTime.now() + 2
+        for child in ending { child.waitForCleanup(until: end) }
+        ending.removeAll()
+    }
+
+    func process(of id: String) -> ProcessIdentity? { children[id]?.shell }
+
+    /// What ran when SHAFT was killed. Only a shell that is still the same process is ended, with what it started: when
+    /// it is gone, its number may be another program's by now.
+    func endLeftovers(_ shells: [ProcessIdentity]) {
+        guard !shells.isEmpty else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            for shell in shells {
+                var tree = ProcessTree(pid: shell.pid, root: shell)
+                tree.end()
+            }
+        }
     }
 }
 
@@ -49,12 +73,14 @@ private struct MacCommandLaunchError: LocalizedError {
 /// Each pipe has one owner after spawn. The lock protects process identity and stop state across the worker and UI.
 private final class MacCommandChild: @unchecked Sendable {
     let instance: String
+    /// Read while the process is not yet waited for, so its number is its own.
+    let shell: ProcessIdentity?
     private let pid: pid_t
     private let started = ContinuousClock.now
     private let deadline: ContinuousClock.Instant
     private let lock = NSLock()
     private let cleanedUp = DispatchGroup()
-    private var known: Set<ProcessIdentity> = []
+    private var tree: ProcessTree
     private var reaped = false
     private var stopReason = MacCommandResult.Stop.none
     private var finished: Result<MacCommandResult, any Error>?
@@ -66,6 +92,8 @@ private final class MacCommandChild: @unchecked Sendable {
         let pipes = try SpawnPipes()
         pid = try Self.spawn(request.command, pipes: pipes)
         let descriptors = pipes.takeParentEnds()
+        shell = ProcessIdentity.of(pid)
+        tree = ProcessTree(pid: pid, root: shell)
 
         cleanedUp.enter()
         cleanedUp.enter()
@@ -86,7 +114,7 @@ private final class MacCommandChild: @unchecked Sendable {
     }
 
     var hasProcesses: Bool {
-        lock.withLock { !reaped || known.contains { $0.isCurrent } }
+        lock.withLock { !reaped || tree.isAlive }
     }
 
     func result() async throws -> MacCommandResult {
@@ -101,47 +129,20 @@ private final class MacCommandChild: @unchecked Sendable {
 
     func waitForCleanup(until end: DispatchTime) { _ = cleanedUp.wait(timeout: end) }
 
-    func stop() { end(.operatorStop) }
+    /// Not on the caller's thread, the main one: it looks through every process of the Mac.
+    func stop() {
+        cleanedUp.enter()
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            end(.operatorStop)
+            cleanedUp.leave()
+        }
+    }
 
     private func end(_ reason: MacCommandResult.Stop) {
         lock.withLock {
             if stopReason == .none { stopReason = reason }
-            var signalled = Set<ProcessIdentity>()
-            for _ in 0..<10 {
-                sample()
-                let targets = known.subtracting(signalled).filter { $0.isCurrent }
-                if targets.isEmpty { break }
-                for target in targets where target.isCurrent { _ = kill(target.pid, SIGKILL) }
-                signalled.formUnion(targets)
-            }
+            tree.end(leaderIsOurs: !reaped)
         }
-    }
-
-    private func sample() {
-        let processes = ProcessIdentity.snapshot()
-        known = Set(known.filter { $0.isCurrent })
-        if !reaped, let root = processes.first(where: { $0.identity.pid == pid }) {
-            known.insert(root.identity)
-        }
-        var parents = Dictionary(uniqueKeysWithValues: known.map { ($0.pid, $0) })
-        let sessions = Set(known.compactMap { identity -> pid_t? in
-            let session = getsid(identity.pid)
-            return session == pid ? session : nil
-        })
-        var changed = true
-        while changed {
-            changed = false
-            for process in processes where parents[process.identity.pid] == nil {
-                let identity = process.identity
-                let child = parents[process.parent].map { identity.startedAfterOrWith($0) } ?? false
-                let session = getsid(identity.pid)
-                if child || (!reaped && session == pid) || sessions.contains(session) {
-                    parents[identity.pid] = identity
-                    changed = true
-                }
-            }
-        }
-        known = Set(parents.values)
     }
 
     private func collect(out: Int32, err: Int32) throws -> MacCommandResult {
@@ -158,7 +159,7 @@ private final class MacCommandChild: @unchecked Sendable {
         while true {
             let now = ContinuousClock.now
             if now >= nextSample {
-                lock.withLock { sample() }
+                lock.withLock { tree.sample(leaderIsOurs: !reaped) }
                 nextSample = now + .milliseconds(250)
             }
             if exitedAt == nil {
@@ -167,7 +168,7 @@ private final class MacCommandChild: @unchecked Sendable {
                     var info = siginfo_t()
                     if waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 {
                         guard info.si_pid == pid else { return false }
-                        sample()
+                        tree.sample(leaderIsOurs: true)
                     } else if errno == EINTR {
                         return false
                     }
@@ -364,12 +365,63 @@ private final class SpawnPipes {
     }
 }
 
-private struct ProcessIdentity: Hashable {
+/// A command's shell and all it started that can still be told to be its own.
+private struct ProcessTree {
+    let pid: pid_t
+    private var known: Set<ProcessIdentity>
+
+    init(pid: pid_t, root: ProcessIdentity?) {
+        self.pid = pid
+        known = root.map { [$0] } ?? []
+    }
+
+    var isAlive: Bool { known.contains { $0.isCurrent } }
+
+    mutating func end(leaderIsOurs: Bool = false) {
+        var signalled = Set<ProcessIdentity>()
+        for _ in 0..<10 {
+            sample(leaderIsOurs: leaderIsOurs)
+            let targets = known.subtracting(signalled).filter { $0.isCurrent }
+            if targets.isEmpty { break }
+            for target in targets where target.isCurrent { _ = kill(target.pid, SIGKILL) }
+            signalled.formUnion(targets)
+        }
+    }
+
+    /// `leaderIsOurs`: the shell was not waited for yet, so nothing else can have its number. Later its session counts
+    /// only while a process known to be of it lives: macOS gives no process the number of a session still in use.
+    mutating func sample(leaderIsOurs: Bool) {
+        let processes = ProcessIdentity.snapshot()
+        known = known.filter { $0.isCurrent }
+        if leaderIsOurs, let root = processes.first(where: { $0.identity.pid == pid }) {
+            known.insert(root.identity)
+        }
+        var parents = Dictionary(uniqueKeysWithValues: known.map { ($0.pid, $0) })
+        let hasSession = leaderIsOurs || known.contains { getsid($0.pid) == pid }
+        var changed = true
+        while changed {
+            changed = false
+            for process in processes where parents[process.identity.pid] == nil {
+                let identity = process.identity
+                let child = parents[process.parent].map { identity.startedAfterOrWith($0) } ?? false
+                if child || (hasSession && getsid(identity.pid) == pid) {
+                    parents[identity.pid] = identity
+                    changed = true
+                }
+            }
+        }
+        known = Set(parents.values)
+    }
+}
+
+struct ProcessIdentity: Codable, Hashable, Sendable {
     let pid: pid_t
     let seconds: UInt64
     let microseconds: UInt64
 
     var isCurrent: Bool { Self.read(pid)?.identity == self }
+
+    static func of(_ pid: pid_t) -> Self? { read(pid)?.identity }
 
     func startedAfterOrWith(_ other: Self) -> Bool {
         (seconds, microseconds) >= (other.seconds, other.microseconds)

@@ -173,20 +173,14 @@ struct MacCommandsForm: View {
 
     private func apply(instance: String, mode: MacCommandMode?) {
         guard !busy else { return }
-        var updated = host.grants
-        updated[instance] = mode
         busy = true
         error = nil
         Task {
             defer { busy = false }
             do {
-                if !host.isOn {
-                    guard !updated.isEmpty else { return }
-                    try await host.turnOn(updated)
-                    turningOn = false
-                } else {
-                    try await host.set(updated)
-                }
+                guard host.isOn || mode != nil else { return }
+                try await host.choose(mode, for: instance)
+                turningOn = false
             } catch {
                 if !Self.isCancelledAuthentication(error) {
                     self.error = APIError.from(error)?.message ?? error.localizedDescription

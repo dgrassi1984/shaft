@@ -20,7 +20,7 @@ extension MacCommandHost {
 
 extension MacCommandHost.Configuration {
     /// A dev run (`SHAFT_DEV_DIR`) keeps its record and history in that folder, never the operator's Keychain.
-    static func app() -> Self {
+    @MainActor static func app() -> Self {
         #if DEBUG
         if let folder = MacDevSession.directory { return .dev(folder) }
         #endif

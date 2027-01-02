@@ -99,6 +99,7 @@ struct MacCommandsOffer: View {
                 Spacer(minLength: Design.Space.s12)
                 Button(host.isOn ? "Done" : "Not now") { dismiss() }
                     .keyboardShortcut(host.isOn ? .defaultAction : .cancelAction)
+                    .disabled(host.isChanging)
             }
             .padding(.horizontal, Design.Space.s24)
             .padding(.vertical, Design.Space.s16)
@@ -106,6 +107,8 @@ struct MacCommandsOffer: View {
         }
         .background(Color.canvas)
         .frame(minWidth: 480, idealWidth: 520, minHeight: 380, idealHeight: 440)
+        // Closed as "Not now" while a choice goes through, commands would be on all the same.
+        .interactiveDismissDisabled(host.isChanging)
         .uxScreen("mac_commands.offer")
         // No text fields to lose: let the app quit cleanly while this sheet is open.
         .presentationPreventsAppTermination(false)

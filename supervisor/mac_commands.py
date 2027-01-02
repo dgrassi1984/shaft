@@ -144,9 +144,12 @@ def _current() -> dict[str, dict]:
     return {d: r for d, r in rows.items() if d in paired and not _here(r)}
 
 
-def turn_on(device: str, name, mac, secret, grants) -> dict:
+def turn_on(device: str, name, mac, secret, grants, ident="", held=None) -> dict:
     """The app on a Mac tells what its operator chose there. Its secret signs what is sent to it from now on.
-    An approval given before is for another permission (`epoch`)."""
+    An approval given before is for another permission (`epoch`). `ident`: the permission it changes, "" for a new one;
+    `held`: what the app had until now. An instance in `held` that is gone here stays gone, whatever was chosen for it, and
+    one left as it was keeps at most what it has here: a turn off or a deleted instance that the app has not heard of yet
+    is not undone by its next choice, also when a new instance has the name."""
     label = " ".join(name.split()) if isinstance(name, str) else ""
     if not 1 <= len(label) <= NAME_MAX or not label.isprintable():
         raise Refused(f"a Mac's name is 1 to {NAME_MAX} characters")
@@ -154,11 +157,21 @@ def turn_on(device: str, name, mac, secret, grants) -> dict:
         raise Refused("machine and secret are 64 lowercase hexadecimal digits")
     if not isinstance(grants, dict) or not grants or any(m not in MODES for m in grants.values()):
         raise Refused("grants names at least one instance, each ask or free")
-    if unknown := set(grants) - set(core.instance_names()):
-        raise Refused(f"no such instance: {sorted(map(str, unknown))[0][:40]}")
+    held = {} if held is None else held
+    if not isinstance(ident, str) or not isinstance(held, dict) or any(m not in MODES for m in held.values()):
+        raise Refused("id is a Mac's id or empty, held what the app had until now, as grants")
     if mac == machine():
         raise ThisMac("This is the Mac SHAFT runs on: an instance never gets a shell here.")
     with _rows() as rows:
+        if ident:
+            if (had := rows.get(device)) is None or had["id"] != ident:
+                raise Off("Commands on this Mac were turned off meanwhile.")
+            grants = {n: m for n, m in grants.items() if n not in held or n in had["grants"]}
+            grants |= _narrower(had["grants"], {n: m for n, m in grants.items() if held.get(n) == m})
+        if unknown := set(grants) - set(core.instance_names()):
+            raise Refused(f"no such instance: {sorted(map(str, unknown))[0][:40]}")
+        if not grants:
+            raise Refused("none of these instances is there any more")
         for other in [d for d, r in rows.items() if d != device and r["machine"] == mac]:
             del rows[other]         # the same Mac, paired again
         taken = {r["name"].casefold() for d, r in rows.items() if d != device}
@@ -173,6 +186,10 @@ def turn_on(device: str, name, mac, secret, grants) -> dict:
     return row
 
 
+def _narrower(had: dict, wanted: dict) -> dict:
+    return {n: "ask" if "ask" in (m, wanted[n]) else "free" for n, m in had.items() if n in wanted}
+
+
 def narrow(device: str, grants) -> dict:
     """The app on a Mac takes something back: what it still allows, never more than is kept here. Said late, after an
     instance was deleted and another made with its name, it gives the new one nothing."""
@@ -182,7 +199,7 @@ def narrow(device: str, grants) -> dict:
     with _rows() as rows:
         if (row := rows.get(device)) is None:
             raise Off("Commands on this Mac are off.")
-        row["grants"] = {n: "ask" if "ask" in (m, grants[n]) else "free" for n, m in row["grants"].items() if n in grants}
+        row["grants"] = _narrower(row["grants"], grants)
         if not row["grants"]:
             del rows[device]
     return row

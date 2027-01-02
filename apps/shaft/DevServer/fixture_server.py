@@ -323,6 +323,8 @@ def setup(base: Path, port: int):
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     real_respond = web.respond
 
+    from supervisor import mac_commands
+    mock.patch.object(mac_commands, "machine", return_value="0" * 64).start()
     mock.patch.object(web, "LOCAL", True).start()     # the Mac app's loopback path (SHAFT_WEB_LOCAL=on), on this port
     mock.patch.object(web, "local_hosts", return_value=hosts).start()
 
@@ -330,6 +332,8 @@ def setup(base: Path, port: int):
         """A request of a device paired as the Mac app, to /app/v1: it comes on loopback, as on the server's own Mac."""
         _, _, cred = (req.headers.get("authorization") or "").partition(" ")
         dev = cred.strip().partition(".")[0]
+        if re.match(r"/app/v1/mac-commands/(on|grants|work|answer)(\?|$)", req.path):
+            return False                               # commands on another Mac: the app stands for one here
         return req.path.startswith("/app/v1/") and (web.devices().get(dev) or {}).get("platform") == "macos"
 
     def respond(req):                                  # what `tailscale serve` adds to every request

@@ -33,7 +33,7 @@ class Mac:
         self.device, self.bearer = device, f"Bearer {device}.{secret}"
         self.grants, self.taken, self.polls, self.error, self.hold = dict(grants), [], [], None, None
         self.key = secrets.token_hex(32)
-        self.on = self.post("/on", {"name": name, "machine": machine, "secret": self.key, "grants": grants})
+        self.on = self.post("/on", {"name": name, "machine": machine, "secret": self.key, "grants": grants, "id": "", "held": {}})
         self.thread = None
 
     def post(self, path, data):
@@ -165,7 +165,8 @@ class PermissionTest(MacCase):
 
     def test_no_other_device_can_turn_it_on_or_widen_it(self):
         mac = Mac(self, {NAME: "ask"})
-        body = {"name": "Example Mac", "machine": THERE, "secret": secrets.token_hex(32), "grants": {NAME: "free"}}
+        body = {"name": "Example Mac", "machine": THERE, "secret": secrets.token_hex(32), "grants": {NAME: "free"}, "id": "",
+                "held": {}}
         self.assertEqual(self.api("/app/v1/mac-commands/on", "POST", body).status, 403)          # the iPhone's bearer
         self.assertEqual(self.api("/app/v1/mac-commands/grants", "POST", {"grants": {NAME: "free"}}).status, 403)
         self.assertEqual(self.api("/app/v1/mac-commands/on", "POST", body, bearer=False).status, 401)
@@ -180,7 +181,8 @@ class PermissionTest(MacCase):
         """Bug: the permission was named after its secret, so an old one sent again revived the approvals given for it."""
         mac = Mac(self, {NAME: "ask"})
         before = mac_commands.granted(NAME)[0]["epoch"]
-        body = {"name": "Example Mac", "machine": THERE, "secret": mac.key, "grants": {NAME: "free"}}
+        body = {"name": "Example Mac", "machine": THERE, "secret": mac.key, "grants": {NAME: "free"}, "id": "",
+                "held": {}}
         again = json.loads(mac.post("/on", body).body)
         self.assertEqual((again["id"], again["grants"]), (mac.id, {NAME: "free"}))
         self.assertNotEqual(mac_commands.granted(NAME)[0]["epoch"], before)
@@ -198,9 +200,10 @@ class PermissionTest(MacCase):
 
     def test_what_is_sent_is_checked(self):
         mac = Mac(self, {NAME: "ask"})
-        good = {"name": "Example Mac", "machine": THERE, "secret": "a" * 64, "grants": {NAME: "ask"}}
+        good = {"name": "Example Mac", "machine": THERE, "secret": "a" * 64, "grants": {NAME: "ask"}, "id": "", "held": {}}
         for bad in ({"name": ""}, {"name": "x" * 61}, {"name": "a\u202eb"}, {"machine": "x"}, {"secret": "A" * 64},
-                    {"grants": {}}, {"grants": {NAME: "always"}}, {"grants": {"nobody": "ask"}}, {"grants": [NAME]}):
+                    {"grants": {}}, {"grants": {NAME: "always"}}, {"grants": {"nobody": "ask"}}, {"grants": [NAME]},
+                    {"id": None}, {"held": NAME}):
             self.error(mac.post("/on", good | bad), 400, "bad_request")
         self.error(mac.post("/on", good | {"more": 1}), 400, "bad_request")
 
@@ -228,6 +231,23 @@ class PermissionTest(MacCase):
         with mock.patch.object(delete, "SUP_DIR", self.sup):
             mac_commands.log_path(NAME).write_text("{}\n")
             self.assertIn(mac_commands.log_path(NAME), delete.own_files(NAME))
+
+    def test_a_choice_undoes_nothing_the_app_has_not_heard_of(self):
+        """Bug: the app sent every instance it knew with each choice, so adding one gave a deleted one's permission to a new
+        instance of its name, and brought back a Mac just turned off from another device."""
+        mac = Mac(self, {NAME: "free"})
+        mac_commands.forget(NAME)
+        Mac(self, {"ember": "ask"}, machine="c" * 64)
+        body = {"name": "Example Mac", "machine": THERE, "secret": mac.key, "grants": {NAME: "free", "ember": "ask"},
+                "id": mac.id, "held": {NAME: "free"}}
+        self.error(mac.post("/on", body), 409, "off")                       # nothing was left of it
+        mac = Mac(self, {NAME: "free", "ember": "ask"}, machine="d" * 64)
+        mac_commands.forget(NAME)
+        body |= {"id": mac.id, "machine": "d" * 64, "grants": {NAME: "free", "ember": "free"},
+                 "held": {NAME: "ask", "ember": "ask"}}         # also when the gone one was touched itself
+        self.assertEqual(json.loads(mac.post("/on", body).body)["grants"], {"ember": "free"})
+        mac_commands.turn_off(mac.id)
+        self.error(mac.post("/on", body), 409, "off")
 
     def test_a_broken_store_is_off(self):
         Mac(self, {NAME: "free"})
@@ -297,7 +317,8 @@ class RunTest(MacCase):
         with mock.patch.object(mac_commands.hostspool, "LIVE_S", 0):
             self.refused("not connected now", "action_approved", id=ident)
         self.assertEqual(outbox.get(NAME, ident)["state"], "approved")          # not used up
-        mac.post("/on", {"name": "Example Mac", "machine": THERE, "secret": secrets.token_hex(32), "grants": {NAME: "ask"}})
+        mac.post("/on", {"name": "Example Mac", "machine": THERE, "secret": secrets.token_hex(32), "grants": {NAME: "ask"},
+                          "id": "", "held": {}})
         self.refused("changed since the card", "action_approved", id=ident)
         self.assertEqual(mac.taken, [])
 

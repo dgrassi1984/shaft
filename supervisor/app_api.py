@@ -5572,8 +5572,9 @@ def _macs(req: Request) -> Response:
 def _mac_on(req: Request) -> Response:
     from . import mac_commands
     _own_mac(req)
-    data = _ssh_fields(req, "name", "machine", "secret", "grants")
-    row = _mac_done(mac_commands.turn_on, req.device, data["name"], data["machine"], data["secret"], data["grants"])
+    data = _ssh_fields(req, "name", "machine", "secret", "grants", "id", "held")
+    row = _mac_done(mac_commands.turn_on, req.device, *(data[k] for k in (
+        "name", "machine", "secret", "grants", "id", "held")))
     log(f"{_who(req)}: operator allowed commands on the Mac {row['name']} ({row['id']}): "
         + ", ".join(f"{n} {m}" for n, m in row["grants"].items()))
     return _json(200, {k: row[k] for k in ("id", "name", "grants")})

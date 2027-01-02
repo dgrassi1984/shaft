@@ -71,14 +71,18 @@ final class InstanceMacsStore {
         guard let client, !busy else { return }
         busy = true
         actionError = nil
-        defer { busy = false }
+        loadGeneration += 1     // a list read before this must not bring the Mac back
         do {
             try await client.turnOffRemoteMac(id: mac.id)
-            macs?.removeAll { $0.id == mac.id }
-            if historyTarget?.id == mac.id { historyTarget = nil }
+            if self.client === client {
+                macs?.removeAll { $0.id == mac.id }
+                if historyTarget?.id == mac.id { historyTarget = nil }
+            }
         } catch {
-            if let failure = APIError.from(error) { actionError = failure.message }
+            if self.client === client, let failure = APIError.from(error) { actionError = failure.message }
         }
+        busy = false
+        await reload()          // also what another instance's screen asked for meanwhile
     }
 }
 

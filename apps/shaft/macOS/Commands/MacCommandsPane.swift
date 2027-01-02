@@ -41,7 +41,7 @@ struct MacCommandsPane: View {
         } footer: {
             Text("""
                 Ends every command and turns this off. A program that detached itself completely or that macOS \
-                started for it can go on.
+                started for it can go on. If SHAFT is force quit, a command can run until you open it again.
                 """)
                 .foregroundStyle(Color.textSecondary)
         }

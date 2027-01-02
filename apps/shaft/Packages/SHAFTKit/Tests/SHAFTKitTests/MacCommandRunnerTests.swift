@@ -56,6 +56,23 @@ struct MacCommandRunnerTests {
         #expect(await eventually(within: .seconds(3)) { kill(pid, 0) == -1 && errno == ESRCH })
     }
 
+    /// Bug: a command that ran when SHAFT was killed lost its time limit and went on for good.
+    @Test func endsWhatRanWhenTheAppWasKilled() async throws {
+        let killed = MacCommandRunner()
+        defer { killed.shutDown() }
+        let task = try killed.start(.init(id: "one", instance: "example", mode: .ask,
+                                          command: "/bin/sleep 20; true", input: "", timeout: 30))
+        let shell = try #require(killed.process(of: "one"))
+        let other = ProcessIdentity(pid: shell.pid, seconds: shell.seconds - 1, microseconds: shell.microseconds)
+        let next = MacCommandRunner()
+        next.endLeftovers([other])          // the number is another program's now: left alone
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(shell.isCurrent)
+        next.endLeftovers([shell])
+        #expect(try await task.value.exit == 137)
+        #expect(!shell.isCurrent)
+    }
+
     @Test func doesNotPassTheAppsEnvironment() async throws {
         let runner = MacCommandRunner()
         defer { runner.shutDown() }

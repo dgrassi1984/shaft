@@ -25,6 +25,8 @@ public final class MacCommandHost {
         public var state: State
         public var exit: Int?
         public var seconds: Double?
+        /// Its shell, to end it at the next launch when SHAFT itself was killed while it ran.
+        var process: ProcessIdentity?
     }
 
     public struct Configuration {
@@ -109,7 +111,9 @@ public final class MacCommandHost {
     @ObservationIgnored private var revision = UUID()
     private var activeRuns: [Run] = []
     @ObservationIgnored private var registration: (id: UUID, task: Task<MacCommandRegistrationReply, any Error>)?
-    @ObservationIgnored private var writing = false
+    /// A choice is being made: the operator confirms it, or the server is told.
+    public private(set) var isChanging = false
+    @ObservationIgnored private var pollProblem: String?
     @ObservationIgnored private var offDelivery: Task<Void, Never>?
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var jobs: [String: UUID] = [:]
@@ -121,6 +125,7 @@ public final class MacCommandHost {
         do {
             runs = try Array(history.load().prefix(200))
             let interrupted = runs.contains { $0.state == .running }
+            configuration.runner.endLeftovers(runs.filter { $0.state == .running }.compactMap(\.process))
             for index in runs.indices where runs[index].state == .running {
                 runs[index].state = .interrupted
             }
@@ -149,18 +154,20 @@ public final class MacCommandHost {
         relay = Task { [weak self] in await self?.check(client, pairing: pairing) }
     }
 
-    public func turnOn(_ grants: [String: MacCommandMode]) async throws {
-        guard !grants.isEmpty else { throw Trouble("Choose at least one instance.") }
-        try await set(grants)
+    /// One instance's choice, on top of what this Mac has at this moment; `nil` takes it away.
+    public func choose(_ mode: MacCommandMode?, for instance: String) async throws {
+        var next = grants
+        next[instance] = mode
+        try await set(next)
     }
 
-    public func set(_ grants: [String: MacCommandMode]) async throws {
+    func set(_ grants: [String: MacCommandMode]) async throws {
         if grants.isEmpty {
             await turnOff()
             return
         }
         guard !closed, availability == .available, let client else { throw Trouble("Mac commands are unavailable.") }
-        guard !writing, record?.pendingOff == nil else { throw Trouble("Wait for the previous change to finish.") }
+        guard !isChanging, record?.pendingOff == nil else { throw Trouble("Wait for the previous change to finish.") }
         guard grants.keys.allSatisfy({ !$0.isEmpty }) else { throw Trouble("An instance name is empty.") }
         guard grants != self.grants else { return }
 
@@ -168,9 +175,9 @@ public final class MacCommandHost {
         let name = old?.name ?? Self.sendable(configuration.macName())
         let revision = revision
         let pairing = pairing
-        writing = true
+        isChanging = true
         defer {
-            writing = false
+            isChanging = false
             restartRelay()
         }
         let widens = old == nil || grants.contains { instance, mode in
@@ -196,19 +203,11 @@ public final class MacCommandHost {
             }
         }
         let reply: MacCommandRegistrationReply
-        var asked = grants
         do {
             if widens {
-                if let old {
-                    // What the operator did not touch goes on only as far as the server still has it: the name of an
-                    // instance deleted meanwhile must not reach a new one.
-                    let known = try await client.remoteMacs().first { $0.id == old.id && $0.this }?.grants ?? [:]
-                    let kept = Self.intersect(old.grants, with: known)
-                    for (instance, mode) in grants where old.grants[instance] == mode { asked[instance] = kept[instance] }
-                }
-                guard !asked.isEmpty else { throw Trouble("That instance is gone.") }
                 let body = MacCommandRegistration(name: name, machine: machine, secret: MacCommandHex.encode(secret),
-                                                  grants: asked)
+                                                  grants: grants, id: old?.id ?? "",
+                                                  held: old?.grants ?? [:])
                 reply = try await register(client: client, revision: revision) {
                     try await client.registerMacCommands(body)
                 }
@@ -232,10 +231,14 @@ public final class MacCommandHost {
             throw CancellationError()
         }
 
+        if !widens, reply.id == old?.id, reply.grants.isEmpty {     // what was kept is gone on the server
+            turnOffHere(tellServer: false)
+            return
+        }
         let saved = MacCommandRecord(device: client.credential.device,
                                      origin: LocalFiles.serverOrigin(client.credential.baseURL),
                                      id: reply.id, name: reply.name, secret: secret,
-                                     grants: Self.intersect(asked, with: reply.grants))
+                                     grants: Self.intersect(grants, with: reply.grants))
         guard Self.validID(reply.id), old == nil || old?.id == reply.id, !saved.grants.isEmpty else {
             publish(saved)
             turnOffHere(tellServer: Self.validID(reply.id))
@@ -256,7 +259,7 @@ public final class MacCommandHost {
     public func turnOff() async {
         turnOffHere(tellServer: true)
         restartRelay()
-        if !writing, let client { await deliverOff(client, pairing: pairing) }
+        if !isChanging, let client { await deliverOff(client, pairing: pairing) }
     }
 
     public func stop(_ id: Run.ID) {
@@ -281,6 +284,7 @@ public final class MacCommandHost {
         relay?.cancel()
         offDelivery?.cancel()
         terminateJobs()
+        configuration.runner.waitUntilEnded()
         isConnected = false
     }
 
@@ -317,6 +321,14 @@ public final class MacCommandHost {
         restartRelay()
     }
 
+    /// Off here, and asked again until the server is updated.
+    private func serverIsOld(_ client: APIClient) {
+        turnOffHere(tellServer: false)
+        availability = .oldServer
+        let pairing = pairing
+        relay = Task { [weak self] in await self?.check(client, pairing: pairing) }
+    }
+
     private func isOld(_ client: APIClient) async -> Bool {
         do {
             _ = try await client.remoteMacs()
@@ -327,7 +339,7 @@ public final class MacCommandHost {
     }
 
     private func restartRelay() {
-        guard !closed, !writing, availability == .available, let client else { return }
+        guard !closed, !isChanging, availability == .available, let client else { return }
         relay?.cancel()
         relay = nil
         guard isOn || record?.pendingOff != nil else { return }
@@ -368,6 +380,8 @@ public final class MacCommandHost {
                     try reconcile(snapshot, with: work.grants)
                 }
                 delay = 1
+                if problem == pollProblem { problem = nil }
+                pollProblem = nil
             } catch {
                 guard self.pairing == pairing, !Task.isCancelled, !closed else { return }
                 let failure = APIError.from(error)
@@ -376,12 +390,12 @@ public final class MacCommandHost {
                     return
                 }
                 if failure?.status == 404 {
-                    availability = .oldServer
-                    turnOffHere(tellServer: false)
+                    serverIsOld(client)
                     return
                 }
                 if let failure, case .transport = failure, !(error is Trouble) { isConnected = false }
                 problem = error.localizedDescription
+                pollProblem = problem
                 do { try await configuration.sleep(.seconds(delay)) } catch { return }
                 delay = min(delay * 2, 30)
             }
@@ -433,6 +447,8 @@ public final class MacCommandHost {
             let job = UUID()
             jobs[request.id] = job
             activeRuns.insert(run, at: 0)
+            runs[0].process = configuration.runner.process(of: request.id)
+            do { try history.save(runs) } catch { problem = error.localizedDescription }
             Task { [weak self] in
                 let result = await task.result
                 guard let self, self.jobs[request.id] == job else { return }
@@ -541,9 +557,9 @@ public final class MacCommandHost {
 
     private static func intersect(_ local: [String: MacCommandMode],
                                   with server: [String: String]) -> [String: MacCommandMode] {
-        local.filter { instance, mode in
-            guard let remote = server[instance].flatMap(MacCommandMode.init(rawValue:)) else { return false }
-            return mode == .ask || remote == .free
+        local.reduce(into: [:]) { kept, grant in
+            guard let remote = server[grant.key].flatMap(MacCommandMode.init(rawValue:)) else { return }
+            kept[grant.key] = remote == .ask ? .ask : grant.value
         }
     }
 
@@ -589,7 +605,7 @@ public final class MacCommandHost {
     }
 
     private func deliverOff(_ client: APIClient, pairing: UUID) async {
-        guard !writing, self.pairing == pairing, let id = record?.pendingOff else { return }
+        guard !isChanging, self.pairing == pairing, let id = record?.pendingOff else { return }
         if let offDelivery {
             await offDelivery.value
             return
@@ -637,8 +653,7 @@ public final class MacCommandHost {
         let failure = APIError.from(error)
         switch failure?.status {
         case 404:
-            availability = .oldServer
-            turnOffHere(tellServer: false)
+            if let client { serverIsOld(client) }
         case 409:       // `off`: turned off from another device meanwhile
             if failure?.code == "this_mac" { availability = .serverIsHere }
             turnOffHere(tellServer: false)

@@ -93,6 +93,10 @@ struct MacCommandRegistration: Encodable, Sendable {
     let machine: String
     let secret: String
     let grants: [String: MacCommandMode]
+    /// The permission this changes, empty for a new one, and what this Mac had until now: an instance the server no
+    /// longer has stays gone, and one left as it was keeps at most what the server has for it.
+    let id: String
+    let held: [String: MacCommandMode]
 }
 
 private struct MacCommandNarrowing: Encodable { let grants: [String: MacCommandMode] }
