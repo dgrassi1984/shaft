@@ -48,6 +48,9 @@
       !(exceptPrism && token === 'line-numbers'));
   const ignored = 'script, style, template, button, select, .ProseMirror-widget, [aria-hidden="true"], [hidden]';
   const blockDisplay = /^(?:block|flex|grid|list-item|table-row)(?: |$)/;
+  const skipsWhitespace = new Set(['grid', 'inline-grid', 'flex', 'inline-flex', 'table', 'inline-table',
+    'table-row-group', 'table-header-group', 'table-footer-group', 'table-row']);
+  const invisible = style => style.visibility === 'hidden' || style.visibility === 'collapse';
 
   // WebKit has only the prefixed name.
   const unselectable = style => (style.webkitUserSelect || style.userSelect) === 'none';
@@ -58,9 +61,11 @@
     const skipUnselectable = !unselectable(ownStyle);
     let result = '';
     let ended = false;      // the last line was ended here, by its block
-    function walk(node) {
+    function walk(node, parentStyle) {
       if (node.nodeType === Node.TEXT_NODE) {
-        if (!node.data) return;
+        if (!node.data || invisible(parentStyle)) return;
+        // These layouts do not draw whitespace-only text children.
+        if (skipsWhitespace.has(parentStyle.display) && /^[ \t\r\n]*$/.test(node.data)) return;
         // A highlighter that draws each line as a block keeps the line's own newline after it: one line end, not two.
         result += ended && node.data[0] === '\n' ? node.data.slice(1) : node.data;
         ended = false;
@@ -71,7 +76,7 @@
       const style = getComputedStyle(node);
       if (style.display === 'none' || (skipUnselectable && unselectable(style))) return;
       if (node.localName === 'br') {
-        if (!node.classList.contains('ProseMirror-trailingBreak')) {
+        if (!invisible(parentStyle) && !invisible(style) && !node.classList.contains('ProseMirror-trailingBreak')) {
           result += '\n';
           ended = false;
         }
@@ -81,13 +86,13 @@
       const block = blockDisplay.test(style.display);
       if (block && result && !result.endsWith('\n')) result += '\n';
       const start = result.length;
-      for (const child of node.childNodes) walk(child);
+      for (const child of node.childNodes) walk(child, style);
       if (block && (result.length === start || !result.endsWith('\n'))) {
         result += '\n';
         ended = true;
       }
     }
-    for (const child of pre.childNodes) walk(child);
+    for (const child of pre.childNodes) walk(child, ownStyle);
     return result.endsWith('\n') ? result.slice(0, -1) : result;
   }
 

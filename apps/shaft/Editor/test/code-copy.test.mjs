@@ -62,6 +62,35 @@ if (!existsSync(new URL('../node_modules/jsdom/package.json', import.meta.url)))
     assert.equal(text(document.querySelector('pre')), 'a\n\n  b');
   });
 
+  test('skips indentation between grid and flex children', t => {
+    const lines = '<span style="display:block">a</span>\n  ' +
+      '<span style="display:block"></span>\n  <span style="display:block">  b</span>';
+    const { document, text } = setup(t, `<pre><code style="display:grid">${lines}</code></pre>` +
+      `<pre style="display:flex">${lines}</pre>`);
+    const [grid, flex] = document.querySelectorAll('pre');
+    assert.equal(text(grid), 'a\n\n  b');
+    assert.equal(text(flex), 'a\n\n  b');
+  });
+
+  test('skips indentation between table rows and cells', t => {
+    const { document, text } = setup(t, '<pre><table>\n  <tbody>\n    <tr>\n      <td>one</td>\n    </tr>\n' +
+      '    <tr>\n      <td>  two</td>\n    </tr>\n  </tbody>\n</table></pre>');
+    assert.equal(text(document.querySelector('pre')), 'one\n  two');
+  });
+
+  test('preserves whitespace in a table cell and between inline tokens', t => {
+    const { document, text } = setup(t, '<pre><table><tr><td>  </td>' +
+      '<td><span>a</span> \t <span>b</span></td></tr></table></pre>');
+    assert.equal(text(document.querySelector('pre')), '  a \t b');
+  });
+
+  test('skips hidden and collapsed text and breaks but copies visible descendants', t => {
+    const { document, text } = setup(t, '<pre>a<span style="visibility:hidden">hidden<br>' +
+      '<span style="visibility:visible">b<br>c</span></span>' +
+      '<span style="visibility:collapse">collapsed<br></span>d</pre>');
+    assert.equal(text(document.querySelector('pre')), 'ab\ncd');
+  });
+
   test('separates flex, grid, list-item and table-row lines', t => {
     const { document, text } = setup(t, '<pre><span style="display:flex">a</span>' +
       '<span style="display:grid">b</span><span style="display:list-item">c</span>' +
