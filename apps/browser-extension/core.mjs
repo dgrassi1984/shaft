@@ -82,30 +82,38 @@ export function submitRule(id, tabId) {
 }
 
 const frames = ["main_frame", "sub_frame"];
+const scripts = ["xmlhttprequest", "ping", "other"];
+const files = ["stylesheet", "script", "image", "font", "object", "csp_report", "media", "websocket", "webtransport", "webbundle"];
 
 // What may not load while an action runs, in its tab and in any tab the action opens: such a tab starts loading before
 // anyone could add it to a rule, so its rules name every other tab instead. Local addresses in the tab itself are the
 // guard's; form requests in it are the submit rule's.
-// `destination` is the one host that may get a form holding an account's password: the page's own code can change where
-// it goes after the last look, and a redirect with 307 or 308 carries it on.
-export function actRules(tabId, page, otherTabs, never, approved, destination) {
+// With a password filled in the page, `destination` is the one host that may get a form: the page's own code can change
+// where it goes after the last look, and a redirect with 307 or 308 carries it on. Empty, the tab goes nowhere and no
+// script may send anything: the action was only to fill something in. `secret` may be in no address at all.
+// A form can also name a tab that was open before: there only what this page starts is held, and only forms.
+export function actRules(tabId, page, otherTabs, never, approved, destination, secret) {
   const here = { tabIds: [tabId] };
   const opened = { excludedTabIds: otherTabs, initiatorDomains: [new URL(page).hostname] };
   const conditions = [
     ...localPatterns.map(regexFilter => ({ ...opened, regexFilter, isUrlFilterCaseSensitive: false })),
     ...(approved ? [] : [{ ...opened, requestMethods: ["post", "put", "patch", "delete"] }]),
   ];
-  for (const where of [here, opened]) {
-    if (destination !== undefined) {
-      const sends = { ...where, requestMethods: ["post", "put", "patch", "delete"] };
+  const before = otherTabs.filter(id => id !== tabId);
+  const named = { tabIds: before, initiatorDomains: opened.initiatorDomains };
+  for (const where of [here, opened, ...(before.length && destination !== undefined ? [named] : [])]) {
+    const sends = { ...where, requestMethods: ["post", "put", "patch", "delete"] };
+    if (destination === "") {
+      conditions.push(where === named ? sends : where, { ...sends, resourceTypes: scripts }, { ...where, resourceTypes: ["websocket", "webtransport"] });
+    } else if (destination !== undefined) {
       const name = destination.replace(/\./g, "\\.");
-      if (!destination) {   // filling the password in: no form may go at all
-        conditions.push(sends);
-        continue;
-      }
       conditions.push({ ...sends, excludedRequestDomains: [destination] },   // this leaves its subdomains
         { ...sends, regexFilter: `^[a-z]+://(?:[^/?#@]*@)?[^/?#@]+\\.${name}\\.?(?::\\d+)?(?:[/?#]|$)` },
-        { ...sends, regexFilter: "^http:" });
+        // The checked address has no port of its own (tabs.openable): another port is another server.
+        { ...sends, regexFilter: `^[a-z]+://(?:[^/?#@]*@)?${name}\\.?:\\d+` }, { ...sends, regexFilter: "^http:" });
+    }
+    for (const urlFilter of inAddress(secret)) {
+      conditions.push({ ...where, urlFilter, isUrlFilterCaseSensitive: true, resourceTypes: [...frames, ...scripts, ...files] });
     }
     if (never.length) conditions.push({ ...where, requestDomains: never });
     // Extensions may not use the debugger's own download switch, so the response is refused by its headers.
@@ -115,8 +123,19 @@ export function actRules(tabId, page, otherTabs, never, approved, destination) {
     ] });
   }
   return conditions.map((condition, index) => ({
-    id: 200 + index, priority: 1, action: { type: "block" }, condition: { ...condition, resourceTypes: frames },
+    id: 200 + index, priority: 1, action: { type: "block" }, condition: { resourceTypes: frames, ...condition },
   }));
+}
+
+// A password as an address spells it: by a form, by a script, by a strict writer, and by the browser when it is put there
+// as it is. In a filter `*` stands for anything and `|` for an end, so both are left to match anything.
+export function inAddress(secret) {
+  if (typeof secret !== "string" || secret === "") return [];
+  const script = encodeURIComponent(secret.toWellFormed());
+  const spelled = [new URLSearchParams([["", secret]]).toString().slice(1), script,
+    script.replace(/[!'()*]/g, sign => "%" + sign.charCodeAt(0).toString(16).toUpperCase()),
+    new URL("https://site.example/?" + secret.replace(/#/g, "%23")).search.slice(1)];
+  return [...new Set(spelled.map(text => text.replace(/[|*]+/g, "*")))];
 }
 
 export function sensitiveField(type, autocomplete, name, label) {
@@ -168,9 +187,10 @@ export function passwordAllowed(facts) {
 export function ownSubmitAllowed(facts, args) {
   const form = facts?.form;
   const submits = facts?.submits === true || args?.action === "press" && args?.key === "Enter";
+  // On a page with no form its script sends what is filled in: then every filled password there must be this one.
   return !!submits && typeof args?.secret === "string" && args.secret !== "" &&
-    typeof args?.account === "string" && args.account !== "" && form?.own === true &&
-    securePage(facts?.url) && securePage(form?.action);
+    typeof args?.account === "string" && args.account !== "" && (form ?? facts)?.own === true &&
+    securePage(facts?.url) && (!form || securePage(form.action));
 }
 
 export function canonicalJSON(value) {
@@ -290,10 +310,8 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
   const sensitive = el => el && (["input", "select", "textarea"].includes(tag(el)) ||
     el.isContentEditable || ["textbox", "searchbox", "combobox", "spinbutton"].includes(role(el))) ?
     sensitiveField(type(el), attr(el, "autocomplete"), nameId(el), label(el)) : "";
-  if (mode === "password-visible") {
-    const visible = below(document, "input").some(el => el.type !== "password" && el.value && sensitive(el) === "password");
-    return { url: location.href, password_visible: visible };
-  }
+  const pagePassword = () => below(document, "input").some(el => !!el.value && sensitive(el) === "password");
+  if (mode === "page-password") return { url: location.href, page_password: pagePassword() };
   const editable = el => !!el && (el.isContentEditable || tag(el) === "textarea" ||
     tag(el) === "input" && !["hidden", "file", "submit", "button", "reset", "image", "checkbox", "radio", "range", "color"].includes(type(el))) &&
     !el.readOnly && attr(el, "aria-readonly") !== "true";
@@ -364,7 +382,7 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
     // own is one of the approved facts, so the check immediately before a submit sees a password that no longer matches.
     const scope = scopeSecrets(candidates.map(field => ({
       type: type(field), sensitive: sensitive(field), value: raw(field), autocomplete: attr(field, "autocomplete"),
-    })), arg.secret);
+    })).filter(row => form || !row.sensitive || row.value), arg.secret);   // with no form, another form's empty field is not in it
     const facts = {
       url: location.href, doc: arg.doc, frame_url: location.href, title: document.title,
       tag: tag(el), type: kind, role: role(el), label: label(el),
@@ -385,6 +403,8 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
       hidden_fields: candidates.filter(field => type(field) === "hidden").length,
       shop: sellsSomething(`${location.pathname} ${location.search} ${document.title}`,
         [document.body?.innerText ?? "", ...below(document, "*").map(node => node.shadowRoot?.textContent ?? "")].join(" ")),
+      // A script can send a filled password at any click or key, whatever the control is called.
+      page_password: pagePassword(),
       page_sensitive_card: below(document, "input, textarea, select, [contenteditable]").some(field => sensitive(field) === "card"),
       select: selected ? { value: sensitive(el) ? "(hidden)" : selected.value, text: sensitive(el) ? "(hidden)" : selected.label } : null,
     };
@@ -410,23 +430,6 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
     }
     return true;
   }
-  // Left to the browser, a form sent with GET puts the password in the address, the history and the site's logs. A page
-  // that answers the submit itself names no method either, so only what it does not answer is stopped.
-  const sending = send => {
-    if (arg.args?.account === undefined) return send();
-    let stopped = false;
-    const last = event => {
-      const method = event.submitter?.getAttribute("formmethod") ??
-        Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "method").get.call(event.target);
-      if (!event.defaultPrevented && !/^(?:post|dialog)$/i.test(method)) {
-        event.preventDefault();
-        stopped = true;
-      }
-    };
-    window.addEventListener("submit", last);
-    try { send(); } finally { window.removeEventListener("submit", last); }
-    return stopped;
-  };
   if (mode === "click") {
     const top = under(arg.point);
     const down = { ...pointer(arg.point), button: 0, buttons: 1, detail: 1 };
@@ -441,7 +444,7 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
     if (mouse) fire(MouseEvent, top, "mouseup", up);
     if (!same()) return "altered";
     // A menu that opened at the press has the pointer now, as with a real mouse.
-    if (under(arg.point) === top && sending(() => void fire(PointerEvent, top, "click", up))) return "address";
+    if (under(arg.point) === top) fire(PointerEvent, top, "click", up);
     return "done";
   }
   if (mode === "insert") {
@@ -466,15 +469,11 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
         const { submitter } = gather(arg.args);
         if (this.isContentEditable) document.execCommand("insertParagraph");
         else if (tag(this) === "textarea") { if (field) document.execCommand("insertLineBreak"); }
-        else if (this.matches("a[href], button, summary") || ["submit", "button", "reset", "image"].includes(type(this))) {
-          if (sending(() => this.click())) return "address";
-        } else if (tag(this) === "input" && this.form && submitter) {
-          if (sending(() => submitter.click())) return "address";   // a disabled one does nothing
-        }
+        else if (this.matches("a[href], button, summary") || ["submit", "button", "reset", "image"].includes(type(this))) this.click();
+        else if (tag(this) === "input" && this.form && submitter) submitter.click();   // a disabled one does nothing
         else if (tag(this) === "input" && this.form && below(document, "input").filter(el => el.form === this.form &&
           ["text", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number"]
-            .includes(type(el))).length < 2 &&
-          sending(() => HTMLFormElement.prototype.requestSubmit.call(this.form))) return "address";
+            .includes(type(el))).length < 2) HTMLFormElement.prototype.requestSubmit.call(this.form);
       } else if (key === "Backspace") {
         if (field) document.execCommand("delete");
       } else if (key === "Escape") {

@@ -454,14 +454,14 @@ async function imageTab(tab) {
     }
     const metadata = { url: tab.url, title: tab.title ?? "" };
     const before = await checkImageFrames(tab.id);
-    if (before.some(frame => frame.password_visible)) return { ...metadata, password_visible: true };
+    if (before.some(frame => frame.page_password)) return { ...metadata, page_password: true };
     const jpeg = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg" });
     const after = await checkImageFrames(tab.id);
     if (!(await unchanged(tab)).active || switched) {
       throw new TabError("not-visible", "That tab was no longer active when captured.");
     }
     if (navigated) throw new TabError("failed", "The tab changed during the request. Try again.");
-    if (after.some(frame => frame.password_visible)) return { ...metadata, password_visible: true };
+    if (after.some(frame => frame.page_password)) return { ...metadata, page_password: true };
     const data = jpeg.slice(jpeg.indexOf(",") + 1);
     if (data.length > 29_000_000) throw new TabError("too-large", "The tab image is too large.");
     // The server also refuses images of blocked frames.
@@ -477,10 +477,10 @@ async function checkImageFrames(tabId) {
   const found = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
     world: "ISOLATED",
-    func: inspectPage, args: ["password-visible"],
+    func: inspectPage, args: ["page-password"],
   }).catch(() => []);
   if (!found.some(frame => frame.frameId === 0) || found.some(frame => !frame.result)) {
-    throw new TabError("failed", "The browser could not check the tab for visible passwords.");
+    throw new TabError("failed", "The browser could not check the tab for filled passwords.");
   }
   return found.map(frame => frame.result);
 }

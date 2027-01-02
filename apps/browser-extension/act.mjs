@@ -154,7 +154,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (method === "Page.fileChooserOpened") state.blocked = true;
   // A file the page made itself has no response to refuse: it is reported, not blocked.
   if (method === "Page.downloadWillBegin") state.downloaded = true;
-  if (method === "Network.loadingFailed" && params.errorText === "net::ERR_BLOCKED_BY_CLIENT") state.blocked = true;
+  if (method === "Network.loadingFailed" && params.errorText === "net::ERR_BLOCKED_BY_CLIENT" &&
+      // While something is only filled in, a script's check of it is stopped too: no sign that a form was sent.
+      (params.type === "Document" || state.args.destination !== "")) state.blocked = true;
 });
 
 // The browser names the selected tab as the opener, not the one that opened it, so the page's own word that it opens a
@@ -383,10 +385,6 @@ async function perform(state, object, mode, arg, data) {
     state.dispatched = false;
     fail("changed");
   }
-  if (value === "address") {
-    state.dispatched = false;
-    fail("in-address");
-  }
   if (value !== "done") fail("unknown");
 }
 
@@ -536,7 +534,8 @@ async function operation(state, op, getTab) {
       clearTimeout(refusalTimer);
       state.refusing = true;
       await refuseDuringAction(actRules(tab.id, tab.url, others, state.args.never ?? [], state.args.approved === true,
-        state.args.account !== undefined ? String(state.args.destination ?? "") : undefined));
+        state.args.account !== undefined ? String(state.args.destination ?? "") : state.args.destination,
+        state.args.secret ?? state.args.hide));
     }
     await changeGuard(tabs => {
       wasGuarded = tabs.includes(tab.id);

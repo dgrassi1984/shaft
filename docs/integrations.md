@@ -1302,14 +1302,15 @@ With extension 0.5.0 or later, `account_new(tab, name, username, length=20, symb
 for the HTTPS site open in a tab the instance may act in. Use one name per service. The instance types the user name
 with the ordinary `type` action. It fills the password with `browser_act(tab, "password", ref, account="example")`
 and uses the same account with `click` or `press` to submit the form. Creating or changing an account asks first.
-An ordinary sign-in with a registered account can run immediately on an allowed host.
+An ordinary sign-in with a registered account can run immediately on an allowed host, from a page whose address is plainly
+a sign-in. The password goes in last: while one is filled in, every action on the page asks.
 
 The password is hidden from the instance. The operator can reveal, change or delete it in the instance's app
 Settings → Keys. The web Access page lists and deletes accounts. If a site rejects a password, the instance can
 ask the operator to set a compatible value in Keys. The operator should check whether the site saved the password
 before changing it. An HTTP login recipe can refer to this password with `secret_login(account="example", …)`.
-The operator still approves where the recipe sends it. Tab images can expose passwords the extension cannot detect
-in the page's pixels.
+The operator still approves where the recipe sends it. No tab image is taken while a
+password is filled in; one can still show a password the page draws as text or pixels.
 
 ## The operator's screen (shaft screen)
 

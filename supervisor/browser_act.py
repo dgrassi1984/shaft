@@ -6,7 +6,7 @@ import re
 import time
 import unicodedata
 from datetime import datetime
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from . import accounts, action_ticket, core, outbox, tabs
 
@@ -37,13 +37,16 @@ PATH_CONSEQUENTIAL = frozenset("""delete remove logout signout unsubscribe confi
 elimina cancella rimuovi conferma disiscriviti accetta supprimer confirmer löschen bestätigen abmelden eliminar borrar
 confirmar""".split())
 LINK_WORDS = 3
-# An address with one of these is more than a sign-in, whatever its button says: another app's access, a new password,
-# a payment. There the account's password asks first.
-NOT_SIGN_IN = PATH_CONSEQUENTIAL | frozenset("""oauth oauth2 consent grant sudo password reset register signup checkout
-payment pay billing transfer purchase order""".split())
-# What may put a filled password in clear on the page: a control with one of these words, or with no name at all.
-REVEALS = frozenset("""show reveal display view hide see unmask visible visibility eye toggle password mostra vedi
-visualizza nascondi afficher voir masquer anzeigen zeigen verbergen mostrar ver ocultar""".split())
+# The addresses a sign-in goes without a card on: every word of the path is one of these, and one says sign-in. Whatever
+# else a path says (/settings, /changepassword) asks, and so does a query that is more than where to go next.
+SIGN_IN_PATH = frozenset("""login signin logon session sessions authenticate authentication accedi accesso connexion
+anmelden einloggen entrar ingresar""".split())
+PATH_AROUND = frozenset("""auth account accounts user users member members web app site index home portal html htm php asp aspx
+jsp do en it fr de es pt us uk gb ch at""".split())
+NEXT_PAGE = frozenset("""next return returnto returnurl return_to return_url redirect redirectto redirecturl redirect_to
+redirect_url continue from goto lang hl locale language ref""".split())
+NOT_SIGN_IN = PATH_CONSEQUENTIAL | frozenset("""oauth oauth2 authorise consent grant sudo password reset register signup
+checkout payment pay billing transfer purchase order""".split())
 # Banks, payments, brokers and exchanges: read only. The words also count at either end of a longer name (mybank, bancaexample).
 BANK_WORDS = frozenset("payment payments pagamento pagamenti pay checkout wallet trading".split())
 BANK_NAME = re.compile(r"(?:^|[.-])(?:bank|banca|banco|banque|sparkasse)|(?:bank|banking|banca|banco|banque)(?:[.-]|$)")
@@ -74,8 +77,20 @@ def consequential(value):
                                                    for phrase in CONSEQUENTIAL_PHRASES))
 
 
-def not_sign_in(*addresses):
-    return any(words(unquote(parts.path + " " + parts.query)) & NOT_SIGN_IN for parts in map(urlsplit, addresses))
+def sign_in_address(address, page=False):
+    """Whether an address is plainly where one signs in. A page may also be the site's first one, with the form on it."""
+    parts = urlsplit(address)
+
+    def named(path):
+        said = words(re.sub(r"(?<![^\W_])(sign|log)[-_ ]?(in|on)(?![^\W_])", r"\1\2", normalized(unquote(path))))
+        return said <= SIGN_IN_PATH | PATH_AROUND and bool(said & SIGN_IN_PATH)
+
+    try:
+        query = parse_qsl(parts.query, keep_blank_values=True, strict_parsing=bool(parts.query))
+    except ValueError:
+        return False
+    return ((named(parts.path) or page and parts.path in ("", "/")) and (not parts.fragment or named(parts.fragment))
+            and all(name.casefold() in NEXT_PAGE and not words(value) & NOT_SIGN_IN for name, value in query))
 
 
 def host(url):
@@ -148,17 +163,23 @@ def decide(facts, action, args, never, account=None):
             return "ask", "The operator needs to approve using this password on a new host."
         if action not in ("click", "press") or action == "press" and args.get("key") != "Enter":
             return "refuse", "Use an account to fill a password field or submit a form."
-        if (not form.get("sensitive") or form.get("own") is not True or not secure
-                or not destination or urlsplit(urljoin(url, destination)).scheme != "https" or form.get("files")):
-            return "refuse", "The form must use HTTPS and hold only this account's password in its sensitive fields."
-        if (submitting and account["state"] == "registered" and core.key_allows(account, page_host)
+        held = form or facts                     # with no form, a script sends what the page holds
+        if (held.get("own") is not True or not secure or form and (not form.get("sensitive") or form.get("files")
+                or not destination or urlsplit(urljoin(url, destination)).scheme != "https")):
+            return "refuse", "The page must use HTTPS and hold only this account's password in its sensitive fields. " \
+                             "If it no longer shows the password, do this without account: he then gets a card."
+        if (submitting and form and account["state"] == "registered" and core.key_allows(account, page_host)
                 and core.key_allows(account, dest_host)
                 and type(form.get("passwords")) is int and form["passwords"] == 1
                 and form.get("new_password") is False and facts.get("hidden_mismatch") is False
-                and facts.get("shop") is False and not not_sign_in(url, urljoin(url, destination)) and label in SIGN_IN
+                and facts.get("shop") is False and sign_in_address(url, page=True)
+                and sign_in_address(urljoin(url, destination)) and label in SIGN_IN
                 and normalized(facts.get("text")).strip() in SIGN_IN):
             return "free", "Sign-in with this registered account."
         return "ask", "The operator needs to approve this use of the account password."
+    if facts.get("page_password"):
+        # Whatever it is called, a script can send the password at this click or key, and create an account with it.
+        return "ask", "A password is filled in on this page."
     # An address on this same page (href="#") goes nowhere: a script answers the click, so it is judged as a button.
     link = action == "click" and urlsplit(href or "").scheme in ("http", "https") and not facts.get("submits") \
         and href.split("#")[0] != url.split("#")[0] \
@@ -170,11 +191,6 @@ def decide(facts, action, args, never, account=None):
     if named or role == "switch" or words(unquote(address.path + " " + address.query)) & PATH_CONSEQUENTIAL \
             or submitting and consequential(urlsplit(form.get("action") or "").path):
         return "ask", "This may change something on the site."
-    text = f"{label} {normalized(facts.get('text'))} {normalized(facts.get('name_id'))}"
-    if action == "click" and form.get("sensitive") and (facts.get("popup") or facts.get("toggle")) \
-            and (not label or words(text) & REVEALS) \
-            and not (label in HARMLESS and normalized(facts.get("text")).strip() in ("", label)):   # "Show more"
-        return "ask", "This may show a password on the page."
     search = facts.get("search")
     # Where something is sold, only looking around is free: following a link, searching, filling in.
     if facts.get("shop") is not False and action == "click" and not link and not (facts.get("submits") and search):
@@ -199,7 +215,7 @@ def decide(facts, action, args, never, account=None):
 def refused_text(result):
     text = ""
     if result.get("blocked"):
-        text += " The browser refused what the site then tried: a form request, a download or a file picker."
+        text += " The browser refused what the site then tried: a form request, a password in an address, a download or a file picker."
     if result.get("differs"):
         text += " The field does not hold exactly that text: the site changed or refused it. Look before going on."
     if result.get("downloaded"):
@@ -237,6 +253,26 @@ def requested(name, asked, said, row, action):
         return False
 
 
+def with_typed(tab, facts):
+    """The facts, with a password the page may still hold though no field shows it (a step that follows another)."""
+    return {**facts, "page_password": True} if tabs.typed(tab, facts.get("doc")) else facts
+
+
+def guards(tab, action, args, facts):
+    """What the browser must hold the page to, at an approved action beside a filled password: only one host gets a form,
+    or none when the action only fills something in, and SHAFT's own password goes in no address."""
+    if not facts.get("page_password"):
+        return {}
+    sends = action == "click" or action == "press" and args.get("key") == "Enter"
+    address = facts.get("href") or (facts.get("form") or {}).get("action") or facts["url"]
+    address = urljoin(facts["url"], address)
+    out = {"destination": host(address if urlsplit(address).scheme == "https" else facts["url"]).rstrip(".") if sends else ""}
+    if held := tabs.typed(tab, facts.get("doc")):
+        if entry := accounts.get(core.instance_root(held[0]), held[1]):
+            out["hide"] = entry["password"]
+    return out
+
+
 def card_text(facts, action, args, account=None):
     form = facts.get("form") or {}
     submitting = facts.get("submits") or action == "press" and args.get("key") == "Enter"
@@ -252,6 +288,10 @@ def card_text(facts, action, args, account=None):
                   "Password: (hidden). SHAFT made it and keeps it in Keys."]
         if action == "password" and not core.key_allows(account, host(facts["url"])):
             lines.append(f"Password made for {shown(account['hosts'][0])}. New host: {shown(host(facts['url']))}.")
+        if not form:
+            lines.append("This page has no form: its own script sends the password, and does not say where.")
+    elif facts.get("page_password"):
+        lines.append("A password is filled in on this page: the site may send it, and may create or change an account.")
     if facts.get("text") and facts["text"] != facts.get("label"):
         lines.append(f"Text on it: {shown(facts['text'])}")
     if target:
@@ -311,6 +351,7 @@ def account_dispatch(root, args, entry, facts):
             if verdict == "ask":
                 accounts.allow_host(root, name, host(facts["url"]), expected=current)
             accounts.mark_used(root, name, expected=current)
+            tabs.set_typed(args["who"], args["tab"], name, facts.get("doc"))
         except KeyError:
             raise tabs.ActionError("changed") from None
         args = {**args, "approved": False}   # the card approved the host, not a form the page sends as it is filled in
@@ -319,8 +360,11 @@ def account_dispatch(root, args, entry, facts):
         args = {**args, "approved": True}
     if args["action"] != "password":
         # Only the host that was judged, or shown on the card, may get the form: a redirect would carry it elsewhere.
-        args = {**args, "destination": host(urljoin(facts["url"], facts["form"]["action"])).rstrip(".")}
-    return account_wire("act", args, current, timeout=40)
+        args = {**args, "destination": host(urljoin(facts["url"], (facts.get("form") or {}).get("action") or "")).rstrip(".")}
+    result = account_wire("act", args, current, timeout=40)
+    if args["action"] != "password" and result.get("done") and not result.get("blocked"):
+        tabs.set_typed(args["who"], args["tab"], None, None)
+    return result
 
 
 def remember_result(name, tab, talk, facts, result):
@@ -388,7 +432,7 @@ def execute(name, draft, picked, other=None):
                 raise tabs.ActionError("changed")
             passwords[entry["password"]] = account
             checked = account_wire("facts", wire, entry, timeout=30)
-            facts = checked["facts"]
+            facts = with_typed(act["tab"], checked["facts"])
             if checked["digest"] != act["digest"] or origin(facts["url"]) != origin(act["facts"]["url"]):
                 raise tabs.ActionError("changed")
         metadata = accounts.shown(entry) if entry is not None else None
@@ -403,11 +447,11 @@ def execute(name, draft, picked, other=None):
             raise tabs.Refused("Browser access changed. Look again.")
         wire.update(digest=act["digest"], approved=True)
         result = (account_dispatch(root, wire, entry, facts) if entry is not None
-                  else tabs.call("act", wire, timeout=40))
+                  else tabs.call("act", {**wire, **guards(act["tab"], act["action"], act["args"], facts)}, timeout=40))
         if not result.get("done"):
             raise tabs.ActionError("unknown")
         state, outcome = "done", "Browser action done. Look again."
-        submits = act["action"] == "click" and facts.get("submits") or act["action"] == "press" and wire.get("key") == "Enter"
+        submits = act["action"] in ("click", "press")   # with an account, press is only Enter
         if entry is not None and submits and not result.get("blocked"):
             try:
                 accounts.mark_registered(root, account, expected=entry)

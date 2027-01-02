@@ -46,7 +46,6 @@ _ERRORS = {
     "covered": "The element is covered. Look again.",
     "no-element": "The element is gone. Look again.",
     "not-allowed": "This action is not allowed.",
-    "in-address": "This form would put the password in the page address, so it was not sent.",
     "expired": "The browser request expired.",
     "stopped": "The operator stopped this browser run.",
     "unknown": "Outcome unknown. Check on the site.",
@@ -297,7 +296,7 @@ def call(op, args, timeout=30) -> dict:
         raise Refused("More than one browser matches this tab handle. Reconnect one browser and list the tabs again.")
     host = next(iter(matching))
     if op in ACT_OPS:
-        if ("account" in args or "secret" in args) and _version(matching[host].get("version")) < PASSWORD_VERSION:
+        if args.keys() & {"account", "secret", "hide"} and _version(matching[host].get("version")) < PASSWORD_VERSION:
             raise Refused("Update the SHAFT browser extension to use an account password.")
         if _version(matching[host].get("version")) < ACT_VERSION:
             raise Refused("Update the SHAFT browser extension to act.")
@@ -351,8 +350,32 @@ def remember(name, handle, talk, url, *, opened=False):
         data = {k: v for k, v in (_CONTROL.read(file) or {}).items() if v.get("at", 0) > week}
         old = data.get(handle, {})
         data[handle] = {"handle": handle, "talk": talk, "host": list(origin(url)),
-                        "at": time.time(), "opened": opened or old.get("opened", False)}
+                        "at": time.time(), "opened": opened or old.get("opened", False),
+                        **({"typed": old["typed"]} if "typed" in old else {})}
         _CONTROL.write(file, data)
+
+
+def set_typed(name, handle, account, doc):
+    """An account's password goes into this page (`doc`), or, with no account, was sent from it."""
+    with _CONTROL.locked() as path:
+        file = path / f"{name}.json"
+        data = _CONTROL.read(file) or {}
+        row = data.setdefault(handle, {"at": time.time()})
+        row.pop("typed", None)
+        if account is not None:
+            row["typed"] = {"account": account, "doc": doc}
+        _CONTROL.write(file, data)
+
+
+def typed(handle, doc):
+    """(instance, account) whose password was filled in on this page and not sent yet: the page's script may still hold it
+    after its field is gone, and another instance may be the next to act there."""
+    with _CONTROL.locked() as path:
+        for file in path.glob("*.json"):
+            row = (_CONTROL.read(file) or {}).get(handle, {}).get("typed")
+            if row and doc and row["doc"] == doc:
+                return file.stem, row["account"]
+    return None
 
 
 def foreign(name, handle):

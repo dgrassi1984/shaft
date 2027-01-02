@@ -150,13 +150,10 @@ for _name, _sign in html.entities.html5.items():
 
 
 def _spelled(secret):
-    """A pattern for a password whose signs are each escaped or not: a browser, a script and a server each leave other
+    """A pattern for a password whose characters are each escaped or not: a browser, a script and a server each leave other
     signs alone in an address, in JSON and in HTML (a form keeps `*`, encodeURIComponent keeps `!` as well)."""
     out = []
     for ch in secret:
-        if ch.isascii() and ch.isalnum():
-            out.append(ch)
-            continue
         units = ch.encode("utf-16-be", "surrogatepass")
         coded = ["".join(rf"\\u{units[i:i + 2].hex()}" for i in range(0, len(units), 2)),
                  "".join(f"%(?:25)*{b:02x}" for b in ch.encode(errors="surrogatepass")),
@@ -164,7 +161,8 @@ def _spelled(secret):
         ways = [re.escape(ch), *_ENTITIES.get(ch, ())]
         if ch.isascii():
             coded.append(rf"\\x{ord(ch):02x}")
-            ways.append(r"\\" + re.escape(ch))
+            if not ch.isalnum():
+                ways.append(r"\\" + re.escape(ch))
         if ch == " ":
             ways.append(r"\+")
         # Only the hex of an escape is written in either case: the letter itself is another letter in the other one.
@@ -176,11 +174,15 @@ def mask(value, passwords):
     """Mask a browser payload before formatting, truncating or writing it."""
     if not passwords:
         return value
-    pattern = re.compile("|".join(map(_spelled, sorted(passwords, key=len, reverse=True))))
+    plain = sorted(passwords, key=len, reverse=True)
+    pattern = re.compile("|".join(map(_spelled, plain)))
 
     def clean(item):
         if isinstance(item, str):
-            return pattern.sub("(hidden)", item)
+            for secret in plain:
+                item = item.replace(secret, "(hidden)")
+            # Every spelling starts an escape with one of these: most texts have none, and the pattern is slow.
+            return pattern.sub("(hidden)", item) if any(sign in item for sign in "%&\\+") else item
         if isinstance(item, dict):
             return {k: clean(v) for k, v in item.items()}
         if isinstance(item, list):

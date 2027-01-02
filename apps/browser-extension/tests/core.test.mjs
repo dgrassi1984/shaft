@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { codeVersion, googleExport, guardRules, isHTML, localPatterns, truncate, actionDigest, canonicalJSON, conceal, concealValue, cutFacts, digestInput, ownSubmitAllowed, passwordAllowed, scopeSecrets, sellsSomething, sensitiveField, submitRule } from "../core.mjs";
+import { actRules, codeVersion, googleExport, guardRules, inAddress, isHTML, localPatterns, truncate, actionDigest, canonicalJSON, conceal, concealValue, cutFacts, digestInput, ownSubmitAllowed, passwordAllowed, scopeSecrets, sellsSomething, sensitiveField, submitRule } from "../core.mjs";
 
 test("the manifest uses the contracted identity and permissions", async () => {
   const manifest = JSON.parse(await readFile(new URL("../manifest.json", import.meta.url), "utf8"));
@@ -207,4 +207,25 @@ test("the account secret never enters the digest and is replaced wherever text i
   assert.equal(copied(secret, secret), "(hidden)");
   assert.equal(copied({ value: secret }, secret).value, "(hidden)");
   assert.equal(JSON.stringify(copied({ title: `a ${secret} b` }, secret)).includes(secret), false);
+});
+
+test("a filled password goes in no address and to one host, and filling it in sends nothing", () => {
+  const rules = (...args) => actRules(7, "https://site.example/a", [7], ["never.example"], true, ...args);
+  const blocks = list => list.map(rule => rule.condition);
+  const words = inAddress("Ab1*!@|x+ é(");
+  assert.ok(words.includes("Ab1*%21%40%7Cx%2B+%C3%A9%28"));
+  assert.ok(words.includes("Ab1*!%40%7Cx%2B%20%C3%A9("));
+  assert.ok(words.includes("Ab1%2A%21%40%7Cx%2B%20%C3%A9%28"));
+  assert.ok(words.every(word => /^[\x21-\x7e]+$/.test(word) && !word.includes("|")));
+  assert.deepEqual(inAddress(undefined), []);
+  for (const destination of [undefined, "", "site.example"]) {
+    const list = rules(destination, "pw-own-9F3a");
+    assert.ok(list.every(rule => rule.id >= 200 && rule.id < 300));
+    assert.equal(new Set(list.map(rule => rule.id)).size, list.length);
+    assert.ok(blocks(list).some(c => c.tabIds?.[0] === 7 && c.requestDomains?.[0] === "never.example"));
+    assert.ok(blocks(list).some(c => c.tabIds?.[0] === 7 && c.responseHeaders));
+    assert.ok(blocks(list).some(c => c.tabIds?.[0] === 7 && c.urlFilter === "pw-own-9F3a" && c.resourceTypes.includes("image")));
+  }
+  assert.ok(blocks(rules("")).some(c => c.tabIds?.[0] === 7 && c.requestMethods && c.resourceTypes.includes("xmlhttprequest")));
+  assert.ok(!blocks(rules("site.example")).some(c => c.requestMethods && c.resourceTypes.includes("xmlhttprequest")));
 });

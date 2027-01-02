@@ -990,7 +990,8 @@ SPECS["browser_look"] = _spec(
 SPECS["browser_act"] = _spec(
     "browser_act", "Act on a tab using refs from browser_look. Consequential actions make an approval card and do nothing yet. "
     "For the operator's own tabs and show, quote his own words asking to use the tab in asked. Use password with account "
-    "to fill your saved password. Use click or press with the same account to submit the form.",
+    "to fill your saved password. Use click or press with the same account to submit it. Fill the password last: while "
+    "one is filled in, every other action on the page asks him first.",
     {"tab": {"type": "string"}, "action": {"type": "string", "enum": ["click", "type", "press", "select", "scroll", "back", "show", "password"]},
      "ref": {"type": "integer"}, **{key: {"type": "string"} for key in ("text", "key", "option", "asked", "account")}}, ["tab", "action"])
 SPECS["account_new"] = _spec(
@@ -2718,9 +2719,12 @@ class Broker:
                 result, failure = {"ok": False, "error": str(e)}, e.kind
             except Exception as e:
                 result, failure = {"ok": False, "error": f"{type(e).__name__}: {e}"}, type(e).__name__
-        if tool in (*BROWSER_TAB_TOOLS, *BROWSER_ACT_TOOLS, "screen_look", "describe_image"):   # words read off a picture too
+        # Any tool may bring one back: a site that was given it can repeat it in a page, an answer or a picture.
+        known = (self._browser_passwords() if tool in (*BROWSER_TAB_TOOLS, *BROWSER_ACT_TOOLS, "screen_look", "describe_image")
+                 else self._own_passwords())
+        if known:
             field = "result" if result["ok"] else "error"
-            result[field] = accounts.mask(result[field], self._browser_passwords())
+            result[field] = accounts.mask(result[field], known)
         if tool == "mail_read" and result["ok"]:
             self.mail_opened.add(thread)
         if tool == "drive_read" and result["ok"]:
@@ -2925,6 +2929,12 @@ class Broker:
         from . import actions
         if not self.as_of and not isinstance(self, ReplayBroker):
             self._current_action = actions.refuse(self.name, tool, args, reason)
+
+    def _own_passwords(self) -> dict[str, str]:
+        try:
+            return accounts.passwords(self._keys_root())
+        except (Exception, SystemExit):          # a broker built without keys
+            return {}
 
     def _log_values(self) -> dict[str, str]:
         """The values broker.log never shows (#104). A broker built without keys (tests, replays) has none of its own;
@@ -7321,7 +7331,7 @@ class Broker:
         if action in ("press", "scroll") and key:
             args["key"] = key
         result = self._browser_wire("facts", tab, entry=entry, action=action, **args)
-        facts, digest = result["facts"], result["digest"]
+        facts, digest = browser_act.with_typed(tab, result["facts"]), result["digest"]
         if not isinstance(digest, str) or accounts.mask(digest, passwords) != digest:
             raise tabs.ActionError("changed")
         if browser_act.origin(facts["url"]) != browser_act.origin(row["url"]):
@@ -7478,8 +7488,8 @@ class Broker:
         row = tabs.call("image", {"tab": tab, "never": browser_tabs_settings(self.name)["never"]})
         if not tabs.visible(row["url"], browser_tabs_settings(self.name)["never"]):
             raise tabs.Refused(tabs.NEVER)
-        if row.get("password_visible"):
-            raise tabs.Refused("Hide the visible account password before taking a tab image.")
+        if row.get("page_password"):             # the page can show it at the very moment of the picture
+            raise tabs.Refused("A password is filled in on this page. Take the image before filling it in or after it is sent.")
         try:
             image = base64.b64decode(row.get("jpeg", ""), validate=True)
         except (ValueError, TypeError):

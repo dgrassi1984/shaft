@@ -465,26 +465,34 @@ Banks and payment sites are read only. The operator handles their own passwords,
 
 With browser actions on, `account_new` makes a password for an instance's own account on a permitted public HTTPS site.
 `browser_act` types it into an HTTPS password field for an allowed host. The supervisor saves the account and records
-`used` before dispatch. A new host requires approval. A form with sensitive fields can be submitted only if every
-sensitive field holds that account's password. Creating or changing the account requires approval. A later sign-in
-can run immediately when both hosts are already allowed, the form has one password field, both the visible text and
-accessible name identify a sign-in, the page sells nothing, and no address names another step such as `oauth` or
-`delete`. The card keeps the account name and masks the password.
+`used` before dispatch. A new host requires approval. Creating or changing the account requires approval: while any
+password is filled in on the page, or SHAFT filled one in and the page has not sent it, every click, key and entry asks
+with a card, whatever the control is called, because the page's script can send the password at any of them. Scrolling
+and going back stay free. An action that uses the account is refused if the page holds another password, a card or a
+code. Where the page has no form, the card says that its script sends the password and does not say where.
 
-While the password is filled in, the browser blocks every form request from the tab. When the form is submitted, form
-requests can reach only the destination host that was checked, over HTTPS: a redirect or a last-moment change of the
-form is blocked. A form the browser would send with GET is stopped, since the password would be in the address. A
-page that has the password can still send it with its own scripts, as any site can with what is typed into it.
+A later sign-in can run without a card only when both hosts are already allowed, the form has one password field, the
+visible text and the accessible name both say sign-in, the page sells nothing, and the addresses of the page and of the
+form are plainly where one signs in (`/login`, `/account/sign-in`; the page may also be the site's first one). Every
+other path asks. The card keeps the account name and masks the password.
+
+While the password is filled in, the browser lets the tab go nowhere and stops what its scripts send. When it is
+submitted, form requests can reach only the destination host that was checked, over HTTPS and on its usual port: a
+redirect, another tab or a last-moment change of the form is blocked. No request may have the password in its address.
+These limits last for the action and about two seconds after it.
+
+**What this does not prevent:** a page that has been given the password can send it anywhere with its own scripts once
+an action is approved or those seconds have passed, as any site can with what is typed into it. SHAFT makes one password per
+account so that it opens nothing else.
 
 Approving an HTTP login that names a new account marks it `used`; a registered one stays registered. The instance cannot delete an
 account a login refers to, or one that has been used.
 
-SHAFT masks the saved account passwords of every instance in browser text, including text a site echoes, in their
-usual address, JSON and HTML spellings. A site can still show one in a form of its own making. A control that may show
-a filled password asks first. Before and after taking a tab
-image, the extension checks reachable frames and open shadow roots for filled inputs that it recognizes as password
-fields and that use a type other than `password`. SHAFT refuses the image if either check finds one or if the check
-fails. Tab images can still show passwords in plain page text, canvas drawings or images.
+SHAFT masks the saved account passwords of every instance in browser text and in what is read off an image, and an
+instance's own in the answer of every other tool, in their address, JSON and HTML spellings. A site can still show one in
+a form of its own making. Before and after taking a tab image, the extension checks reachable frames and open shadow
+roots. SHAFT refuses the image if a password is filled in, or if the check fails. Tab images can still show a password
+the page writes as plain text, on a canvas or in an image.
 
 ### Contacts
 

@@ -153,6 +153,7 @@ class AccountStoreTest(unittest.TestCase):
         for text in (secret, "Ab1*%21%40x%2Bz%2612%223%C3%A9", "Ab1*!%40x%2bz%2612%223%c3%a9", "Ab1%2A%21%40x%2Bz%2612%223%C3%A9",
                      "Ab1*!%2540x%252Bz%252612%25223%25C3%25A9", "Ab1&#42;&#33;&#x40;x+z&amp;12&quot;3&eacute;",
                      json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1],
+                     "%41%62%31*!@x+z%2612%22%33%C3%A9", "&#65;b&#x31;*!@x+z&12\"3é", "\\u0041b1*!@x+z&12\"3é",
                      "Ab1*!@x+z\\u002612\\u00223\\u00E9", "Ab1*!@x+z\\x2612\\x223é"):
             with self.subTest(text=text):
                 self.assertEqual(accounts.mask({"a": [f"<{text}>"]}, {secret: "example"}), {"a": ["<(hidden)>"]})
