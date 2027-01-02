@@ -122,8 +122,6 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/idle.py` | — | `path`, `rows`, `record`, `revoke`, `standing`, `exits`, `stats_lines` |
 | `supervisor/install.py` | `StepFailed` | `run` |
 | `supervisor/jobs.py` | — | `entry`, `jobs_off`, `set_jobs_off`, `uncommitted`, `declared`, `report_problems`, `interval`, `due`, `mark_fixed`, `run`, `request_wake`, `take_wake`, `drop_wake`, `pending_wakes`, `quiet_jobs`, `inbox_can_wake`, `results_since`, `tick`, `listing`, `describe` |
-| `supervisor/jobs.py` | — | `entry`, `jobs_off`, `set_jobs_off`, `uncommitted`, `declared`, `report_problems`, `interval`, `due`, `mark_fixed`, `run`, `request_wake`, `take_wake`, `drop_wake`, `pending_wakes`, `quiet_jobs`, `inbox_can_wake`, `results_since`, `tick`, `listing`, `describe` |
-| `supervisor/jobs.py` | — | `entry`, `jobs_off`, `set_jobs_off`, `uncommitted`, `declared`, `report_problems`, `interval`, `due`, `mark_fixed`, `run`, `request_wake`, `take_wake`, `drop_wake`, `pending_wakes`, `quiet_jobs`, `inbox_can_wake`, `results_since`, `tick`, `listing`, `describe` |
 | `supervisor/jsonl.py` | — | `jsonl_lines`, `append`, `append_locked`, `rows` |
 | `supervisor/judge.py` | `JudgeError`, `NoJudgeLeft` | `spoken`, `same_model`, `pick`, `independence`, `rotation`, `unavailable`, `available`, `ask`, `second_available`, `normalize_anticipated`, `ask_second` |
 | `supervisor/judge_probe.py` | — | `records`, `plant`, `plant_missed`, `run`, `prepare`, `line` |

@@ -931,9 +931,11 @@ def _gone(pid: str) -> bool:
 
 
 def _stands(root: Path, rel: str) -> str:
-    """The digest of a file, "" when it cannot be read."""
+    """The digest of a file, "none" when there is none, "" when it cannot be read."""
     try:
         return hashlib.sha256(safe_read_bytes(root, rel, limit=MAX_FILE_BYTES)).hexdigest()
+    except FileNotFoundError:
+        return "none"
     except (TooBig, OSError, UnsafePath):
         return ""
 
