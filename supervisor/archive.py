@@ -657,11 +657,18 @@ def _moved_whole(db, name: str, gen: str, listing: list[dict]) -> dict[str, str]
 
 
 def _outs(db, gen: str) -> set[tuple[str, str]]:
-    """What is out of this instance: deleted for good, in the trash, left out."""
+    """What is out of this instance: deleted for good, in the trash, left out. And what is kept in a folder that is out."""
     return {("gone", p) for p, in db.execute("SELECT path_sha FROM excluded WHERE generation=?", (gen,))} \
         | {("trash", doc) for doc, in db.execute("SELECT d.id FROM document d JOIN binding b ON b.doc=d.id "
                                                  "WHERE b.generation=? AND d.trashed IS NOT NULL", (gen,))} \
-        | set(db.execute("SELECT kind, path FROM left_out WHERE generation=? AND kind IN ('folder', 'document')", (gen,)).fetchall())
+        | set(db.execute("SELECT kind, path FROM left_out WHERE generation=? AND kind IN ('folder', 'document', 'in')", (gen,)).fetchall()) \
+        | {("kept", p) for p, in db.execute("SELECT path FROM folder WHERE generation=?", (gen,))}
+
+
+def _more_out(then: set[tuple[str, str]], now: set[tuple[str, str]]) -> bool:
+    """Whether something went out since: it was added, or what kept it in was taken away."""
+    keeps = ("in", "kept")
+    return any(kind not in keeps for kind, _ in now - then) or any(kind in keeps for kind, _ in then - now)
 
 
 def _enter(name: str, gen: str, new: list[dict], failed: dict[str, str] | None = None, until: float | None = None) -> int:
@@ -679,11 +686,11 @@ def _enter(name: str, gen: str, new: list[dict], failed: dict[str, str] | None =
             break
         try:
             while True:
-                if archive_intake.known(name, gen, d, outside):
-                    outs |= {("document", rel), ("gone", _path_sha(rel))}        # its own, if it wrote one
+                if archive_intake.known(name, gen, d, outside, outs):
                     break
                 try:
                     count += bool(add(name, rel, _folder_of=gen, _sha=d["sha"], _outs_then=outs))
+                    outs.discard(("in", rel))                    # it is in: that was for this
                     break
                 except Overtaken:                                # this may be what went out just now, under another name
                     outs, outside = look()
@@ -924,7 +931,7 @@ def add(name: str, path: str, _folder_of: str = "", _sha: str = "", _outs_then: 
             if _folder_of and (not rules.enters(rel)
                                or db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone()):
                 return ""                                            # taken in, deleted for good or left out meanwhile
-            if _outs_then is not None and _outs(db, gen) - _outs_then:
+            if _outs_then is not None and _more_out(_outs_then, _outs(db, gen)):
                 raise Overtaken()
             db.execute("DELETE FROM left_out WHERE generation=? AND kind<>'folder' AND path=?", (gen, rel))
             if row := db.execute("SELECT doc FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
