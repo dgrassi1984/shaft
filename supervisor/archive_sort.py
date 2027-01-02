@@ -140,7 +140,7 @@ def _quick(db, name: str, due: list) -> bool:
     and, on a plan, less than half of it is used and no faster than time goes. Looked at before each question; the day's
     dollars hold all the same (_may)."""
     route, have = _route(name), rows(db)
-    if _here(route) or sum(d[0] not in have for d in due) <= MANY:
+    if _here(route) or sum(have.get(d[0], {}).get("sha") is None for d in due) <= MANY:
         return False
     if plan := planchannel.prefix(route[1]):
         known = [w for w in usage.plan_allowance(plan)["windows"] if not w["expired"]]
@@ -323,13 +323,14 @@ def _sort(name: str) -> int:
     size = min(size, _pace()["size"].get(name, size))
     aside = _pace()["aside"]
     with archive._db() as db:
-        due = sorted(_due(db, name), key=lambda d: aside.get(_text(d), 0))              # who failed alone longest ago first
+        waiting = _due(db, name)
+        due = sorted(waiting, key=lambda d: aside.get(_text(d), 0))                     # who failed alone longest ago first
         late = [d for d in due if _text(d) in aside]
         due = due[:size]
         batch = [(rel, archive._blob(db, sha).decode(errors="replace")) for _, rel, sha in due]
         topics, avoid, _ = _topics(db, who)
-    if not due:
-        return 0
+        if not due or not _on_time(db, name, waiting):           # an instance began to work while this was put together
+            return 0
     try:
         said = {n: one for n, one in _answers(_ask(name, route, _question(batch, topics, avoid))).items() if 1 <= n <= len(due)}
     except (Exception, Late):                                    # down, or one of these is the cause: fewer next time
@@ -418,6 +419,12 @@ def _begin(name: str, route: tuple[str, str, str]) -> None:
     _write("sorting-pace.json", pace)
 
 
+def _on_time(db, name: str, due: list) -> bool:
+    """Whether the instance's provider may be asked now."""
+    early = _pace()["next"].get(_route(name)[0], 0) - time.time()
+    return early <= 0 or early <= PAUSE_S - PAUSE_FIRST_S and _quick(db, name, due)
+
+
 def _ready() -> list[str]:
     """The instances with something to sort whose model may be asked now, who asked longest ago first."""
     held, pace, found = _held(), _pace(), []
@@ -427,8 +434,7 @@ def _ready() -> list[str]:
                 if time.time() < held.get(name, {}).get("until", 0) or not (due := _due(db, name)):
                     continue
                 _may(name)
-                early = pace["next"].get(_route(name)[0], 0) - time.time()
-                if early <= 0 or early <= PAUSE_S - PAUSE_FIRST_S and _quick(db, name, due):
+                if _on_time(db, name, due):
                     found.append(name)
             except Wait:
                 continue
@@ -443,7 +449,7 @@ def tick(children: dict, start) -> None:
     global _next
     if "archive sort" in children or time.monotonic() < _next:
         return
-    _next = time.monotonic() + 60
+    _next = time.monotonic() + 30
     if _ready():
         children["archive sort"] = (start(["archive", "sort"]), time.monotonic())
 

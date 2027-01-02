@@ -358,6 +358,26 @@ class PaceTest(Base):
         sort.run()
         self.assertEqual(len(self.asked), 3)                         # a pause is never added to another
 
+    def test_an_instance_that_begins_while_the_question_is_put_together_goes_first(self):
+        self.enter(mock.patch.object(sort, "MANY", 10))
+        sort.run()
+        self.now += sort.PAUSE_FIRST_S
+        real = sort._topics
+
+        def meanwhile(*args):
+            self.busy = {"moth"}
+            return real(*args)
+        with mock.patch.object(sort, "_topics", meanwhile):
+            sort.run()
+        self.assertEqual(len(self.asked), 1)
+
+    def test_working_notes_marked_by_hand_are_still_to_be_sorted(self):
+        self.enter(mock.patch.object(sort, "MANY", 10))
+        for one in self.of("wisp").values():
+            sort.set_working(one["id"], True)
+        with archive._db() as db:
+            self.assertTrue(sort._quick(db, "wisp", sort._due(db, "wisp")))
+
     def test_the_last_of_a_first_filling_and_changed_ones_take_their_time(self):
         self.models["moth"] = ""
         self.enter(mock.patch.object(sort, "MANY", 10))
