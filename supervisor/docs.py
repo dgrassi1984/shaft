@@ -17,6 +17,7 @@ import re
 import stat
 import sys
 import time
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -77,8 +78,32 @@ def sha(data: bytes | None) -> str:
     return hashlib.sha256(data).hexdigest() if data is not None else "none"
 
 
-def merge3(base: str, theirs: str, mine: str) -> tuple[str, list[str]]:
-    """Merge line edits, resolving overlaps by token and keeping mine in any remaining conflict."""
+class TooMuch(Exception):
+    """Two texts that would take too long to compare."""
+
+
+class _Until(difflib.SequenceMatcher):
+    until = float("inf")
+
+    def find_longest_match(self, *args):                          # one for each part that stayed: thousands in a long text
+        if time.monotonic() > self.until:
+            raise TooMuch
+        return super().find_longest_match(*args)
+
+
+def changes(a: list[str], b: list[str], until: float | None = None) -> list[tuple]:
+    """difflib's opcodes. With `until` (time.monotonic), TooMuch is raised past it, and at once where parts that repeat
+    would make a single step long: every pair of equal ones is looked at."""
+    matcher = _Until(None, a, b, autojunk=False)
+    if until is not None:
+        there, matcher.until = Counter(b), until
+        if sum(k * there[x] for x, k in Counter(a).items()) > MAX_PAIRS:
+            raise TooMuch
+    return matcher.get_opcodes()
+
+
+def merge3(base: str, theirs: str, mine: str, until: float | None = None) -> tuple[str, list[str]]:
+    """Merge line edits, resolving overlaps by token and keeping mine in any remaining conflict. `until`: see changes."""
     if base == theirs or theirs == mine:
         return mine, []
     if base == mine:
@@ -89,7 +114,7 @@ def merge3(base: str, theirs: str, mine: str) -> tuple[str, list[str]]:
         base, theirs, mine, added, their_new = _merge_footnotes(base, theirs, mine)
     dropped: list[str] = []
     merged = _merge_parts(base.splitlines(keepends=True), theirs.splitlines(keepends=True),
-                          mine.splitlines(keepends=True), dropped, by_line=True, their_new=set(their_new))
+                          mine.splitlines(keepends=True), dropped, by_line=True, their_new=set(their_new), until=until)
     # A note goes with its last reference: the operator deleted the text it was on.
     for label, note in their_new.items():
         ref = f"{REF}{label}{REF_END}"
@@ -105,19 +130,20 @@ def merge3(base: str, theirs: str, mine: str) -> tuple[str, list[str]]:
 
 
 # A footnote reference while two texts are merged: one token, and never the same characters in a code block.
+MAX_PAIRS = 8_000_000
 REF, REF_END = "\ue002", "\ue003"
 _REF = re.compile(f"{REF}([^{REF_END}]*){REF_END}")
 _TOKEN = re.compile(rf"{_REF.pattern.replace('(', '(?:')}|\s+|\w+|[^\w\s]")
 
 
 def _merge_parts(base: list[str], theirs: list[str], mine: list[str], dropped: list[str], *,
-                 by_line: bool, their_new: set[str]) -> str:
+                 by_line: bool, their_new: set[str], until: float | None) -> str:
     mine_refs = set()
     if their_new and not by_line:
         mine_refs = {token[1:-1].casefold() for token in mine if token[0] == REF}
     hunks = []
     for side, parts in enumerate((theirs, mine)):
-        for tag, start, end, lo, hi in difflib.SequenceMatcher(None, base, parts, autojunk=False).get_opcodes():
+        for tag, start, end, lo, hi in changes(base, parts, until):
             if tag != "equal":
                 hunks.append((start, end, side, parts[lo:hi]))
     hunks.sort()
@@ -156,7 +182,7 @@ def _merge_parts(base: list[str], theirs: list[str], mine: list[str], dropped: l
             merged.extend(operator)
         elif by_line:
             tokens = [_TOKEN.findall("".join(parts)) for parts in (original, current, operator)]
-            merged.append(_merge_parts(*tokens, dropped, by_line=False, their_new=their_new))
+            merged.append(_merge_parts(*tokens, dropped, by_line=False, their_new=their_new, until=until))
         elif not their_new or not "".join(operator).strip():
             merged.extend(operator)
             dropped.append("".join(current))

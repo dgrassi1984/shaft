@@ -3,6 +3,7 @@ SHAFT is killed, no text is lost and the operator's is never undone."""
 from __future__ import annotations
 
 import threading
+import time
 from unittest import mock
 
 from supervisor import archive, core, doc_comments as comments, doc_history, doc_lead, docs, runner
@@ -549,6 +550,258 @@ class LeadTest(Base):
         archive.sync("wisp")
         self.assertEqual([p.name for k in ("proposals", "aside", "jobs") for p in doc_lead._folder(k, gen).glob("*")
                           if "secret" in p.read_text() or self.id in p.read_text()], [])
+
+    def test_words_the_operator_took_away_again_do_not_come_back_with_a_writer_that_read_them(self):
+        """Bug guarded: the base was looked for by its words, and the newest version with them was the operator's own."""
+        for by in ("operator", "job"):
+            with self.subTest(by=by):
+                self.save(TEXT)
+                w = self.writer()
+                if by == "operator":
+                    self.save("SECRET\n\ntwo\n\nthree\n")
+                else:
+                    self.job(TEXT, job="other")
+                    self.job("SECRET\n\ntwo\n\nthree\n", job="other")
+                read = self.file().read_text()
+                self.assertIn("SECRET", read)
+                self.save(TEXT)
+                self.doc(read.replace("three", f"three, {by}"))
+                w.end(True)
+                self.assertEqual((self.now(), self.waiting()), ((f"one\n\ntwo\n\nthree, {by}\n",) * 2, []))
+
+    def test_words_taken_away_do_not_come_back_through_the_draft_of_another_writer(self):
+        """Bug guarded: a writer that began later read the draft of one from before the edit, and passed for newer."""
+        whole = "one\n\nkept\n\ntwo\n\nkept\n\nthree\n\nkept\n\nend\n"
+        self.save(whole)
+        first = self.writer()
+        self.doc(whole.replace("end", "draft"))
+        self.save(whole.replace("one", "-"))
+        second = self.writer()
+        read = self.file().read_text()
+        first.end(True)
+        self.assertEqual(self.now(), (whole.replace("one", "-").replace("end", "draft"),) * 2)
+        self.doc(read.replace("three", "THREE"))
+        second.end(True)
+        self.assertEqual((self.now(), self.waiting()),
+                         ((whole.replace("one", "-").replace("end", "draft").replace("three", "THREE"),) * 2, []))
+
+    def test_a_job_that_read_the_document_before_its_text_was_taken_brings_nothing_back(self):
+        """Bug guarded: what taking the text replaced came back, as if the job had just written it."""
+        for n, killed in enumerate((False, True)):
+            with self.subTest(killed=killed):
+                self.save("one\n\nhis\n\nthree\n")
+                self.job(hers := f"hers\n\nthree {n}\n", job=f"job {n}")
+                read = self.now()[0]
+                [p] = doc_lead.proposals("wisp")
+                if killed:
+                    with mock.patch.object(doc_lead, "_answered", side_effect=Killed), self.assertRaises(Killed):
+                        doc_lead.accept("wisp", p["id"])
+                else:
+                    doc_lead.accept("wisp", p["id"])
+                self.job(read.replace("three", "three, more"), docs.sha(hers.encode()), job=f"job {n}")
+                self.assertNotIn("his", self.now()[0])
+                for p in doc_lead.proposals("wisp"):
+                    doc_lead.discard("wisp", p["id"])
+
+    def test_words_taken_away_do_not_come_back_where_lines_repeat(self):
+        """Bug guarded: carried into a text that had it already, an added piece was there twice and went away once."""
+        self.save("Item\nTotal\n")
+        w = self.writer()
+        self.save("Item\nSECRET\nItem\nTotal\n")
+        read = self.file().read_text()
+        self.save("Item\nTotal\n")
+        self.doc(read.replace("Total", "TOTAL"))
+        w.end(True)
+        self.assertNotIn("SECRET", self.now()[0])
+        self.assertTrue(self.now()[0] == "Item\nTOTAL\n" or self.waiting())
+
+    def test_words_taken_away_do_not_come_back_with_lines_that_were_moved(self):
+        """Bug guarded: both ways of comparing took the moved lines for an addition of the line they had passed."""
+        for kept, his, wrote in (("a\nb\nc\nX\n", "a\nb\nc\n", "a\nX\nb\nc\n"),
+                                 ("b c b X b c c\n", "b c b b c c\n", "b c b X c a c\n")):
+            with self.subTest(kept):
+                self.save(kept)
+                w = self.writer()
+                self.save(his)
+                self.doc(wrote)
+                w.end(True)
+                self.assertEqual((self.now(), len(self.waiting())), ((his, his), 1))
+                doc_lead.discard("wisp", doc_lead.proposals("wisp")[0]["id"])
+
+    def test_a_job_whose_last_text_was_written_nobody_knows_when_brings_nothing_back(self):
+        """Bug guarded: with its own version out of history only what history still had was looked at."""
+        last = "a\n\nb\n\nc\n"
+        self.save(last)
+        self.save("X\n\nb\n\nc\n")
+        self.save(last)
+        with mock.patch.object(doc_history, "MAX_VERSIONS", 4):
+            for n in range(3):
+                self.save(f"a\n\nb\n\nd{n}\n")
+            self.assertEqual(doc_history.rows("wisp", "plan.md")[0]["by"], "operator")
+            self.assertTrue(doc_lead.publish("wisp", "plan.md", b"X\n\nb\n\nc\n\nW\n", "report", docs.sha(last.encode())))
+        self.assertNotIn("X", self.now()[0])
+
+    def test_texts_that_would_take_minutes_to_compare_wait(self):
+        other = ["".join(f"{i}x\n{i}{s}\n" for i in range(14000)) for s in "ab"]
+        for start, his, wrote in (("a\n" * 24000, "a\n" * 24000 + "O\n", "W\n" + "a\n" * 24000),
+                                  (other[0], other[0] + "O\n", other[1])):
+            with self.subTest(start[:4]), mock.patch.object(doc_lead, "MERGE_S", 1):
+                self.save(start)
+                w = self.writer()
+                self.save(his)
+                self.doc(wrote)
+                began = time.monotonic()
+                w.end(True)
+                self.assertLess(time.monotonic() - began, 8)
+                self.assertEqual((self.now()[0][-2:], len(self.waiting())), ("O\n", 1))
+                doc_lead.discard("wisp", doc_lead.proposals("wisp")[0]["id"])
+
+    def test_a_job_as_near_to_the_document_as_to_its_own_text_waits(self):
+        """Bug guarded: its own text was taken for the source, and what the operator had replaced came back."""
+        self.save("SECRET\n\nmiddle\n\nthree\n")
+        self.job("one\n\nmiddle\n\nNEW\n")
+        [p] = doc_lead.proposals("wisp")
+        doc_lead.accept("wisp", p["id"])
+        self.job("SECRET\n\nmiddle\n\nNEW\n")
+        self.assertEqual((self.now()[0], len(self.waiting())), ("one\n\nmiddle\n\nNEW\n", 1))
+
+    def test_a_job_that_was_silent_for_longer_than_history_lasts_brings_nothing_back(self):
+        for bound in (4, 100):                                   # with history's own versions gone, and with all of them
+            with self.subTest(bound=bound), mock.patch.object(doc_history, "MAX_VERSIONS", bound):
+                self.save(TEXT)
+                self.job(TEXT, job=f"job {bound}")
+                self.save("SECRET\n\ntwo\n\nthree\n")
+                read = self.now()[0]
+                for n in range(8):
+                    self.save(f"one\n\ntwo\n\nthree\n\nend {n} {bound}\n")
+                self.job(read.replace("two", "TWO"), job=f"job {bound}")
+                self.assertEqual((self.now(), self.waiting()),
+                                 ((f"one\n\nTWO\n\nthree\n\nend 7 {bound}\n",) * 2, []))
+
+    def test_a_waiting_text_from_before_a_release_outlives_the_jobs_next(self):
+        self.save("his\n")
+        self.job("hers, only here\n")
+        doc_lead.release("wisp", "plan.md")
+        doc_lead.lead("wisp", "plan.md")
+        self.job("hers, another\n")
+        self.assertEqual({t for t, _ in self.waiting()}, {"hers, only here\n", "hers, another\n"})
+
+    def test_two_edits_within_one_line_are_brought_together(self):
+        self.save("a long line with the first word and the last word in it\n")
+        w = self.writer()
+        self.save("a long line with the FIRST word and the last word in it\n")
+        self.doc("a long line with the first word and the LAST word in it\n\nand the first word of more, with the last\n")
+        w.end(True)
+        self.assertEqual((self.now(), self.waiting()), (("a long line with the FIRST word and the LAST word in it\n\n"
+                                                         "and the first word of more, with the last\n",) * 2, []))
+
+    def test_a_line_saved_twice_while_a_writer_reads_the_last_is_no_conflict(self):
+        w = self.writer()
+        self.save("ONE\n\ntwo\n\nthree\n")
+        self.save("One\n\ntwo\n\nthree\n")
+        self.doc("One\n\ntwo\n\nTHREE\n")
+        w.end(True)
+        self.assertEqual((self.now(), self.waiting()), (("One\n\ntwo\n\nTHREE\n",) * 2, []))
+
+    def test_what_a_job_added_and_the_operator_took_away_stays_away_even_after_a_kill(self):
+        """Bug guarded: killed between the version and the note of its text, the job went on from the one before."""
+        self.job(TEXT)
+        for step in ("_keep_job_text", "_forget_waiting", "_catch_up"):
+            with self.subTest(step=step):
+                added = f"one\n\ntwo\n\nthree\n\nadded {step}\n"
+                with mock.patch.object(doc_lead, step, side_effect=Killed), self.assertRaises(Killed):
+                    self.job(added)
+                self.assertEqual(self.now()[0], added)
+                self.save(TEXT)
+                self.job(added.replace("one", f"one {step}"))
+                self.assertEqual((self.now(), self.waiting()), ((f"one {step}\n\ntwo\n\nthree\n",) * 2, []))
+                self.save(TEXT)
+                self.job(TEXT)
+                self.save(TEXT)
+
+    def test_an_answer_to_a_text_from_before_a_release_says_nothing_of_what_the_job_wrote_since(self):
+        """Bug guarded: discarding it put an old text back as the job's last, and its next one undid an edit."""
+        for answer in (doc_lead.discard, doc_lead.accept):
+            with self.subTest(answer=answer.__name__):
+                self.save("his\n\ntwo\n\nthree\n")
+                self.job("hers\n\ntwo\n\nthree\n")
+                [old] = doc_lead.proposals("wisp")
+                doc_lead.release("wisp", "plan.md")
+                wrote = "hers\n\ntwo\n\nthree\n\nadded\n"
+                self.doc(wrote)                                  # by the job, as into any file
+                doc_history.observe("wisp", {"plan.md": docs.sha(wrote.encode())})
+                self.save("hers\n\ntwo\n\nthree\n")
+                doc_lead.lead("wisp", "plan.md")
+                answer("wisp", old["id"])
+                self.job(wrote.replace("two", "TWO"), docs.sha(wrote.encode()))
+                self.assertEqual((self.now(), self.waiting()), (("hers\n\nTWO\n\nthree\n",) * 2, []))
+                doc_lead.release("wisp", "plan.md")
+                doc_lead.lead("wisp", "plan.md")
+
+    def test_a_text_of_a_document_deleted_for_good_is_never_given_to_the_next(self):
+        w = self.writer()
+        self.doc("secret\n")
+        w.end(False)
+        archive.trash(self.id)
+        with mock.patch.object(doc_lead, "purged", side_effect=Killed), self.assertRaises(Killed):
+            archive.purge(self.id)
+        new = archive.add("wisp", "plan.md")
+        self.assertEqual((new in doc_lead.states(), {p["doc"] for p in doc_lead.proposals("wisp")}), (False, {self.id}))
+        archive.sync("wisp")
+        self.assertEqual([p for k in doc_lead.KINDS for p in doc_lead._folder(k, archive.generation("wisp")).glob("*")
+                          if "secret" in p.read_text()], [])
+
+    def test_a_text_that_makes_an_empty_document_cannot_be_taken(self):
+        self.save("a\nb\n")
+        w = self.writer()
+        self.save("b\n")
+        self.doc("a\n")
+        w.end(True)
+        [p] = doc_lead.proposals("wisp")
+        with self.assertRaises(docs.Refused):
+            doc_lead.accept("wisp", p["id"])
+        self.assertEqual((self.now()[0], len(self.waiting())), ("b\n", 1))
+
+    def test_a_backup_is_put_back_though_a_folder_above_a_copy_is_a_link(self):
+        self.doc("deep\n", "sub/deep.md")
+        archive.add("wisp", "sub/deep.md")
+        doc_lead.lead("wisp", "sub/deep.md")
+        backup = archive.backup()
+        folder = self.file("sub")
+        folder.rename(self.base / "elsewhere")
+        folder.symlink_to(self.base / "elsewhere")
+        archive.restore(backup)
+        self.assertEqual(doc_lead.leading("wisp"), {})
+        self.assertEqual([p["reason"] for p in doc_lead.proposals("wisp")], ["unwritten"])
+        self.assertEqual((self.base / "elsewhere" / "deep.md").read_text(), "deep\n")
+
+    def test_a_file_half_written_by_a_kill_goes_with_the_document(self):
+        self.job(TEXT)
+        with mock.patch.object(doc_lead.os, "replace", side_effect=Killed), \
+                mock.patch.object(doc_lead.Path, "unlink"), self.assertRaises(Killed):
+            doc_lead._keep_job_text(archive.generation("wisp"), doc_lead.leading("wisp")["plan.md"], "report", "secret", 1, 1)
+        gen = archive.generation("wisp")
+        left = lambda: [p for p in doc_lead._folder("jobs", gen).iterdir() if "secret" in p.read_text()]
+        self.assertEqual(len(left()), 1)
+        archive.trash(self.id)
+        archive.purge(self.id)
+        self.assertEqual(left(), [])
+
+    def test_a_suggestion_in_the_document_before_a_kill_is_known_to_be_accepted(self):
+        for decision in ("reject", "accept"):
+            with self.subTest(decision=decision):
+                self.save(TEXT)
+                comments.add_suggestions("wisp", "plan.md", docs.sha(TEXT.encode()), [{"old": "two", "new": "two two"}])
+                tid = next(t["id"] for t in comments.threads("wisp", "plan.md") if t["state"] == "open")
+                with mock.patch.object(comments, "_post", side_effect=Killed), self.assertRaises(Killed):
+                    comments.decide_operator_suggestion("wisp", "plan.md", tid, 0, "accept")
+                self.assertEqual(self.now()[0], "one\n\ntwo two\n\nthree\n")
+                if decision == "reject":
+                    with self.assertRaises(comments.Refused):
+                        comments.decide_operator_suggestion("wisp", "plan.md", tid, 0, "reject")
+                comments.decide_operator_suggestion("wisp", "plan.md", tid, 0, "accept")
+                self.assertEqual(self.now()[0], "one\n\ntwo two\n\nthree\n")
+                self.assertNotIn(tid, [t["id"] for t in comments.threads("wisp", "plan.md") if t["state"] == "open"])
 
     def test_two_edits_that_leave_nothing_wait(self):
         self.job("a\nb\n")

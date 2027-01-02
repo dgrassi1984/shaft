@@ -377,26 +377,36 @@ off. A file that disappears leaves its document; one that holds its last text, o
 moved to. Comments follow their file, and one goes only when its file says it was deleted: a comments file that was lost and began
 again takes none away.
 
-The operator can make the archive's version of a document the one that counts (`supervisor/doc_lead.py`, `lead`). Nothing
-leads by itself. `notes/docs/<path>` is then the instance's copy, which it reads and writes as before; every reading
-function of `docs.py` answers the operator with the last accepted version. Only accepted texts enter `doc_history`, and the
-archive takes them from there as it does any other, so its format does not change. Each run and reply is a *writer*: it locks a file of its own that says what every copy was when it began, and a file nobody locks is a writer that was
-killed. At a writer's end a changed copy becomes the next version; if the operator or a job wrote since the writer began,
-the two are merged (`docs.merge3`). Where both changed the same words the document stays as it is and the instance's
-whole text waits for the operator as a proposal, and so does the text of a writer that failed or was killed, a change nothing explains, one that is no
-valid text, or an old version that would undo an edit of the operator's (or is older than all that `doc_history` keeps). Two writers at work share one file, so a text of
-one that fails later may already be a version: never one that undoes the operator. A suggestion of the
-operator's that the instance accepts is a version at once.
+The operator can make the archive's version of a document the one that counts (`supervisor/doc_lead.py`, `lead`).
+Nothing leads by itself. `notes/docs/<path>` is then the instance's copy, which it reads and writes as before; every
+reading function of `docs.py` answers the operator with the last accepted version. Only accepted texts enter
+`doc_history`, and the archive takes them from there as it does any other, so its format does not change. Each run and
+reply is a *writer*: it locks a file of its own that says what every copy was when it began, and a file nobody locks is
+a writer that was killed. At a writer's end a changed copy becomes the next version; if the operator or a job wrote
+since the writer began, the two are merged (`docs.merge3`). Where a text came from is kept as the number of a version,
+never looked for by its words. Every change made since then is carried into it one after the other, and it is also
+merged from the version it is nearest to. It is accepted only when the two agree and, counted, no words taken away
+meanwhile are back and none added are gone. So words that the operator took away again do not come back with a writer
+that had read them, nor with one that read another writer's draft; where that cannot be told, or the texts would take
+too long to compare, the text waits. One case stays open: a later run that writes an older text from memory, with
+something new in it, looks like a wish of its own. Where both changed the same words the document stays as it is and the
+instance's whole text waits for the operator as a proposal, and so does the text of a writer that failed or was killed,
+a change nothing explains, one that is no valid text, or an old version that would undo an edit of the operator's (or is
+older than all that `doc_history` keeps). Two writers at work share one file, so a text of one that fails later may
+already be a version: never one that undoes the operator. A suggestion of the operator's that the instance accepts is a
+version at once.
 
 A scheduled job writes no copy. What it publishes is brought together with the document as it is, from the job's own last
-text that counted (`jobs/`), so it neither undoes an edit nor meets a draft in the copy. Of each job only the newest
-text waits; once the operator took or discarded it, the job goes on from that one. In a document that does not lead, what
+text that counted (`jobs/`, and a mark on the version itself, written with it), so it neither undoes an edit nor meets a draft in the copy. Of each job only the newest
+text waits; once the operator took or discarded it, the job goes on from that one. What a job published before a document was released says nothing once it leads again. In a document that does not lead, what
 stands where a job publishes is a version of its history first, or stays beside it (`set-aside-…`) when it cannot be one.
 
 A copy is replaced by swapping two files (`renameatx_np`), and the one
 that was there is kept in `aside/` for a day: what was written into it at the last moment, or by a process that still had it
 open, becomes a proposal. A folder, a link or a file too big to read in the place of a copy is moved beside it
 (`set-aside-…`) once nothing is at work, and never keeps the document from being released, trashed or kept at a delete.
+These `set-aside-…` files are documents like any other: they show in the list and in the search, and stay until they are
+deleted.
 
 Which documents lead is one file per generation in `archive/leading/`, outside the database, with `writers/`,
 `proposals/`, `aside/` and `jobs/` next to it. Each text there belongs to a document by its id, not by its path, and goes

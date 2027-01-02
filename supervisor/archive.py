@@ -1080,6 +1080,14 @@ def had(doc: str, sha: str) -> bool:
         return bool(db.execute("SELECT 1 FROM revision WHERE doc=? AND sha=?", (doc, sha)).fetchone())
 
 
+def numbered(doc: str, first: int, end: int) -> list[dict]:
+    """The versions that doc_history numbered from `first` up to `end`, for when it has them no more: [{id, sha}]."""
+    with _db() as db:
+        return [{"id": i, "sha": sha} for i, sha in db.execute(
+            "SELECT r.legacy, r.sha FROM revision r JOIN binding b ON b.doc=r.doc AND b.epoch=r.epoch "
+            "WHERE r.doc=? AND r.legacy>=? AND r.legacy<? ORDER BY r.n", (doc, first, end))]
+
+
 def erased(ids: set[str]) -> set[str]:
     """Those of these documents that were deleted for good."""
     if not ids:

@@ -667,7 +667,7 @@ def decide_operator_suggestion(name: str, doc: str, tid: str, n: int, decision: 
     said = decision.capitalize() + "ed" + (f": {note}" if note else ".")
     _text(said)
     said.encode("utf-8")
-    from . import doc_lead
+    from . import doc_history, doc_lead
     doc = docs._rel(doc)
     path = docs._path(name, doc)
     with decision_lock(name, doc), doc_lead.deciding(name, doc) as take, core.config_lock(path), _store(name, True) as store:
@@ -685,7 +685,11 @@ def decide_operator_suggestion(name: str, doc: str, tid: str, n: int, decision: 
         one = made[n]
         if one["state"] != "open":
             raise Refused("this suggestion was already decided")
-        if decision == "accept":
+        key = f"{post['pid']}/{n}"                       # killed once it was in the document: the answer is known
+        if any(key in r.get("took", ()) for r in doc_history.rows(name, doc)):
+            if decision != "accept":
+                raise Refused("this suggestion was already accepted")
+        elif decision == "accept":
             if (place := _place(text, one)) is None:
                 raise Refused(f"the text the suggestion in {tid} is on has changed")
             start, end, new = place
@@ -698,7 +702,7 @@ def decide_operator_suggestion(name: str, doc: str, tid: str, n: int, decision: 
                     def change(t: str) -> str | None:
                         at = _place(t, one)
                         return at and t[:at[0]] + at[2] + t[at[1]:]
-                    take(change)
+                    take(change, key)
                 else:
                     core.safe_write_bytes(core.instance_root(name), where(doc), data)
         one["state"] = decision + "ed"
@@ -708,7 +712,6 @@ def decide_operator_suggestion(name: str, doc: str, tid: str, n: int, decision: 
         thread["posts"].append(_post("p-" + secrets.token_hex(8), said, name, ref))
         _resolve_decided(thread)
     if take:
-        from . import doc_history
         doc_history.follow_comments(name, doc)
     return said
 

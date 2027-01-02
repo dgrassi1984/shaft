@@ -74,9 +74,11 @@ def record(name: str, rel: str, text: str | bytes | None, sha: str, by: str) -> 
     record_all(name, rel, [(text, sha, by)])
 
 
-def record_all(name: str, rel: str, new: list[tuple[str | bytes | None, str, str]], apart: bool | tuple = False) -> None:
-    """Add these versions, (text, sha, by), in one write of the index: all of them or none. `apart`, of all or of each: it
-    did not come from the instance's copy of a leading document (doc_lead)."""
+def record_all(name: str, rel: str, new: list[tuple[str | bytes | None, str, str]], marks: tuple[dict, ...] = ({},)) -> None:
+    """Add these versions, (text, sha, by), in one write of the index: all of them or none. `marks`, of each: what doc_lead
+    keeps with a version of a leading document. "apart": it did not come from the instance's copy; "alone": it is a text as
+    it was written, and the next version is what the document became; "job": the job that published it; "took": the
+    suggestions whose acceptance it is, and those of versions dropped before it."""
     folder = _folder(name, rel)
     if len(new) == 1 and _last_sha(folder) == new[0][1]:
         return
@@ -85,7 +87,7 @@ def record_all(name: str, rel: str, new: list[tuple[str | bytes | None, str, str
         before = _text(folder, rows[-1] if rows else None)
     except FileNotFoundError:                         # lost: that costs its line counts, never the version after it
         before = None
-    for (text, sha, by), beside in zip(new, apart if isinstance(apart, tuple) else (apart,) * len(new)):
+    for (text, sha, by), mark in zip(new, marks, strict=True):
         data = text.encode() if isinstance(text, str) else text  # an instance's file may hold bytes that are no text
         text = None if data is None else data.decode(errors="replace")
         if sha == (rows[-1]["sha"] if rows else "none"):
@@ -96,7 +98,7 @@ def record_all(name: str, rel: str, new: list[tuple[str | bytes | None, str, str
             _write(folder / "blobs" / sha, data)
         rows.append({"id": rows[-1]["id"] + 1 if rows else 1, "sha": sha, "path": rel, "by": by,
                      "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                     "bytes": len(data or b""), "added": added, "removed": removed, **({"apart": True} if beside else {})})
+                     "bytes": len(data or b""), "added": added, "removed": removed, **mark})
         before = text
     if same:
         return
@@ -113,10 +115,13 @@ def _archived(name: str, rel: str) -> bool:
 
 
 def _bounded(rows: list[dict], times: int = 1) -> list[dict]:
-    rows = rows[-MAX_VERSIONS * times:]
-    while len(rows) > 1 and sum({r["sha"]: r["bytes"] for r in rows}.values()) > MAX_BYTES * times:
-        rows = rows[1:]
-    return rows
+    kept = rows[-MAX_VERSIONS * times:]
+    while len(kept) > 1 and sum({r["sha"]: r["bytes"] for r in kept}.values()) > MAX_BYTES * times:
+        kept = kept[1:]
+    # Which suggestions are in stays known for good, or one whose answer was lost in a stop could be taken twice
+    if took := [key for r in rows[:len(rows) - len(kept)] for key in r.get("took", ())]:
+        kept = [{**kept[0], "took": took + kept[0].get("took", [])}, *kept[1:]]
+    return kept
 
 
 def _keep(folder, rows: list[dict]) -> None:

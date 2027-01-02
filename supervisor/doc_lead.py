@@ -5,7 +5,9 @@ here enters a leading document's history (doc_history), from where the archive t
 
 A writer is a run or a reply. Each holds a lock on a file of its own, in which it says what every copy was when it began:
 a file that nobody holds is a writer that was killed. At a writer's end its changes are settled: a version, a version
-merged with what was written beside it meanwhile, or a proposal, which waits for the operator. Nothing is dropped. Beside
+merged with what was written beside it meanwhile, or a proposal, which waits for the operator. Nothing is dropped. Where a
+text came from is a version's number, never only its words: the operator may have gone back to words that were there before.
+Beside
 other writers only what changed since it began is taken for its own. Which of two at work wrote something cannot be told,
 so a text of one that fails later may be a version by then; it never undoes an edit of the operator's.
 
@@ -22,12 +24,14 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
 import threading
 import time
-from contextlib import contextmanager, suppress
+from collections import Counter
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,6 +39,8 @@ from . import archive, core, doc_history, docs
 
 FRESH_S = 2        # a copy changed this recently may be half written, while a writer is at work
 ASIDE_S = 86400    # a file that was the copy is kept this long: a process that outlives its reply may have it open
+MERGE_VERSIONS = 400           # a text from before more versions than these waits
+MERGE_S = 10       # bringing a text together with what was written since may take this long: past it, the text waits
 CALM_S = 120       # a change that no writer explains is settled once its file was left alone for this long
 
 
@@ -57,6 +63,7 @@ WHY = {
 
 
 GONE = "that text no longer waits"
+KINDS = "proposals", "aside", "jobs"                             # where texts of a document are kept beside its history
 
 
 class Unsettled(docs.Refused):
@@ -81,8 +88,9 @@ def _file(gen: str) -> Path:
 
 
 def _load(gen: str) -> dict[str, dict]:
-    """{path: {"doc", "base": the version its copy was last made from, "target": the one being written to it, or None,
-    "starts": the versions that writers who are gone began from, while what they wrote is not settled}}"""
+    """{path: {"doc", "era": this time that it leads, "base" and "n": digest and number of the version its copy was last
+    made from, "target": those of the one being written to it, or None, "starts": those of the versions that writers who
+    are gone began from, while what they wrote is not settled}}"""
     try:
         return json.loads(_file(gen).read_text())
     except FileNotFoundError:
@@ -155,6 +163,17 @@ def head(name: str, rel: str) -> tuple[str, bytes]:
     raise Damaged(f"the last version of {docs.DIR}/{rel} is damaged")
 
 
+def _top(name: str, rel: str) -> dict:
+    """{"base", "n"}: digest and number of the version that counts. The caller holds doc_history.lock."""
+    row = next(r for r in reversed(doc_history.rows(name, rel)) if r["sha"] != "none")
+    return {"base": row["sha"], "n": row["id"]}
+
+
+def _level_state(one: dict, top: dict) -> dict:
+    """What is kept of a document whose copy is this version."""
+    return {"doc": one["doc"], "era": one["era"], **top, "target": None}
+
+
 _SWAP, _EXCL = 2, 4                # renameatx_np's RENAME_SWAP and RENAME_EXCL
 
 
@@ -170,8 +189,11 @@ def _renamed(source: Path | str, fd: int, base: str, how: int, source_fd: int = 
 
 def _parent(name: str, rel: str) -> int:
     root, path = core.instance_root(name), Path(docs.DIR, rel)
-    core.safe_mkdir(root, str(path.parent))
-    return core.open_beneath(root, path.parent.parts, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        core.safe_mkdir(root, str(path.parent))
+        return core.open_beneath(root, path.parent.parts, os.O_RDONLY | os.O_DIRECTORY)
+    except core.UnsafePath as e:                                 # a folder on the way is a link
+        raise docs.Refused(f"{path}: {e}") from None
 
 
 def _beside(rel: str) -> str:
@@ -292,12 +314,12 @@ def _if_new(name: str, gen: str, rel: str, doc: str, path: Path, known: list[str
 
 def _refresh(name: str, gen: str, state: dict, rel: str, was: str) -> bool:
     """Make the copy the head again. Said before and after in the state: a kill between the two is known for what it is."""
-    sha, data = head(name, rel)
-    state[rel]["target"] = sha
+    _, data = head(name, rel)
+    state[rel]["target"] = top = _top(name, rel)
     _save_json(_file(gen), state)
     done = _replace(name, gen, rel, state[rel]["doc"], data, was)
     if done:
-        state[rel] = {"doc": state[rel]["doc"], "base": sha}
+        state[rel] = _level_state(state[rel], top)
     state[rel]["target"] = None
     _save_json(_file(gen), state)
     return done
@@ -331,8 +353,10 @@ class Writer:
             live, dead = _writers(gen)
             if not live:                                         # what a killed one left is not this one's
                 _settle(self.name, gen, state, live, dead, explained=False)
+            others = [*live, *(json.loads(p.read_text()) for p in dead if p.exists())]
             path = _folder("writers", gen) / f"{time.time_ns()}-{secrets.token_hex(4)}.json"
-            _save_json(path, {rel: {"base": d["base"], "copy": _sha(self.name, rel)} for rel, d in state.items()})
+            _save_json(path, {rel: {**_first([d, *d.get("starts", []), *(o[rel] for o in others if rel in o)]),
+                                    "copy": _sha(self.name, rel)} for rel, d in state.items()})
             self._f, self._path = path.open("r+"), path
             fcntl.flock(self._f, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
@@ -463,14 +487,14 @@ def _settle_one(name: str, gen: str, state: dict, rel: str, live: list[dict], ki
         if live or data is None or _unfit(data):
             raise
         doc_history.record(name, rel, data, now, name)           # all there is of it
-        state[rel] = {"doc": one["doc"], "base": now, "target": None}
+        state[rel] = _level_state(one, _top(name, rel))
         _save_json(_file(gen), state)
         return True
     if one["target"] is not None:                                # killed while the copy was being replaced
-        one.update(base=one["target"] if now == one["target"] else one["base"], target=None)
+        one.update(one["target"] if now == one["target"]["base"] else {}, target=None)
         _save_json(_file(gen), state)
     if now == sha:
-        if one != (clean := {"doc": one["doc"], "base": sha, "target": None}):
+        if one != (clean := _level_state(one, _top(name, rel))):
             state[rel] = clean
             _save_json(_file(gen), state)
         return False
@@ -478,48 +502,63 @@ def _settle_one(name: str, gen: str, state: dict, rel: str, live: list[dict], ki
         _refresh(name, gen, state, rel, now)
         return False
     rows = doc_history.rows(name, rel)
-    if (at := _last(rows, now)) is not None and at > (-1 if (b := _last(rows, one["base"])) is None else b):
+    if (at := _last(rows, now)) is not None and at > (-1 if (b := _at(rows, one)) is None else b):
         _refresh(name, gen, state, rel, now)                     # killed once it was a version, before the copy was the head
         return False
-    began = [d[rel]["base"] for d in [mine] if rel in d]
+    began = [_start(d[rel]) for d in [mine] if rel in d]
     changed = rel in mine and now != mine[rel]["copy"]
     if live and (killed or not changed or _fresh(name, rel)):
         # Another's, or nobody can tell whose, or perhaps half written: settled once the others are done. This writer's
         # start is kept for then, or an edit of the operator's since would be taken for one it had seen.
         if changed:
-            one["starts"] = list(dict.fromkeys([*one.get("starts", []), *began]))
+            one["starts"] = [*one.get("starts", []), *(b for b in began if b not in one.get("starts", []))]
             _save_json(_file(gen), state)
         return False
-    starts = [*one.get("starts", []), *(d[rel]["base"] for d in [*live, *killed] if rel in d), *began]
-    base, apart = _from(rows, starts or [one["base"]])
+    starts = [*one.get("starts", []), *(_start(d[rel]) for d in [*live, *killed] if rel in d), *began]
+    start, apart = _from(rows, starts or [_start(one)])
     why, text = _unfit(data) or _undoes(one["doc"], rows, now), data
     if not explained:
         why = "alone"
     if killed:
         why = "stopped"
     if not why and apart:
-        text, why = _together(_base_text(name, rel, base) or "", data, current)
+        text, why = _together(name, rel, one["doc"], rows, _base_text(name, rel, start["base"]), start["n"], data)
     if why:
-        propose(name, gen, rel, one["doc"], data, base, sha, why)
+        propose(name, gen, rel, one["doc"], data, start["base"], sha, why)
         _refresh(name, gen, state, rel, now)
         return False
     # Both are kept, the instance's own and the two together, in one write: alone, the first would undo the operator's edit.
     # The second did not come from the copy: the first, written again, would undo it
-    doc_history.record_all(name, rel, [(data, now, name), (text, docs.sha(text), name)], apart=(False, True))
+    doc_history.record_all(name, rel, [(data, now, name), (text, docs.sha(text), name)],
+                           ({} if text == data else {"alone": True}, {"apart": True}))
     if text == data:
-        state[rel] = {"doc": one["doc"], "base": now, "target": None}
+        state[rel] = _level_state(one, _top(name, rel))
         _save_json(_file(gen), state)
     else:
         _refresh(name, gen, state, rel, now)
     return True
 
 
-def _from(rows: list[dict], starts: list[str]) -> tuple[str, bool]:
+def _first(starts: list[dict]) -> dict:
+    """The earliest of these. A writer may read a draft of another that is at work, which comes from before its own start."""
+    return _start(min(starts, key=lambda s: s["n"]))
+
+
+def _start(one: dict) -> dict:
+    return {"base": one["base"], "n": one["n"]}
+
+
+def _at(rows: list[dict], start: dict) -> int | None:
+    """Where this very version is, None when history keeps it no more."""
+    return next((i for i, r in enumerate(rows) if (r["id"], r["sha"]) == (start["n"], start["base"])), None)
+
+
+def _from(rows: list[dict], starts: list[dict]) -> tuple[dict, bool]:
     """(the version the instance's text was written from, whether anything was written beside its copy since)."""
-    if gone := [s for s in starts if _last(rows, s) is None]:    # older than all that history keeps; the archive has it
+    if gone := [s for s in starts if _at(rows, s) is None]:      # older than all that history keeps
         return gone[0], True
-    at = min(_last(rows, s) for s in starts)
-    return rows[at]["sha"], any(_apart(r) for r in rows[at + 1:])
+    start = _first(starts)
+    return start, any(_apart(r) for r in rows if r["id"] > start["n"])
 
 
 def _apart(row: dict) -> bool:
@@ -527,14 +566,97 @@ def _apart(row: dict) -> bool:
     return row["by"] == "operator" or bool(row.get("apart"))
 
 
-def _together(base: str, theirs: bytes, current: bytes) -> tuple[bytes, str]:
-    """(a text of the instance's brought together with the document as it is, why it cannot be or "")."""
-    texts = [base, theirs.decode(), current.decode(errors="replace")]
-    if any("\r\n" in t for t in texts):                          # or every line would differ
-        texts = [t.replace("\r\n", "\n") for t in texts]
-    merged, dropped = docs.merge3(*texts)
+def _together(name: str, rel: str, doc: str, rows: list[dict], base: str | None, n: int, data: bytes,
+              since: int | None = None) -> tuple[bytes, str]:
+    """(a text written from `base` brought together with the document as it is, why it cannot be or ""). `n`: the version
+    that counted then. Its writer may have read any version since. So every change since is made in the text, one after the
+    other, and the text is also brought together from the version it is nearest to. Only where the two agree, and no words
+    that were taken away beside it are back and none that were added are gone, is it known what its writer wrote.
+    `since`: `base` was answered by the operator at `n` but had waited since then (0: nobody knows since when). The versions
+    between count only when the text is as near to one of them as to any other."""
+    until, first = time.monotonic() + MERGE_S, n if since is None else since
+    written = _since(doc, rows, first)
+    ids = [r["id"] for r in written]
+    if base is None or not ids or len(ids) > MERGE_VERSIONS or ids != list(range(first or 1, ids[-1] + 1)):
+        return data, "older"                                     # not all that was written since is known
+    plain = lambda t: t.replace("\r\n", "\n")                    # or every line would differ
+    theirs, base = plain(data.decode()), plain(base)
+    texts: dict[str, str | None] = {}
+    away: dict[str, int] = {base: 0}
+    try:
+        away[base] = _far(base, theirs, until)
+        for row in written:
+            if (sha := row["sha"]) not in texts:
+                texts[sha] = text = None if sha in (None, "none") else _base_text(name, rel, sha)
+                if text is None and sha not in (None, "none"):
+                    return data, "older"
+                if text is not None and (text := plain(text)) not in away:
+                    away[text] = _far(text, theirs, until)
+                texts[sha] = text
+        nearest = min(away.values())
+        near = {t for t, far in away.items() if far == nearest}
+        if first < n and not any((t := texts[r["sha"]]) in near and t != base for r in written if r["id"] < n):
+            written = [r for r in written if r["id"] >= n]
+        # One alone was never the document: only a draft. One with no text is a file that was away for a while
+        chain = [(texts[r["sha"]], _apart(r)) for r in written if not r.get("alone") and texts[r["sha"]] is not None]
+        if not chain:
+            return data, "older"
+        merged, before = theirs, base
+        for after, _ in chain:
+            if before != after:
+                merged, _ = docs.merge3(before, merged, after, until)
+            before = after
+        for source in near:
+            whole, dropped = docs.merge3(source, theirs, before, until)
+            if dropped or whole != merged:
+                return data, "conflict"
+    except docs.TooMuch:
+        return data, "conflict"
+    if _against(base, chain, theirs, merged):
+        return data, "conflict"
     text = merged.encode()
-    return text, "conflict" if dropped or not text.strip() else "long_together" if len(text) > docs.MAX_BYTES else ""
+    return text, "conflict" if not text.strip() else "long_together" if len(text) > docs.MAX_BYTES else ""
+
+
+def _since(doc: str, rows: list[dict], n: int) -> list[dict]:
+    """The versions from the one numbered n on (0: all): the archive has those that history dropped, as if none of them had
+    come from the copy, since it does not say."""
+    earlier = archive.numbered(doc, n, rows[0]["id"]) if rows and rows[0]["id"] > max(n, 1) else []
+    return [*({**r, "by": "operator"} for r in earlier), *(r for r in rows if r["id"] >= n)]
+
+
+def _against(base: str, chain: list[tuple[str, bool]], theirs: str, merged: str) -> bool:
+    """Whether words or whole lines that were taken away beside the text are back in the merged one, or words that were
+    added are gone. Two ways of comparing can be wrong alike, where lines repeat or were moved: counting is not."""
+    words, lines = (lambda t: Counter(re.findall(r"\w+", t))), (lambda t: Counter(x for x in t.splitlines() if x.strip()))
+    for count, whole in ((words, False), (lines, True)):
+        now, new, own = count(chain[-1][0]), count(merged), count(theirs)
+        before, most = count(base), Counter()
+        gone, added = set(), set()
+        most |= before
+        for text, apart in chain:
+            after = count(text)
+            most |= after
+            if apart:
+                gone |= {x for x, k in before.items() if after[x] < (k if whole else 1)}
+                added |= {x for x in after if not before[x]}
+            before = after
+        # More of them than any version had: those its writer added
+        if any(now[x] < (most[x] if whole else 1) and new[x] > now[x] + max(0, own[x] - most[x]) for x in gone) \
+                or not whole and any(now[x] and not new[x] for x in added):
+            return True
+    return False
+
+
+def _far(one: str, other: str, until: float) -> int:
+    """How much was changed between two texts, counted in words."""
+    a, b, count = one.splitlines(), other.splitlines(), 0
+    for tag, i, j, k, m in docs.changes(a, b, until):
+        if tag != "equal":
+            x, y = (docs._TOKEN.findall("\n".join(t)) for t in (a[i:j], b[k:m]))
+            same = sum(j - i for tag, i, j, *_ in docs.changes(x, y, until) if tag == "equal") if x and y else 0
+            count += len(x) + len(y) - 2 * same
+    return count
 
 
 def _base_text(name: str, rel: str, sha: str) -> str | None:
@@ -571,20 +693,32 @@ def _undoes(doc: str, rows: list[dict], sha: str) -> str:
 
 
 # -- what comes beside the copy ---------------------------------------------------------------------------------------
-def _job_file(gen: str, doc: str, job: str) -> Path:
-    return _folder("jobs", gen) / f"{hashlib.sha256(f'{doc} {job}'.encode()).hexdigest()[:24]}.json"
+def _job_key(one: dict, job: str) -> str:
+    """Of a job in one document, while that leads this time: before, it may have written the file itself."""
+    return hashlib.sha256(f"{one['doc']} {one['era']} {job}".encode()).hexdigest()[:24]
 
 
-def _job_text(gen: str, doc: str, job: str) -> str | None:
-    """The last text of this job that the document has in it, or that the operator discarded."""
+def _job_file(gen: str, one: dict, job: str) -> Path:
+    return _folder("jobs", gen) / f"{_job_key(one, job)}.json"
+
+
+def _job_last(name: str, gen: str, rel: str, one: dict, job: str) -> tuple[str, int, int] | None:
+    """The last text of this job that the document has in it, or that the operator discarded, and the numbers of the version
+    that counted then and of the one when it was written, where it waited between the two. Its publication says so itself, in one write with the version: the file is for when history has it
+    no more, and for what made no version."""
     try:
-        return json.loads(_job_file(gen, doc, job).read_text())["text"]
+        kept = json.loads(_job_file(gen, one, job).read_text())
+        last = kept["text"], kept["n"], kept["since"]
     except (FileNotFoundError, ValueError, KeyError):
-        return None
+        last = None
+    row = next((r for r in reversed(doc_history.rows(name, rel)) if r.get("job") == _job_key(one, job)), None)
+    if row and (last is None or row["id"] > last[1]) and (text := _base_text(name, rel, row["sha"])) is not None:
+        return text, row["id"], row["id"]
+    return last
 
 
-def _keep_job_text(gen: str, doc: str, job: str, text: str) -> None:
-    _save_json(_job_file(gen, doc, job), {"doc": doc, "job": job, "text": text})
+def _keep_job_text(gen: str, one: dict, job: str, text: str, n: int, since: int) -> None:
+    _save_json(_job_file(gen, one, job), {"doc": one["doc"], "job": job, "text": text, "n": n, "since": since})
 
 
 def _forget_jobs(gen: str, doc: str | None = None) -> None:
@@ -606,22 +740,29 @@ def publish(name: str, rel: str, data: bytes, job: str, before: str = "") -> boo
             return False
         with doc_history.lock(name, rel):
             one, (sha, current) = state[rel], head(name, rel)
-            last = _job_text(gen, one["doc"], job)
-            if last is None:
-                last = _base_text(name, rel, before)
+            rows = doc_history.rows(name, rel)
+            last, n, since = _job_last(name, gen, rel, one, job) or (None, 0, 0)
+            if last is None and (last := _base_text(name, rel, before)) is not None:
+                own = next((r["id"] for r in reversed(rows) if (r["sha"], r["by"]) == (before, name)), 0)
+                # Else the operator took it, or wrote the same: how long before that the job wrote it is not known
+                n, since = own or next((r["id"] for r in rows if r["sha"] == before), 0), own
             if last is not None and last.encode() == data:       # nothing new from it
-                _forget_waiting(gen, one["doc"], job)
+                _forget_waiting(gen, one, job)
                 return True
             text, why = data, _unfit(data)
             if not why and data != current:
-                text, why = _together(last, data, current) if last is not None else (data, "first")
+                text, why = _together(name, rel, one["doc"], rows, last, n, data, since) if last is not None else (data, "first")
             if why:
-                pid = propose(name, gen, rel, one["doc"], data, docs.sha((last or "").encode()), sha, why, job)
-                _forget_waiting(gen, one["doc"], job, pid)       # its newest text has all it has to say
+                pid = propose(name, gen, rel, one["doc"], data, docs.sha((last or "").encode()), sha, why, job, one["era"],
+                              _top(name, rel)["n"])
+                _forget_waiting(gen, one, job, pid)       # its newest text has all it has to say
                 return True
-            doc_history.record_all(name, rel, [(data, docs.sha(data), name), (text, docs.sha(text), name)], apart=True)
-            _keep_job_text(gen, one["doc"], job, data.decode())
-            _forget_waiting(gen, one["doc"], job)
+            doc_history.record_all(name, rel, [(data, docs.sha(data), name), (text, docs.sha(text), name)],
+                                   ({"apart": True, "job": _job_key(one, job), **({} if text == data else {"alone": True})},
+                                    {"apart": True}))
+            top = _top(name, rel)["n"]
+            _keep_job_text(gen, one, job, data.decode(), top, top)
+            _forget_waiting(gen, one, job)
             _catch_up(name, gen, state, rel)
         doc_history.follow_comments(name, rel)
         archive.take(name, rel)
@@ -641,15 +782,16 @@ def deciding(name: str, rel: str):
             return
         done = []
 
-        def accept(change) -> None:
-            """`change`: text -> text, or None where the words it is about are not there."""
+        def accept(change, key: str) -> None:
+            """`change`: text -> text, or None where the words it is about are not there. `key`: stands for the suggestion,
+            and is kept with the version, so that one killed before its answer was noted is known to be in."""
             with doc_history.lock(name, rel):
                 _, data = head(name, rel)
                 if (new := change(data.decode(errors="replace"))) is None:
                     raise docs.Refused("the text the suggestion is on has changed")
                 copy = _copy(name, rel)
                 drafted = copy is not None and docs.sha(copy) != state[rel]["base"]
-                doc_history.record_all(name, rel, [(new, docs.sha(new.encode()), name)], apart=True)
+                doc_history.record_all(name, rel, [(new, docs.sha(new.encode()), name)], ({"apart": True, "took": [key]},))
                 _catch_up(name, gen, state, rel)
                 if drafted and not _unfit(copy) and (mine := change(copy.decode())) is not None:
                     # Not when it changed just now: its writer's end brings the two together
@@ -661,11 +803,13 @@ def deciding(name: str, rel: str):
 
 
 # -- proposals --------------------------------------------------------------------------------------------------------
-def propose(name: str, gen: str, rel: str, doc: str, data: bytes, base: str, sha: str, reason: str, job: str = "") -> str:
-    """Set the instance's text aside for the operator. On disk before its copy is replaced. `reason`: a key of WHY."""
+def propose(name: str, gen: str, rel: str, doc: str, data: bytes, base: str, sha: str, reason: str, job: str = "",
+            era: str = "", n: int = 0) -> str:
+    """Set the instance's text aside for the operator. On disk before its copy is replaced. `reason`: a key of WHY. Of a
+    job's: `era`, and the number `n` of the version that counted: once answered, its next may still come from that one."""
     folder = _folder("proposals", gen)
     for p in waiting(gen):
-        if (p["doc"], p["sha"], p["head"], p["job"]) == (doc, docs.sha(data), sha, job):
+        if (p["doc"], p["sha"], p["head"], p["job"], p["era"]) == (doc, docs.sha(data), sha, job, era):
             return p["id"]
     pid = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}-{secrets.token_hex(2)}"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -674,15 +818,16 @@ def propose(name: str, gen: str, rel: str, doc: str, data: bytes, base: str, sha
         f.flush()
         os.fsync(f.fileno())
     _save_json(folder / f"{pid}.json", {"id": pid, "path": rel, "doc": doc, "sha": docs.sha(data), "base": base, "head": sha,
-                                       "reason": reason, "job": job,
+                                       "reason": reason, "job": job, "era": era, "n": n,
                                        "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     core.log(f"archive: {name}/{docs.DIR}/{rel}: the instance's text waits for the operator: {WHY[reason]}")
     return pid
 
 
-def _forget_waiting(gen: str, doc: str, job: str, but: str = "") -> None:
+def _forget_waiting(gen: str, one: dict, job: str, but: str = "") -> None:
+    """Not a text from an earlier time that the document led: the job's newest may not have all that it says."""
     for p in waiting(gen):
-        if p["doc"] == doc and p["job"] == job and p["id"] != but:
+        if (p["doc"], p["era"], p["job"]) == (one["doc"], one["era"], job) and p["id"] != but:
             _unlink(gen, p["id"])
 
 
@@ -706,15 +851,25 @@ def adopt(name: str, gen: str, rel: str, doc: str) -> None:
     if not any(next(_folder(kind, gen).glob("*.json"), None) for kind in kinds):
         return
     with _state(name):
-        bound, rows = archive.bound(gen), doc_history.rows(name, rel)
+        here, rows = archive.bound(gen), doc_history.rows(name, rel)
         gone = _last(rows, "none")
         since = {r["sha"] for r in rows[0 if gone is None else gone + 1:]}
+        texts = [path for kind in kinds for path in _folder(kind, gen).glob("*.json")]
+        here = here.keys() | archive.erased({d for p in texts if (d := _doc_of(p))})     # deleted for good is no one's
         for kind, shas in kinds.items():
             for path in _folder(kind, gen).glob("*.json"):
                 with suppress(FileNotFoundError, ValueError, KeyError):
                     one = json.loads(path.read_text())
-                    if one["doc"] not in bound and one["path"] == rel and since & set(shas(one)):
+                    if one["doc"] not in here and one["path"] == rel and since & set(shas(one)):
                         _save_json(path, {**one, "doc": doc})
+
+
+def _doc_of(path: Path) -> str | None:
+    """The document that a file here belongs to, None when it is gone or cannot be read."""
+    try:
+        return json.loads(path.read_text())["doc"]
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def waiting(gen: str) -> list[dict]:
@@ -723,7 +878,7 @@ def waiting(gen: str) -> list[dict]:
     for path in sorted(_folder("proposals", gen).glob("*.json")):
         try:
             one = json.loads(path.read_text())
-            found.append({**{k: one[k] for k in ("id", "path", "doc", "sha", "base", "head", "reason", "job", "at")},
+            found.append({**{k: one[k] for k in ("id", "path", "doc", "sha", "base", "head", "reason", "job", "era", "n", "at")},
                           "why": WHY.get(one["reason"], one["reason"])})
         except FileNotFoundError:                                # taken or discarded meanwhile
             continue
@@ -799,6 +954,8 @@ def _accept(name: str, pid: str, expect: str | None) -> int:
     for _ in range(3):
         text, sha = docs.read(name, one["path"])
         merged, dropped = taken(name, one, data.decode(), text)
+        if why := _unfit(merged.encode()):                       # the two together may be nothing, or too long
+            raise docs.Refused(f"taken, this text would make a document that cannot be a version: {WHY[why]}")
         if expect not in (None, seen(sha, merged)):
             raise Changed(f"{docs.DIR}/{one['path']} changed since you looked")
         try:
@@ -815,7 +972,8 @@ def _accept(name: str, pid: str, expect: str | None) -> int:
 
 
 def _job_base(name: str, one: dict) -> str | None:
-    return _job_text(archive.generation(name), one["doc"], one["job"]) if one["job"] else None
+    last = _job_last(name, archive.generation(name), one["path"], one, one["job"]) if one["job"] else None
+    return last and last[0]
 
 
 def discard(name: str, pid: str) -> None:
@@ -827,8 +985,9 @@ def discard(name: str, pid: str) -> None:
 def _answered(name: str, one: dict, data: bytes) -> None:
     with _state(name) as (gen, _):
         _proposal(name, one["id"])                               # or a newer text of its job is there by now
-        if one["job"] and not _unfit(data):
-            _keep_job_text(gen, one["doc"], one["job"], data.decode())
+        if one["job"] and not _unfit(data):                      # of an earlier time that it led: nothing reads it then
+            _keep_job_text(gen, one, one["job"], data.decode(),
+                           next((r["id"] for r in reversed(doc_history.rows(name, one["path"]))), 0), one["n"])
         _unlink(gen, one["id"])
 
 
@@ -879,7 +1038,8 @@ def lead(name: str, path: str, doc_id: str | None = None, expect: str | None = N
         if not archive.take(name, rel):
             raise docs.Refused(f"{docs.DIR}/{rel} did not reach the archive: try again")
         _forget_jobs(gen, doc)
-        state[rel] = {"doc": doc, "base": docs.sha(data), "target": None}
+        with doc_history.lock(name, rel):
+            state[rel] = _level_state({"doc": doc, "era": secrets.token_hex(8)}, _top(name, rel))
         _save_json(_file(gen), state)
 
 
@@ -960,7 +1120,7 @@ def remove(name: str, rel: str, expect: str) -> bytes | None:
             _clear(name, rel)
             copy, one = _copy(name, rel), state[rel]
             now = _sha_of(copy)
-            if now not in ("none", sha, one["base"], one["target"]):
+            if now not in ("none", sha, one["base"], (one["target"] or one)["base"]):
                 propose(name, gen, rel, one["doc"], copy, one["base"], sha, "deleted")
             if copy is not None:
                 fd = _parent(name, rel)
@@ -998,28 +1158,30 @@ def ended(gen: str) -> None:
 
 def purged(gen: str, doc: str) -> None:
     """The document was deleted for good: none of its texts stay here either."""
-    for kind in ("proposals", "aside", "jobs"):
-        for path in _folder(kind, gen).glob("*.json"):
-            try:
-                if json.loads(path.read_text())["doc"] != doc:
-                    continue
-            except (FileNotFoundError, ValueError, KeyError):
-                continue
-            path.with_suffix(".text").unlink(missing_ok=True)
+    key = gen in _held.__dict__.get("states", {})
+    with nullcontext() if key else core.config_lock(_file(gen)):
+        for kind in KINDS:
+            for path in _folder(kind, gen).glob("*.json"):
+                if _doc_of(path) == doc:
+                    path.with_suffix(".text").unlink(missing_ok=True)
+                    path.unlink(missing_ok=True)
+        _unfinished(gen)
+
+
+def _unfinished(gen: str) -> None:
+    """Files that a kill left half written, which may hold a text. Under _state, where all of them are written."""
+    for kind in KINDS:
+        for path in _folder(kind, gen).glob(".*"):
             path.unlink(missing_ok=True)
 
 
 def _clean(gen: str) -> None:
     """What a kill left behind of texts that were answered, or whose document was deleted for good. Under _state."""
+    _unfinished(gen)
     for path in _folder("proposals", gen).glob("*.text"):        # its description is written last and goes first
         if not path.with_suffix(".json").exists():
             path.unlink(missing_ok=True)
-    kept = set()
-    for kind in ("proposals", "aside", "jobs"):
-        for path in _folder(kind, gen).glob("*.json"):
-            with suppress(OSError, ValueError, KeyError):
-                kept.add(json.loads(path.read_text())["doc"])
-    for doc in archive.erased(kept):
+    for doc in archive.erased({d for k in KINDS for p in _folder(k, gen).glob("*.json") if (d := _doc_of(p))}):
         purged(gen, doc)
 
 
@@ -1046,6 +1208,8 @@ def given_up():
             for gen, state in led.items():
                 if not _file(gen).exists():
                     _forget_jobs(gen)
+                    for one in state.values():                   # jobs may have written the files meanwhile
+                        one["era"] = secrets.token_hex(8)
                     _save_json(_file(gen), state)
         raise
 
@@ -1063,10 +1227,10 @@ def _give_up(name: str, gen: str, state: dict) -> None:
             try:
                 _clear(name, rel)
                 now = _sha_of(copy := _copy(name, rel))
-                if now not in ("none", sha, one["base"], one["target"]):
+                if now not in ("none", sha, one["base"], (one["target"] or one)["base"]):
                     propose(name, gen, rel, one["doc"], copy, one["base"], sha, "restored")
                 level = now == sha or _refresh(name, gen, state, rel, now)
-            except (docs.Refused, OSError, ValueError, SystemExit) as e:
+            except (docs.Refused, core.UnsafePath, OSError, ValueError, SystemExit) as e:
                 # The file cannot be made its last version, and the other archive may not have it: the operator is asked
                 doc_history._log(f"archive: {name}/{docs.DIR}/{rel}: its file could not be written: {e}")
                 propose(name, gen, rel, one["doc"], data, sha, sha, "unwritten")
@@ -1084,7 +1248,7 @@ def forget() -> None:
 def sweep(name: str) -> None:
     """Settle what no writer's end did: after a kill, or a change made from outside, once it was left alone."""
     gen = archive.generation(name)
-    if not gen or not _load(gen) and not any(next(_folder(k, gen).glob("*"), None) for k in ("proposals", "aside", "jobs")):
+    if not gen or not _load(gen) and not any(next(_folder(k, gen).glob("*"), None) for k in KINDS):
         return
     with _state(name) as (gen, state):
         _clean(gen)
