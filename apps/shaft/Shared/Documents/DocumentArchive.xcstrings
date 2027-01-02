@@ -21,6 +21,16 @@
         }
       }
     },
+    "%lld waiting texts": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld testi in attesa"
+          }
+        }
+      }
+    },
     "1 open comment": {
       "localizations": {
         "it": {
@@ -37,6 +47,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "1 versione"
+          }
+        }
+      }
+    },
+    "1 waiting text": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 testo in attesa"
           }
         }
       }
@@ -141,12 +161,42 @@
         }
       }
     },
+    "Discard": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scarta"
+          }
+        }
+      }
+    },
+    "Discard This Text?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scartare questo testo?"
+          }
+        }
+      }
+    },
     "Document Archive": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Archivio documenti"
+          }
+        }
+      }
+    },
+    "Done": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fine"
           }
         }
       }
@@ -167,6 +217,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Esporta archivio…"
+          }
+        }
+      }
+    },
+    "Follow the Instance's File Again": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Segui di nuovo il file dell’istanza"
+          }
+        }
+      }
+    },
+    "Follow the Instance's File Again?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seguire di nuovo il file dell’istanza?"
           }
         }
       }
@@ -211,6 +281,26 @@
         }
       }
     },
+    "Make This Version Count": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rendi effettiva questa versione"
+          }
+        }
+      }
+    },
+    "Make This Version Count?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rendere effettiva questa versione?"
+          }
+        }
+      }
+    },
     "Move to Trash": {
       "localizations": {
         "it": {
@@ -227,6 +317,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Non ci sono ancora documenti nell’archivio."
+          }
+        }
+      }
+    },
+    "No line differences.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna differenza tra le righe."
           }
         }
       }
@@ -331,6 +431,16 @@
         }
       }
     },
+    "Take This Text": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accetta questo testo"
+          }
+        }
+      }
+    },
     "The file is missing.": {
       "localizations": {
         "it": {
@@ -351,12 +461,42 @@
         }
       }
     },
+    "The instance will work on a copy. Its changes become versions when it finishes. Where you both changed the same words, yours stay.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’istanza lavorerà su una copia. Quando avrà finito, le sue modifiche diventeranno versioni. Dove entrambi avete modificato le stesse parole, restano le tue."
+          }
+        }
+      }
+    },
+    "The instance’s file gets the current version. The archive will follow that file again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il file dell’istanza riceverà la versione corrente. L’archivio seguirà di nuovo quel file."
+          }
+        }
+      }
+    },
     "These documents are not in the archive, or not up to date there. They will be lost:": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Questi documenti non sono nell'archivio, o lì non sono aggiornati. Andranno persi:"
+          }
+        }
+      }
+    },
+    "This version counts. The instance works on a copy.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa è la versione effettiva. L’istanza lavora su una copia."
           }
         }
       }
@@ -387,6 +527,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Versioni"
+          }
+        }
+      }
+    },
+    "Waiting Text": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Testo in attesa"
+          }
+        }
+      }
+    },
+    "Waiting Texts": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Testi in attesa"
           }
         }
       }

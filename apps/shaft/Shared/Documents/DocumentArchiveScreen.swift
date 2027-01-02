@@ -142,6 +142,17 @@ struct DocumentArchiveScreen: View {
                     } else if doc.openComments > 1 {
                         Text("\(doc.openComments) open comments", tableName: "DocumentArchive")
                     }
+                    if !doc.waiting.isEmpty {
+                        Label {
+                            Text("Waiting Texts", tableName: "DocumentArchive")
+                        } icon: {
+                            Image(systemName: "tray")
+                        }
+                        .font(.caption)
+                        .accessibilityLabel(doc.waiting.count == 1
+                            ? Text("1 waiting text", tableName: "DocumentArchive")
+                            : Text("\(doc.waiting.count) waiting texts", tableName: "DocumentArchive"))
+                    }
                     archiveFileStatus(doc.file)
                     if let problem = doc.problem {
                         Text(problem).foregroundStyle(Color.warning)
@@ -203,9 +214,13 @@ struct ArchivedDocumentView: View {
     @State private var read = ReadState()
     @State private var history = false
     @State private var confirmingDelete = false
+    @State private var confirmingLead = false
+    @State private var confirmingRelease = false
+    @State private var waiting: ArchivedWaitingText?
     @State private var opening = false
     @State private var writing = false
     @State private var writeProblem: String?
+    @State private var said: String?
     @State private var generation = 0
 
     var body: some View {
@@ -231,8 +246,8 @@ struct ArchivedDocumentView: View {
             if let closeArchive {
                 ToolbarItem(placement: .confirmationAction) { Button("Done", action: closeArchive).disabled(writing) }
             }
-            if let doc = detail?.document {
-                ToolbarItem(placement: .primaryAction) { actions(doc).disabled(writing) }
+            if let detail {
+                ToolbarItem(placement: .primaryAction) { actions(detail).disabled(writing) }
             }
         }
         .refreshable { await load() }
@@ -243,6 +258,10 @@ struct ArchivedDocumentView: View {
             await load(openLive: true)
         }
         .sheet(isPresented: $history) { DocumentHistory(archiveID: id, client: client) }
+        .sheet(item: $waiting) { selected in
+            ArchiveWaitingPreview(id: id, waiting: selected.id, client: client, writing: $writing,
+                                  writeProblem: $writeProblem, change: change)
+        }
         .confirmationDialog(Text("Delete for Good?", tableName: "DocumentArchive"),
                             isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button(role: .destructive) { change(.delete) } label: {
@@ -250,6 +269,26 @@ struct ArchivedDocumentView: View {
             }
         } message: {
             Text("Every version will be deleted. Backups made before keep it until they expire, normally within four weeks.", tableName: "DocumentArchive")
+        }
+        .confirmationDialog(Text("Make This Version Count?", tableName: "DocumentArchive"),
+                            isPresented: $confirmingLead, titleVisibility: .visible) {
+            Button { change(.lead) } label: { Text("Make This Version Count", tableName: "DocumentArchive") }
+        } message: {
+            Text("The instance will work on a copy. Its changes become versions when it finishes. Where you both changed the same words, yours stay.", tableName: "DocumentArchive")
+        }
+        .confirmationDialog(Text("Follow the Instance's File Again?", tableName: "DocumentArchive"),
+                            isPresented: $confirmingRelease, titleVisibility: .visible) {
+            Button { change(.release) } label: { Text("Follow the Instance's File Again", tableName: "DocumentArchive") }
+        } message: {
+            Text("The instance’s file gets the current version. The archive will follow that file again.", tableName: "DocumentArchive")
+        }
+        .safeAreaBar(edge: .bottom) {
+            if let said { DocumentStatus(text: said, color: Color.textSecondary) }
+        }
+        .task(id: said) {
+            guard said != nil else { return }
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { said = nil }
         }
         .interactiveDismissDisabled(writing)
     }
@@ -262,6 +301,11 @@ struct ArchivedDocumentView: View {
                     Text(verbatim: "\(doc.instance) · \(doc.path)").foregroundStyle(Color.textSecondary)
                     archiveFileStatus(doc.file)
                     if doc.trashed != nil { Text("In the Trash", tableName: "DocumentArchive") }
+                    if doc.leads {
+                        Text("This version counts. The instance works on a copy.", tableName: "DocumentArchive")
+                            .font(.footnote)
+                            .foregroundStyle(Color.textSecondary)
+                    }
                     if let problem = doc.problem { Text(problem).foregroundStyle(Color.warning) }
                     if let moved = doc.movedTo {
                         VStack(alignment: .leading, spacing: Design.Space.s8) {
@@ -284,6 +328,10 @@ struct ArchivedDocumentView: View {
                         .disabled(writing || opening)
                     }
                 }
+                if detail.canLead && !doc.waiting.isEmpty {
+                    Divider()
+                    waitingTexts(doc.waiting)
+                }
                 Divider()
                 DocumentVersionView(pages: pages, marked: false)
                     .environment(\.openURL, ChatLink.action(instance: nil, open: nil))
@@ -303,14 +351,54 @@ struct ArchivedDocumentView: View {
         .readingTextSize()
     }
 
-    private func actions(_ doc: ArchivedDocument) -> some View {
-        Menu {
+    private func waitingTexts(_ texts: [ArchivedWaitingText]) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
+            Text("Waiting Texts", tableName: "DocumentArchive").font(.headline)
+            ForEach(texts) { text in
+                Button {
+                    writeProblem = nil
+                    waiting = text
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: Design.Space.s4) {
+                            Text(text.at, format: .dateTime.day().month().year().hour().minute())
+                            Text(text.why).foregroundStyle(Color.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.forward").accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Design.Space.s12)
+                    .background(Color.elevated, in: .rect(cornerRadius: Design.Radius.card))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(writing)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func actions(_ detail: ArchivedDocumentDetail) -> some View {
+        let doc = detail.document
+        return Menu {
             Button { history = true } label: {
                 Label { Text("Versions", tableName: "DocumentArchive") } icon: { Image(systemName: "clock.arrow.circlepath") }
             }
             Button { Task { await load() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
             Divider()
             if doc.trashed == nil {
+                if detail.canLead && doc.file != "deleted" {
+                    if doc.leads {
+                        Button { confirmingRelease = true } label: {
+                            Text("Follow the Instance's File Again", tableName: "DocumentArchive")
+                        }
+                    } else {
+                        Button { confirmingLead = true } label: {
+                            Text("Make This Version Count", tableName: "DocumentArchive")
+                        }
+                    }
+                }
                 Button(role: .destructive) { change(.trash) } label: {
                     Text("Move to Trash", tableName: "DocumentArchive")
                 }
@@ -353,10 +441,12 @@ struct ArchivedDocumentView: View {
         guard !writing else { return }
         writing = true
         writeProblem = nil
+        said = nil
         Task {
             defer { writing = false }
             do {
-                _ = try await client.changeArchiveDoc(id, action: action)
+                let result = try await client.changeArchiveDoc(id, action: action)
+                waiting = nil
                 generation += 1
                 if action == .delete {
                     await changed()
@@ -366,10 +456,98 @@ struct ArchivedDocumentView: View {
                     read.reset()
                     await load()
                     await changed()
+                    said = result.said
                 }
             } catch {
                 writeProblem = APIError.from(error)?.message
             }
+        }
+    }
+}
+
+private struct ArchiveWaitingPreview: View {
+    let id: String
+    let waiting: String
+    let client: APIClient
+    @Binding var writing: Bool
+    @Binding var writeProblem: String?
+    let change: (ArchiveChange) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var diff: String?
+    @State private var read = ReadState()
+    @State private var confirmingDiscard = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: Design.Space.s8) {
+                LoadWarnings(read.failure) { await load() }
+                if let diff {
+                    ScrollView {
+                        Group {
+                            if diff.isEmpty {
+                                Text("No line differences.", tableName: "DocumentArchive")
+                                    .foregroundStyle(Color.textSecondary)
+                            } else {
+                                DocumentDiff(text: diff)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .readingColumn()
+                        .padding(.vertical, Design.Space.s12)
+                    }
+                    .readingTextSize()
+                    HStack {
+                        Button { change(.accept(waiting: waiting)) } label: {
+                            Text("Take This Text", tableName: "DocumentArchive")
+                        }
+                        Button(role: .destructive) { confirmingDiscard = true } label: {
+                            Text("Discard", tableName: "DocumentArchive")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(writing)
+                } else if read.isPending(hasRows: false) {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    Spacer()
+                }
+                if let writeProblem {
+                    Text(writeProblem).foregroundStyle(Color.warning)
+                }
+            }
+            .padding(.bottom, Design.Space.s8)
+            .background(Color.canvas)
+            .navigationTitle(Text("Waiting Text", tableName: "DocumentArchive"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Text("Done", tableName: "DocumentArchive") }
+                        .disabled(writing)
+                }
+            }
+        }
+        .sheetFrame(minWidth: 620, minHeight: 640)
+        .interactiveDismissDisabled(writing)
+        .confirmationDialog(Text("Discard This Text?", tableName: "DocumentArchive"),
+                            isPresented: $confirmingDiscard, titleVisibility: .visible) {
+            Button(role: .destructive) { change(.discard(waiting: waiting)) } label: {
+                Text("Discard", tableName: "DocumentArchive")
+            }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            let result = try await client.archiveWaiting(id, waiting: waiting)
+            let comparison = await Task.detached(priority: .userInitiated) {
+                DocumentChanges.lineDiff(before: result.now, after: result.text)
+            }.value
+            guard !Task.isCancelled else { return }
+            diff = comparison
+            read.succeed()
+        } catch {
+            if !Task.isCancelled { read.fail(error) }
         }
     }
 }
