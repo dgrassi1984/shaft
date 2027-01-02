@@ -783,16 +783,17 @@ struct CommentComposer: View {
     /// Hand off the draft before dismissing. The outbox keeps the same post ID on retry.
     private func submit() {
         guard !submitted else { return }
+        let dictating = dictation.phase != .idle
+        if dictating { dictation.hold($entry.text) }
         entry.submitted = true
         entry.heardNothing = false
-        let dictating = dictation.phase != .idle
         // At once: an iPhone accepts its suggestion for the last words when the field is disabled.
         guard dictating else { return submitFinished() }
         Task {
             let finished = await dictation.finishForSend(timeout: .seconds(4))
             guard submitted else { return }                     // cancelled
             let heard = !dictating || finished && dictation.wroteWords
-            // With the sheet gone nobody can press Send again: what is written goes.
+            // Swiped away, the comment still goes: Send was pressed, and nobody can press it again. Only Cancel stops it.
             guard !empty, heard || entry.gone else {
                 entry.heardNothing = !heard
                 entry.submitted = false

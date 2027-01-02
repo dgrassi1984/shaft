@@ -249,6 +249,7 @@ struct PageMessageSheet: View {
         let dictating = dictation.phase != .idle
         // At once: an iPhone accepts its suggestion for the last words when the field is disabled.
         guard dictating else { return send(cleaned) }
+        dictation.hold($draft.text)
         draft.finishing = true
         Task {
             let finished = await dictation.finishForSend(timeout: .seconds(4))

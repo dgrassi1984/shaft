@@ -128,6 +128,30 @@ struct QuestionAnswerTests {
         #expect(request.json?["file"] as? String == "q.md")
     }
 
+    /// 2027-01-02: Send waited for dictation and then read the whole edit again, so an address or a subject that iOS
+    /// corrected after the tap went out.
+    @Test func aMailGoesWithTheAddressesAndSubjectReadAtSend() throws {
+        var atSend = MailEdit(from: try mailDraft())
+        atSend.to = "teh@example.com"
+        atSend.cc = "copy@example.com"
+        atSend.bcc = "blind@example.com"
+        atSend.subject = "Teh plan"
+        atSend.text = "See you"
+
+        var later = atSend
+        later.version = "v2"
+        later.to = "the@example.com"
+        later.cc = "Copy@example.com"
+        later.bcc = "Blind@example.com"
+        later.subject = "The plan"
+        later.text = "See you on Monday"
+
+        var expected = atSend
+        expected.text = "See you on Monday"
+        #expect(atSend.finished(by: later) == expected)
+        #expect(atSend.finished(by: atSend) == atSend)
+    }
+
     @Test @MainActor func failedMailSendCanBeEditedAndSentAgain() async throws {
         let server = StubServer { _ in .json(409, #"{"error":{"code":"changed","message":"Changed in Gmail"}}"#) }
         let model = QuestionAnswers()

@@ -59,6 +59,9 @@ struct MailDraftCard: View {
 
     private func binding(_ key: WritableKeyPath<MailEdit, String>) -> Binding<String> {
         Binding(get: { edit[keyPath: key] }, set: {
+            // Disabled after Send: what changes an address or the subject then is iOS's correction. Dictation still writes
+            // the text, and undoes what iOS changes there.
+            guard !finishing || key == \MailEdit.text else { return }
             var changed = edit
             changed[keyPath: key] = $0
             var rebased = changed
@@ -251,13 +254,15 @@ struct MailDraftCard: View {
 
     private func submit(send: Bool) {
         guard !sending, !conflict, pending?.answer == nil, !send || canSend else { return }
+        let atSend = edit
+        dictation.hold(binding(\.text))
         finishing = true
         focused = false          // else the keyboard returns when the fields are enabled again, under the next tap
         headerFocus = nil
         Task {
             defer { finishing = false }
             guard await dictation.finishForSend(timeout: .seconds(4)), !conflict else { return }
-            let current = edit
+            let current = atSend.finished(by: edit)
             // An older server saves nothing on Don't send: nothing to check or to carry then.
             let carriesMail = send || hasEdits && draft.savesEdits
             if carriesMail {

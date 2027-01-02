@@ -107,6 +107,7 @@ struct InstanceOrdersSection: View {
 
     private func add() {
         guard canAdd else { return }
+        dictation.hold(draftBinding)
         finishing = true
         Task {
             defer { finishing = false }

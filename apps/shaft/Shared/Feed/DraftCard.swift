@@ -81,6 +81,7 @@ struct DraftCard: View {
 
     private func submit(send: Bool) {
         guard !sending, pending?.answer == nil else { return }
+        dictation.hold(text)
         finishing = true
         Task {
             defer { finishing = false }
