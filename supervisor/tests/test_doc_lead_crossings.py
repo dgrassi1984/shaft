@@ -24,6 +24,7 @@ OWN = "its last text counted before it began: brought together from that one, or
 LATE = "it began before the operator's answer: it waits"
 REFUSED = "the act is refused while it is at work"
 FILE = "the document does not lead any more: the job writes the file, and history has what was there"
+YOURS = "it began after the act: it waits when a line the operator added would go, or one they took away would be back"
 AGAIN = "it began before the document led this time: it waits"
 SEEN = "a save says which version it was made on: refused when that is not the last"
 
@@ -46,7 +47,7 @@ class CrossingsTest(test_doc_lead.LeadTest):
             doc_lead.discard("wisp", p["id"])
         if act == "undo":
             self.save(NEW)
-        self.save(OLD)
+        self.mine(OLD)
         for job in ("report", "other"):
             self.job(OLD, job=job)                               # its last text that counted
         if act in ("accept", "discard"):
@@ -83,7 +84,7 @@ class CrossingsTest(test_doc_lead.LeadTest):
         for writer in writers:
             for act, rule in RULES[writer].items():
                 for n, text in enumerate(TEXTS):                 # never one that an earlier case had: that is an old version
-                    text = text.replace("more", f"more for {writer} at {act}")
+                    text = text.replace("more", f"more for {writer} at {act}".replace(" ", "_"))
                     with self.subTest(writer=writer, act=act, text=text):
                         play(writer, act, rule, text, n)
 
@@ -129,6 +130,100 @@ class CrossingsTest(test_doc_lead.LeadTest):
             if rule == LATE:
                 self.assertEqual(doc_lead.proposals("wisp")[0]["reason"], "before")
         self.each(play, "job", "another job")
+
+    def test_a_job_that_began_after_the_act_and_writes_without_it(self):
+        """Bug guarded: a job that makes its text from its own data, or from what a run that failed had left, took the
+        operator's line away and brought back the one they had taken away."""
+        for act in ACTS[:-2] + ACTS[-1:]:
+            for failed in ((), ("before",), ("after",), ("before", "after")):
+                for n, text in enumerate((*TEXTS, NEW.replace(f"{RISK}\n\n", "").replace("end", "end, more"))):
+                    text = text.replace("more", f"more_after_{act}_{'_'.join(failed)}".replace(" ", "_"))
+                    with self.subTest(act=act, failed=failed, text=text):
+                        do = self.played(act)
+                        if "before" in failed:
+                            self.begins()
+                        do()
+                        if "after" in failed:
+                            self.begins()
+                        self.job(text, run=self.begins())
+                        if act != "accept" or "before" in failed:      # of a text of its own that was taken it may change all
+                            self.check(text)
+                            if n != 0:                           # with SECRET back and nothing else: they can be told apart
+                                self.assertIn(text, [t for t, _ in self.waiting()])
+                        # And once that is answered, what leaves alone what the operator did is published, the second time at
+                        # the latest: the first may look like both wanted another text
+                        for line in ("middle", "body"):
+                            for p in doc_lead.proposals("wisp"):
+                                doc_lead.discard("wisp", p["id"])
+                            own = f"{line}, of_{line}_{act}_{'_'.join(failed)}_{n}".replace(" ", "_").replace(",_", ", ")
+                            self.job(now := self.now()[0].replace(line, own), run=self.begins())
+                        self.assertEqual((self.now()[0], self.waiting()), (now, []))
+
+    def test_a_line_of_the_operators_goes_only_when_they_say_so(self):
+        """Bug guarded: they copied the line of a waiting text and discarded it, and the next run, which makes its text from
+        its data alone, took it away."""
+        for n, again in enumerate(("same", "from the document")):
+            with self.subTest(again=again):
+                text = lambda first, risk="", more="": f"{first}\n\nbody {n}\n\n{risk}end{more}\n"
+                job, risk, own = f"report {n}", f"{RISK}\n\n", "uno\n\ndue\n\ntre"
+                self.mine(text("one"))
+                self.save(text("ONE"))
+                self.job(text(own, risk), job=job)               # the first it ever publishes here: it waits
+                self.save(kept := text("ONE", risk))
+                self.job(text(own, risk, ", 2"), job=job)        # and its next, which they discard
+                [p] = doc_lead.proposals("wisp")
+                doc_lead.discard("wisp", p["id"])
+                self.job(text(own) if again == "same" else text("ONE"), job=job)
+                [p] = doc_lead.proposals("wisp")
+                self.assertEqual((self.now()[0], p["reason"]), (kept, "yours"))
+                doc_lead.accept("wisp", p["id"])
+                self.assertEqual(self.now()[0], now := text("ONE"))
+                self.job(now.replace("end", f"end, {n}"), job=job)         # asked once
+                self.assertEqual((self.now()[0], self.waiting()), (now.replace("end", f"end, {n}"), []))
+
+    def test_a_line_they_took_away_is_not_back_with_more_in_it(self):
+        self.mine("one\n\nbody\n\nSECRET\n")
+        self.job("one\n\nbody\n\nSECRET\n")
+        self.save("one\n\nbody\n")
+        self.job("one\n\nbody\n")
+        self.job("one\n\nbody\n\nSECRET: more\n")
+        [p] = doc_lead.proposals("wisp")
+        self.assertEqual((self.now()[0], p["reason"]), ("one\n\nbody\n", "yours"))
+
+    def test_a_run_after_one_that_failed_read_the_copy_as_it_was_then(self):
+        """Bug guarded: one began with the copy up to date and failed, an old text was in the copy for the next, and the
+        beginning of the first counted for it."""
+        self.played("edit")
+        cycle = self.writer()
+        self.save(NEW)
+        self.job(NEW)
+        self.doc(NEW)
+        self.begins()                                            # it failed
+        self.doc(OLD)
+        self.job(TEXTS[0], run=self.begins())
+        self.check(TEXTS[0])
+        self.assertEqual(doc_lead.proposals("wisp")[0]["reason"], "before")
+        cycle.end(False)
+
+    def test_whose_the_lines_are_is_read_again_from_another_history(self):
+        """Bug guarded: what was kept of one history stood for what another had."""
+        self.played("edit")()
+        self.job(NEW.replace("end", "end, more"))
+        [path] = doc_lead._folder("jobs", doc_lead.archive.generation("wisp")).glob("yours-*.json")
+        for kept in ("{", '{"n": 3, "sha": "another", "added": [], "gone": {}}'):
+            with self.subTest(kept=kept):
+                for p in doc_lead.proposals("wisp"):
+                    doc_lead.discard("wisp", p["id"])
+                path.write_text(kept)
+                self.job(text := TEXTS[1].replace("more", f"more {len(kept)}"))
+                self.check(text)
+                self.assertIn(text, [t for t, _ in self.waiting()])
+
+    def test_looking_for_whose_lines_they_are_takes_no_longer_than_the_rest(self):
+        self.played("edit")()
+        with mock.patch.object(docs, "in_time", side_effect=docs.TooMuch):
+            self.assertEqual(doc_lead._yours("wisp", doc_lead.archive.generation("wisp"), "plan.md",
+                                             doc_lead.leading("wisp")["plan.md"], doc_history.rows("wisp", "plan.md"), NEW, NEW, 0), "costly")
 
     def test_another_device(self):
         def play(_, act, _rule, text, _n):

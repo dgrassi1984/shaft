@@ -89,6 +89,8 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/doc_favorites.py` | `Missing` | `favorites`, `set_favorite`, `forget` |
 | `supervisor/doc_history.py` | — | `lock`, `record`, `record_all`, `trim`, `rows`, `text`, `blob`, `mend`, `holds`, `record_best_effort`, `follow_comments`, `observe`, `versions`, `version`, `changes`, `deliver_cycle` |
 | `supervisor/doc_lead.py` | `Unsettled`, `Changed`, `Damaged`, `Writer`, `NotTaken` | `steady`, `leading`, `head`, `put_in_place`, `keep_unknown`, `writer`, `writing`, `job_begins`, `job_over`, `publish`, `contribute`, `deciding`, `propose`, `proposals`, `adopt`, `waiting`, `states`, `place`, `proposal_text`, `accept`, `taken`, `seen`, `discard`, `lead`, `release`, `released`, `write`, `remove`, `end_all`, `ended`, `purged`, `given_up`, `forget`, `sweep` |
+| `supervisor/doc_lead.py` | `Unsettled`, `Changed`, `Damaged`, `Writer`, `NotTaken` | `steady`, `leading`, `head`, `put_in_place`, `keep_unknown`, `writer`, `writing`, `job_begins`, `job_over`, `publish`, `contribute`, `deciding`, `propose`, `proposals`, `adopt`, `waiting`, `states`, `place`, `proposal_text`, `accept`, `taken`, `seen`, `discard`, `lead`, `release`, `released`, `write`, `remove`, `end_all`, `ended`, `purged`, `given_up`, `forget`, `sweep` |
+| `supervisor/doc_lead.py` | `Unsettled`, `Changed`, `Damaged`, `Writer`, `NotTaken` | `steady`, `leading`, `head`, `put_in_place`, `keep_unknown`, `writer`, `writing`, `job_begins`, `job_over`, `publish`, `contribute`, `deciding`, `propose`, `proposals`, `adopt`, `waiting`, `states`, `place`, `proposal_text`, `accept`, `taken`, `seen`, `discard`, `lead`, `release`, `released`, `write`, `remove`, `end_all`, `ended`, `purged`, `given_up`, `forget`, `sweep` |
 | `supervisor/doc_search.py` | — | `forget`, `search` |
 | `supervisor/docexport.py` | `ConversionError` | `docx` |
 | `supervisor/docs.py` | `Refused`, `Missing`, `TooMuch` | `folder`, `sha`, `in_time`, `changes`, `merge3`, `read`, `read_bytes`, `sharing_source`, `raw`, `raw_copy`, `shown_title`, `rename`, `forget_title`, `digest`, `listing`, `snapshot`, `changed`, `going`, `staying`, `write`, `remove`, `command` |
@@ -402,6 +404,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_isolation.py` | `TestRunIsolationTest` | — |
 | `supervisor/tests/test_jobs.py` | `JobCase`, `FixedJobTest`, `DeclaredTest`, `SchedulerTest`, `RunTest`, `ConcurrentStateTest`, `ReplayRecordTest` | — |
 | `supervisor/tests/test_jobs_handoff.py` | `HandoffTest`, `PublishTest`, `ConfinedRunTest`, `RunStreamCutTest`, `LongJobTest`, `LongReplayTest` | — |
+| `supervisor/tests/test_jobs_processes.py` | `JobProcessesTest`, `PublishedTest` | — |
 | `supervisor/tests/test_jsonl_lines.py` | `JsonlLinesTests` | — |
 | `supervisor/tests/test_judge2.py` | `RecordShowsWholeVerdictsTest`, `SecondJudgeTest`, `JudgePendingTest`, `ReleasedBeforeTheSecondJudgeTest`, `JudgeLessOftenTest` | — |
 | `supervisor/tests/test_judge_blind_claim.py` | `BlindCaseTest`, `ProbationModeTest` | — |

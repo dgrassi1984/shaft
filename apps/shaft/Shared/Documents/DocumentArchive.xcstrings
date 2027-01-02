@@ -521,6 +521,16 @@
         }
       }
     },
+    "It would remove a line you added, or bring back one you removed.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toglierebbe una riga che hai aggiunto, o ne riporterebbe una che hai tolto."
+          }
+        }
+      }
+    },
     "Keep Folder in Archive": {
       "localizations": {
         "it": {

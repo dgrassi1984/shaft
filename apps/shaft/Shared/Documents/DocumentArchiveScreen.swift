@@ -752,6 +752,7 @@ private func waitingReason(_ reason: String, fallback: String) -> String {
     case "conflict": String(localized: "This text and another edit made in the meantime changed the same words.", table: "DocumentArchive")
     case "long": String(localized: "This text is larger than 256 KB.", table: "DocumentArchive")
     case "before": String(localized: "The scheduled job that wrote it may have read the document as it was before.", table: "DocumentArchive")
+    case "yours": String(localized: "It would remove a line you added, or bring back one you removed.", table: "DocumentArchive")
     case "costly": String(localized: "Comparing this text with the edits made in the meantime takes too long.", table: "DocumentArchive")
     case "long_together": String(localized: "Combining this text with the edits made in the meantime would exceed 256 KB.", table: "DocumentArchive")
     case "empty": String(localized: "This text is empty.", table: "DocumentArchive")

@@ -282,7 +282,8 @@ Ordinary jobs have 120 seconds and 30 broker calls. Long jobs use
 `SHAFT_JOB_LONG_TIMEOUT_S` and `SHAFT_JOB_LONG_CALLS`, defaulting to 900 seconds and
 200 calls. A long job that updates `SHAFT_JOB_CHECKPOINT` before timing out can resume
 on a later tick, up to `SHAFT_JOB_LONG_RESUMES`, default 4. Only one long job per instance
-runs at a time, and a job never overlaps itself.
+runs at a time, and a job never overlaps itself, also when its supervisor was killed: the next run
+ends what was left at work. The processes that a run started end with it.
 
 Results and attached files enter the instance's inbox. Successful jobs can publish
 changed files from their state folder to declared targets under `notes/`. A `can_wake`

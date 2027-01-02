@@ -86,7 +86,8 @@ def record_all(name: str, rel: str, new: list[tuple[str | bytes | None, str, str
     """Add these versions, (text, sha, by), in one write of the index: all of them or none. `marks`, of each: what doc_lead
     keeps with a version of a leading document. "apart": it did not come from the instance's copy; "alone": it is a text as
     it was written, and the next version is what the document became; "job" and "run": the job that published it, and in which run; "took": the
-    suggestions whose acceptance it is, and those of versions dropped before it."""
+    suggestions whose acceptance it is, and those of versions dropped before it; "accepted": the operator took a job's text,
+    and these lines in it are not the job's (doc_lead._yours)."""
     folder = _folder(name, rel)
     if len(new) == 1 and _last_sha(folder) == new[0][1]:
         return

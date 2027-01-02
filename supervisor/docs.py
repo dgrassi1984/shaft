@@ -486,13 +486,13 @@ def staying(name: str):
         yield
 
 
-def write(name: str, path: str, text: str, expect_sha: str) -> dict:
-    """The operator's edit, as _write_held does it, unless the instance is being deleted."""
+def write(name: str, path: str, text: str, expect_sha: str, mark: dict | None = None) -> dict:
+    """The operator's edit, as _write_held does it, unless the instance is being deleted. `mark`: as doc_lead.write."""
     with staying(name):
-        return _write_held(name, path, text, expect_sha)
+        return _write_held(name, path, text, expect_sha, mark)
 
 
-def _write_held(name: str, path: str, text: str, expect_sha: str) -> dict:
+def _write_held(name: str, path: str, text: str, expect_sha: str, mark: dict | None = None) -> dict:
     """The operator's edit: written only if the document is still what they saw ("none": it must not exist yet)."""
     rel = _rel(path)
     data = text.replace("\r\n", "\n").encode()
@@ -500,7 +500,7 @@ def _write_held(name: str, path: str, text: str, expect_sha: str) -> dict:
         raise Refused(f"{DIR}/{rel} would be {_kb(len(data))}: at most {_kb(MAX_BYTES)}")
     from . import doc_history, doc_lead
     if rel in doc_lead.leading(name):
-        before = doc_lead.write(name, rel, data, expect_sha)
+        before = doc_lead.write(name, rel, data, expect_sha, mark)
         doc_history.follow_comments(name, rel)
         log(f"{name}: {DIR}/{rel} edited by the operator")
         return {"path": rel, "old": before.decode(errors="replace"), "sha": sha(data)}
