@@ -1,6 +1,7 @@
 """Documents enter the archive by themselves (archive_intake.py): all of them, a few at a time, and seen by nobody new."""
 from __future__ import annotations
 
+import shutil
 import sqlite3
 import time
 from contextlib import closing
@@ -14,7 +15,6 @@ from supervisor.tests import test_archive
 class Base(test_archive.Base):
     def setUp(self):
         super().setUp()
-        intake._next.clear()
         intake._last = ""
         archive._told.clear()
 
@@ -65,11 +65,49 @@ class FillTest(Base):
             self.doc(f"m{i}\n", f"{i}.md", "moth", age=1000 + i)
         seen = []
         for _ in range(6):
-            archive._taken.clear()                                 # another process
+            archive._taken.clear()
             intake.fill(0)
-            seen.append((len(self.of("moth")), len(self.of("wisp"))))
-        self.assertEqual(seen, [(1, 0), (1, 1), (2, 1), (2, 2), (3, 2), (3, 3)])
+            seen.append((sorted(self.of("moth")), sorted(self.of("wisp"))))
+        self.assertEqual(seen, [(["0.md"], []), (["0.md"], ["0.md"]), (["0.md", "1.md"], ["0.md"]), (["0.md", "1.md"],) * 2,
+                                (["0.md", "1.md", "2.md"], ["0.md", "1.md"]), (["0.md", "1.md", "2.md"],) * 2])
         self.assertEqual(archive.verify(archive._path())["documents"], 6)
+
+    def test_another_process_goes_on_where_the_last_one_stopped(self):
+        for i in range(3):
+            self.doc(f"{i}\n", f"{i}.md", age=1000 + i)
+        for n in (1, 2, 3):
+            for kept in (intake._next, archive._taken, archive._comments, archive._refused, archive._told):
+                kept.clear()
+            intake._last = ""
+            intake.fill(0)
+            self.assertEqual(sorted(self.of("wisp")), [f"{i}.md" for i in range(n)])
+
+    def test_one_that_keeps_failing_does_not_hold_up_the_others(self):
+        self.doc("bad\n", "bad.md", age=1000)
+        self.doc("good\n", "good.md", age=2000)
+        real, tried = archive.add, []
+
+        def add(name, rel, **kw):
+            tried.append(rel)
+            if rel == "bad.md":
+                raise OSError("passing")
+            return real(name, rel, **kw)
+        with mock.patch.object(archive, "add", add):
+            for _ in range(3):
+                intake._next.clear()
+                intake.fill(0)
+        self.assertEqual(tried, ["bad.md", "good.md", "bad.md"])     # one each time, however it ends
+
+    def test_a_new_document_that_begins_as_a_deleted_one_ended_is_not_taken_for_it(self):
+        self.doc("# Title\n", "a.md")
+        self.fill()
+        old = self.of("wisp")["a.md"]["id"]
+        self.file("a.md").unlink()
+        self.doc("# Title\n", "b.md", age=-1000)                    # written after: no rename leaves it so
+        self.fill()
+        found = {d["path"]: d["id"] for d in archive.listing()["documents"]}
+        self.assertEqual(found["a.md"], old)
+        self.assertNotEqual(found["b.md"], old)
 
     def test_an_instance_with_nothing_new_is_not_looked_at_every_time(self):
         self.doc("a\n")
@@ -103,6 +141,14 @@ class FillTest(Base):
         self.fill()
         self.assertEqual(self.of("wisp"), {})
         self.assertEqual(self.why(), {"a.md": "deleted", "moved.md": "trash"})
+        archive.retire("wisp", archive.token(archive.unsaved("wisp")))       # nor as its instance goes
+        self.assertEqual(self.of("wisp"), {})
+
+    def test_one_in_the_trash_is_not_counted_as_archived(self):
+        self.doc("a\n")
+        self.fill()
+        archive.trash(self.of("wisp")["plan.md"]["id"])
+        self.assertEqual((self.state()["archived"], self.why()), (0, {"plan.md": "trash"}))
 
     def test_a_document_whose_file_moved_goes_on_with_it(self):
         self.doc("a\n", "a.md")
@@ -138,6 +184,20 @@ class FillTest(Base):
         self.assertEqual(self.of("wisp")["plan.md"]["file"], "deleted")
 
 
+    def test_an_instance_deleted_before_anything_entered_leaves_its_documents_too(self):
+        self.doc("a\n")
+        self.doc("b\n", "later.md", age=-90_000)                    # a date in the future
+        archive.retire("wisp")
+        self.assertEqual(set(self.of("wisp")), {"plan.md", "later.md"})
+
+    def test_one_left_out_leaves_nothing_as_it_goes(self):
+        self.doc("a\n")
+        intake.leave_out("wisp", "folder", "", True)
+        self.assertEqual(archive.unsaved("wisp"), [])
+        archive.retire("wisp")
+        self.assertEqual(self.of("wisp"), {})
+
+
 class LeaveOutTest(Base):
     def test_an_instance_a_folder_or_a_document_stays_out_and_enters_again_when_let_in(self):
         for rel in ("plan.md", "drafts/a.md", "drafts/good/b.md", "one.md"):
@@ -171,6 +231,9 @@ class LeaveOutTest(Base):
     def test_adding_one_by_hand_ends_its_own_exclusion(self):
         self.doc("a\n")
         intake.leave_out("wisp", "document", "plan.md", True)
+        archive.add("wisp", "plan.md")
+        self.assertEqual((set(self.of("wisp")), self.state()["left_out"]), ({"plan.md"}, []))
+        intake.leave_out("wisp", "document", "plan.md", True, trash=True)        # also of one that was in already
         archive.add("wisp", "plan.md")
         self.assertEqual((set(self.of("wisp")), self.state()["left_out"]), ({"plan.md"}, []))
 
@@ -253,6 +316,18 @@ class WhoSeesTest(Base):
         aa.change_access("moth", aa.BEFORE, None)                  # off takes either away
         self.assertEqual(core.archive_grants("moth"), [])
 
+    def test_a_second_beginning_does_not_undo_a_confirmation(self):
+        """Two processes found that nothing had entered yet: the slower one turned the fresh confirmation back."""
+        real = intake.core.config_lock
+
+        def first(path):
+            with mock.patch.object(intake.core, "config_lock", real):
+                aa.change_access("moth", aa.ALL, "read")           # the other one begins, and the operator confirms
+            return real(path)
+        with mock.patch.object(intake.core, "config_lock", first):
+            intake.start()
+        self.assertTrue(aa.access("moth")["everything"])
+
     def test_confirming_before_anything_entered_is_kept(self):
         aa.change_access("moth", aa.ALL, "read")
         self.doc("x\n", "new.md")
@@ -303,6 +378,31 @@ class KeptTest(Base):
         archive.trash(doc["id"])
         with self.assertRaisesRegex(archive.Refused, "already has 1"):
             archive.restore(out)
+
+    def test_an_archive_that_has_more_than_the_files_is_not_replaced(self):
+        self.doc("a\n")
+        self.fill()
+        out = Path(self.base) / "out"
+        archive.export(out)
+        for lost in ("history", "left out"):
+            with self.subTest(lost):
+                if lost == "history":
+                    shutil.rmtree(history._folder("wisp", "plan.md"))
+                else:
+                    history.observe("wisp", {"plan.md": self.of("wisp") and archive.docs.digest("wisp", "plan.md")})
+                    intake.leave_out("wisp", "document", "plan.md", True)
+                with self.assertRaisesRegex(archive.Refused, "already has 1"):
+                    archive.restore(out)
+
+    def test_a_backup_put_back_keeps_what_was_left_out_since(self):
+        self.doc("a\n")
+        self.fill()
+        copy = archive.backup()
+        intake.leave_out("wisp", "folder", "x", True)
+        archive.restore(copy)
+        self.doc("b\n", "x/b.md")
+        self.fill()
+        self.assertEqual(set(self.of("wisp")), {"plan.md"})
 
     def test_an_emptied_section_stays_the_same_one(self):
         self.doc("a\n")

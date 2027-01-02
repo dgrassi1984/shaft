@@ -532,7 +532,7 @@ class DeleteTest(unittest.TestCase):
                     self.assertRaisesRegex(delete.Refused, "was not deleted: no"):
                 delete.delete("kdx", keep_archive=False, say=lambda s: None)
             self.assertEqual(flag.exists(), paused)
-        docs.write("kdx", "other.md", "two\n", "none")
+        docs._path("kdx", "other.md").write_bytes(b"\xff\xfe")         # which cannot enter the archive
         with self.assertRaises(delete.Refused):
             delete.delete("kdx", keep_archive=False, say=lambda s: None)
         self.assertEqual(documents.generation("kdx")[:4], "gen_")
@@ -544,7 +544,7 @@ class DeleteTest(unittest.TestCase):
             run.assert_not_called()
             self.assertEqual(cli.cmd_delete("kdx", True, False, documents.token(left)), 0)
             self.assertEqual(run.call_args.kwargs["unsaved"], documents.token(left))
-        self.assertIn("other.md: is not in the archive", said.getvalue())
+        self.assertIn("other.md: is not valid UTF-8 text", said.getvalue())
         self.assertIn(f"shaft delete kdx --yes --unsaved {documents.token(left)}", said.getvalue())
         self.assertEqual(delete.delete("kdx", keep_archive=False, unsaved=documents.token(left), say=lambda s: None), 0)
 

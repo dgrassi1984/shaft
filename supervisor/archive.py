@@ -619,9 +619,20 @@ def _new(name: str, gen: str, calm: float, leaving: bool, auto: bool | None = Fa
             return []
         listing = docs.listing(name)
         bound = {p for p, in db.execute("SELECT path FROM binding WHERE generation=?", (gen,))}
-        held = set() if leaving else {*_moves(db, name, gen, listing).values(), *_from_trash(db, gen, listing)}
-    return [d for d in listing if d["path"] not in bound and d["path"] not in held and rules.why(d["path"])
-            and time.time() - d["mtime"] >= calm and (leaving or _refused.get((gen, d["path"])) != d["sha"])]
+        held = _from_trash(db, gen, listing)
+        if not leaving:
+            held |= {*(_moved_whole if auto else _moves)(db, name, gen, listing).values()}
+    new = [d for d in listing if d["path"] not in bound and d["path"] not in held and rules.why(d["path"])
+           and abs(time.time() - d["mtime"]) >= calm and (leaving or _refused.get((gen, d["path"])) != d["sha"])]
+    return sorted(new, key=lambda d: (gen, d["path"]) in _told)    # one that failed before keeps no other waiting
+
+
+def _moved_whole(db, name: str, gen: str, listing: list[dict]) -> dict[str, str]:
+    """_moves, where nobody is asked: only a file last written before the document's last version was seen. One written
+    after that merely says the same, as two that begin from one form do."""
+    written = {d["path"]: d["mtime"] for d in listing}
+    return {doc: rel for doc, rel in _moves(db, name, gen, listing).items()
+            if written[rel] <= datetime.fromisoformat(_head(db, doc)[3]).timestamp() + 1}
 
 
 def _from_trash(db, gen: str, listing: list[dict]) -> set[str]:
@@ -650,10 +661,9 @@ def _enter(name: str, gen: str, new: list[dict], failed: dict[str, str] | None =
                 continue
             if isinstance(e, Unfit):
                 _refused[gen, rel] = d["sha"]
-            if _told.get((gen, rel)) == str(e):
-                continue
-            _told[gen, rel] = str(e)
-            _log(f"archive: {name}/{docs.DIR}/{rel} did not enter the archive: {e}")
+            if _told.get((gen, rel)) != str(e):
+                _told[gen, rel] = str(e)
+                _log(f"archive: {name}/{docs.DIR}/{rel} did not enter the archive: {e}")
         if until is not None and time.monotonic() >= until:
             break
     return count
@@ -703,10 +713,10 @@ def token(documents: list[dict]) -> str:
 
 def unsaved(name: str) -> list[dict]:
     """What deleting an instance now would lose, [{"path", "why", "sha"}]: the documents that are not in the archive, and
-    that the delete could not put there or bring up to date. Nothing for an instance of which the archive keeps nothing.
-    It only reads."""
+    that the delete could not put there or bring up to date. Nothing for an instance the operator left out, of which the
+    archive keeps nothing. It only reads."""
     gen = _generation_file(name).removeprefix(DETACHED)
-    if not _started() or not (core.INSTANCES / name).is_dir():
+    if not (core.INSTANCES / name).is_dir():
         return []
     why: dict[str, str] = {}
     listing = docs._listing(name, unreadable=lambda rel, e: why.setdefault(rel, f"could not be read: {e}"))
@@ -714,7 +724,7 @@ def unsaved(name: str) -> list[dict]:
         bound = {rel: (doc, trashed, epoch, legacy, _head(db, doc)[1]) for doc, rel, trashed, epoch, legacy in db.execute(
             "SELECT b.doc, b.path, d.trashed, b.epoch, b.legacy FROM binding b JOIN document d ON d.id=b.doc "
             "WHERE b.generation=?", (gen,)).fetchall()}
-        rules = Rules(db, gen)
+        rules = Rules(db, gen, True)
         kept = rules.any
         was = {doc: rel for rel, (doc, *_) in bound.items()}
         origin = {place: was[doc] for doc, place in _moves(db, name, gen, listing).items()}
@@ -778,15 +788,15 @@ def settle(name: str, agreed: str = "") -> set[str]:
 def retire(name: str, agreed: str = "") -> None:
     """The instance is being deleted, from its next step on: its documents are taken in as they are now, and from here
     they follow nothing. What goes missing piece by piece is then never taken for the operator's own deletions."""
-    from . import doc_lead
+    from . import archive_intake, doc_lead
     waited = _waiting(gen, bound(gen)) if (gen := generation(name)) else {}      # before the list that was agreed to
     given_up = settle(name, agreed)
     _attach(name)
+    if (core.INSTANCES / name).is_dir() and _new(name, generation(name), 0, True, True):
+        archive_intake.start()                                   # deleted before these had entered
+        _need_generation(name)
     if not generation(name):
-        with _db() as db:
-            if not _started() or not Rules(db, "").auto or not (core.INSTANCES / name).is_dir():
-                return
-        _need_generation(name)                                   # deleted before anything of it had entered
+        return
     with doc_lead._state(name) as (gen, _):                      # no text of another instance comes in until it is detached
         _retire(name, gen, given_up, waited)
 
@@ -866,6 +876,7 @@ def add(name: str, path: str, _folder_of: str = "") -> str:
             if _folder_of and (not rules.why(rel)
                                or db.execute("SELECT 1 FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone()):
                 return ""                                            # taken in, deleted for good or left out meanwhile
+            db.execute("DELETE FROM left_out WHERE generation=? AND kind='document' AND path=?", (gen, rel))
             if row := db.execute("SELECT doc FROM binding WHERE generation=? AND path=?", (gen, rel)).fetchone():
                 db.execute("UPDATE document SET trashed=NULL WHERE id=?", row)
                 return row[0]
@@ -879,7 +890,6 @@ def add(name: str, path: str, _folder_of: str = "") -> str:
             db.execute("INSERT INTO document VALUES (?, ?, ?, ?, NULL)", (doc, *section, title, _now()))
             db.execute("INSERT INTO binding VALUES (?, ?, ?, ?, ?, ?, ?)", (doc, name, gen, rel, epoch, rows[-1][0]["id"], problem))
             db.execute("DELETE FROM excluded WHERE generation=? AND path_sha=?", (gen, _path_sha(rel)))
-            db.execute("DELETE FROM left_out WHERE generation=? AND kind='document' AND path=?", (gen, rel))
             _put(db, doc, epoch, rows)
             _put_comments(db, doc, rel, threads)
     from . import doc_lead
@@ -1165,7 +1175,8 @@ def keeps(name: str) -> bool:
 
 
 def count(name: str) -> int:
-    return len(ids(name))
+    """How many documents of it the archive has once it is deleted: those in it, and those that enter as it goes."""
+    return len(ids(name)) + len(_new(name, _generation_file(name).removeprefix(DETACHED), 0, True, True))
 
 
 def lost() -> list[dict]:
@@ -1477,6 +1488,23 @@ def _erased(path: Path) -> tuple[set[str], set[tuple[str, str]]]:
         return ids, {(l[-2], l[-1]) for l in lines if len(l) in (2, 3)}
 
 
+def _left_out(path: Path) -> list[tuple]:
+    """What the operator leaves out by now, as far as the archive there can be read."""
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            _fit(db)
+            return db.execute("SELECT generation, kind, path, at FROM left_out").fetchall()
+    except sqlite3.Error:
+        return []
+
+
+def _keep_out(db, left: list[tuple]) -> None:
+    if left:
+        _widen(db, 3)
+        db.executemany("INSERT OR IGNORE INTO left_out VALUES (?, ?, ?, ?)", left)
+        db.executemany("DELETE FROM folder WHERE generation=? AND path=?", [(g, p) for g, kind, p, _ in left if kind == "folder"])
+
+
 def _check_backup(source: Path) -> dict:
     if source.exists() and not source.is_file():
         raise Refused(f"{source} is not a regular backup file.")
@@ -1507,6 +1535,7 @@ def restore(source: Path) -> dict:
                 db.execute("BEGIN IMMEDIATE")
                 _fit(db)
                 _keep_erased(db, *_erased(path))
+                _keep_out(db, _left_out(path))
                 gone = [i for i, in db.execute("SELECT id FROM tombstone")]
                 barred = [f"{g} {s}" for g, s in db.execute("SELECT generation, path_sha FROM excluded")]
                 db.execute("COMMIT")
@@ -1924,9 +1953,7 @@ def restore_folder(source: Path) -> dict:
                     _fit(db)
                     _insert_rows(db, rows, text)
                     db.executemany("INSERT OR IGNORE INTO folder VALUES (?, ?)", followed)
-                    if left:
-                        _widen(db, 3)
-                        db.executemany("INSERT OR IGNORE INTO left_out VALUES (?, ?, ?, ?)", left)
+                    _keep_out(db, left)
                     _keep_erased(db, ids, excluded)
                     db.execute("COMMIT")
                 _note_erased([d["id"] for d in rows["deleted"]] +

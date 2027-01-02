@@ -14,11 +14,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import archive, core, delete, doc_comments as comments, doc_history as history, doc_search, docs
+from supervisor import archive, archive_intake, core, delete, doc_comments as comments, doc_history as history, doc_search, docs
 
 
 class Base(unittest.TestCase):
     def setUp(self):
+        archive_intake._next.clear()
         self.base = Path(tempfile.mkdtemp(prefix="shaft-archive-")).resolve()
         self.addCleanup(shutil.rmtree, self.base, True)
         for patch in (mock.patch.object(core, "INSTANCES", self.base / "instances"), mock.patch.object(delete, "SUP_DIR", self.base / "sup"),
@@ -560,7 +561,7 @@ class InstanceTest(Base):
         for _ in range(2):
             archive.sync("wisp")
             self.assertEqual(self.texts(doc), ["a\n", "b\n"])
-        self.assertEqual((archive.ids("wisp"), archive.folders("wisp")), ({}, []))
+        self.assertEqual((archive.ids("wisp"), archive.folders("wisp")), ({}, [""]))      # by itself, and nothing has yet
         self.assertNotEqual(archive.add("wisp", "plan.md"), doc)
         self.assertEqual(self.texts(doc), ["a\n", "b\n"])
 
@@ -611,8 +612,7 @@ class InstanceTest(Base):
         archive.retire("wisp")
         self.assertEqual(self.texts(doc), ["a\n"])
 
-    def test_the_scheduler_gives_no_generation(self):
-        self.doc("a\n")
+    def test_the_scheduler_gives_no_generation_to_one_left_empty(self):
         archive.tick({}, mock.Mock())
         self.assertEqual(archive.generation("wisp"), "")
         self.assertFalse(archive._root().exists())
@@ -632,7 +632,9 @@ class InstanceTest(Base):
     def test_what_a_delete_would_lose_is_told_with_why(self):
         self.doc("a\n")
         self.doc("b\n", "other.md")
-        self.assertEqual(self.lost(), {})                            # nothing of it is in the archive: nothing to say
+        self.assertEqual(self.lost(), {})                            # the delete takes them in
+        archive_intake.leave_out("wisp", "folder", "", True)
+        self.assertEqual(self.lost(), {})                            # left out, and nothing of it is in: nothing to say
         archive.add("wisp", "plan.md")
         self.assertEqual(self.lost(), {"other.md": "is not in the archive"})
         old = archive.token(archive.unsaved("wisp"))
@@ -648,6 +650,7 @@ class InstanceTest(Base):
         doc = archive.add("wisp", "plan.md")
         archive.trash(doc)
         self.assertEqual(self.lost(), {})
+        archive_intake.leave_out("wisp", "folder", "", True)
         self.save("b\n")
         self.doc("c\n", "other.md")
         self.assertEqual(self.lost(), {"plan.md": "is in the archive's trash, without its latest changes",
@@ -723,6 +726,7 @@ class InstanceTest(Base):
         history.observe("wisp", {"new.md": docs.digest("wisp", "new.md")})
         self.save("b\n", "new.md")
         self.assertEqual(self.one(doc)["moved_to"], "new.md")
+        archive_intake.leave_out("wisp", "folder", "", True)
         self.assertIn("moved from plan.md", self.lost()["new.md"])
         archive.moved(doc, "new.md")
         self.assertEqual(self.texts(doc)[-1], "b\n")

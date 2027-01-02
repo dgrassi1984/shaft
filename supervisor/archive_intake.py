@@ -24,12 +24,13 @@ def start() -> None:
     """From here on documents enter by themselves. The grants of the whole archive there are do not cover them: first those
     are marked so, then the archive begins."""
     from . import archive_access
-    with archive._db() as db:
-        if archive.Rules(db, "").auto:
-            return
-    archive_access.keep_to_before()
-    with archive._db(write=True) as db:
-        archive._widen(db, 3)
+    with core.config_lock(archive._root() / "intake"):           # a second one beginning would undo what was confirmed since
+        with archive._db() as db:
+            if archive.Rules(db, "").auto:
+                return
+        archive_access.keep_to_before()
+        with archive._db(write=True) as db:
+            archive._widen(db, 3)
 
 
 def section(db, name: str, gen: str) -> str:
@@ -64,7 +65,7 @@ def _fill(name: str, until: float) -> None:
     if gen.startswith(archive.DETACHED):                         # being deleted
         return
     if gen:
-        _follow(name, gen)
+        _follow(name, gen, until)
     if not (new := archive._new(name, gen, archive.CALM_S, False, True)):
         return
     start()
@@ -77,15 +78,15 @@ def _fill(name: str, until: float) -> None:
         _next[name] = 0.0                                        # there may be more
 
 
-def _follow(name: str, gen: str) -> None:
+def _follow(name: str, gen: str, until: float) -> None:
     """A document whose file the instance moved goes on with it: the same text, in a folder whose documents enter."""
     with archive._db() as db:
         rules = archive.Rules(db, gen)
         if not rules.auto:
             return
         listing = docs.listing(name)
-        places = archive._moves(db, name, gen, listing)
-    calm = {d["path"] for d in listing if time.time() - d["mtime"] >= archive.CALM_S}
+        places = archive._moved_whole(db, name, gen, listing)
+    calm = {d["path"] for d in listing if abs(time.time() - d["mtime"]) >= archive.CALM_S}
     for doc, rel in places.items():
         if rel in calm and rules.why(rel):
             try:
@@ -94,6 +95,8 @@ def _follow(name: str, gen: str) -> None:
                 raise
             except (archive.Refused, docs.Refused, OSError) as e:      # the operator can still say so
                 archive._log(f"archive: {name}/{docs.DIR}/{rel} could not be followed: {e}")
+            if time.monotonic() >= until:
+                break
 
 
 # -- what stays out ---------------------------------------------------------------------------------------------------
@@ -127,18 +130,30 @@ def leave_out(name: str, kind: str, path: str, on: bool, trash: bool = False) ->
 
 
 def refillable(db) -> int:
-    """How many documents would enter again by themselves, as they are, were the archive empty: with their file there, and
-    nothing on them that only the archive has."""
-    from . import doc_lead
-    rows = db.execute("SELECT b.instance, b.generation, b.path FROM document d JOIN binding b ON b.doc=d.id "
+    """How many documents would enter again by themselves, whole, were the archive empty: with nothing on them that only the
+    archive has."""
+    rows = db.execute("SELECT d.id, b.instance, b.generation, b.path FROM document d JOIN binding b ON b.doc=d.id "
                       "JOIN intake i ON i.section=d.section AND i.generation=b.generation WHERE d.trashed IS NULL "
                       "AND NOT EXISTS (SELECT 1 FROM label WHERE doc=d.id) "
                       "AND NOT EXISTS (SELECT 1 FROM link WHERE doc=d.id OR target=d.id)").fetchall()
-    there: dict[str, set[str]] = {}
-    for name, gen in {r[:2] for r in rows}:
-        if archive.generation(name) == gen and (core.INSTANCES / name).is_dir():
-            there[gen] = {d["path"] for d in docs.listing(name)} - set(doc_lead.leading(name))
-    return sum(rel in there.get(gen, ()) for _, gen, rel in rows)
+    return sum(_whole(db, *row) for row in rows)
+
+
+def _whole(db, doc: str, name: str, gen: str, rel: str) -> bool:
+    """Whether the instance still has all of this document: its file, every version and every comment."""
+    from . import doc_history, doc_lead
+    if archive.generation(name) != gen or not archive.Rules(db, gen, True).why(rel):
+        return False
+    try:
+        if docs.digest(name, rel) is None or rel in doc_lead.leading(name) or any(p["doc"] == doc for p in doc_lead.waiting(gen)):
+            return False
+        have = {(v["id"], v["at"]) for v in doc_history.rows(name, rel)}
+        threads = archive._threads(name, rel) or {}
+    except (OSError, ValueError, docs.Refused, core.TooBig):
+        return False
+    return (have.issuperset(db.execute("SELECT legacy, at FROM revision WHERE doc=?", (doc,)))
+            and all(path == rel and tid in threads and archive._posts(body) <= archive._posts(threads[tid])
+                    for tid, path, body in db.execute("SELECT tid, path, body FROM comment WHERE doc=?", (doc,))))
 
 
 # -- how far it is ----------------------------------------------------------------------------------------------------
@@ -176,16 +191,18 @@ def state() -> dict:
         for name in core.instance_names():
             gen = archive.generation(name)
             rules = archive.Rules(db, gen, True)
-            bound = {p for p, in db.execute("SELECT path FROM binding WHERE generation=?", (gen,))}
+            bound = dict(db.execute("SELECT b.path, d.trashed FROM binding b JOIN document d ON d.id=b.doc WHERE b.generation=?", (gen,)))
             listing, told = docs.listing(name), notes.get(gen, {})
             trash = archive._from_trash(db, gen, listing)
             one = {"instance": name, "documents": len(listing), "archived": 0, "waiting": 0, "enters": bool(rules.of("")), "out": []}
             for d in listing:
                 rel, why, text = d["path"], "", None
-                if rel in bound:
+                if rel in bound and not bound[rel]:
                     one["archived"] += 1
                     continue
-                if archive._path_sha(rel) in rules.gone:
+                if rel in bound:
+                    why = "trash"
+                elif archive._path_sha(rel) in rules.gone:
                     why = "deleted"
                 elif not rules.why(rel):
                     why = "left_out"
