@@ -778,13 +778,15 @@ class NotTaken(docs.Refused):
 MAX_ASKED = 20     # texts of one other instance that wait here at most
 
 
-def contribute(name: str, rel: str, doc: str, data: bytes, base: str, n: int | None, by: str, level) -> str:
+def contribute(name: str, owner: str, rel: str, doc: str, data: bytes, base: str, n: int | None, by: str, level) -> str:
     """What another instance, `by`, makes of a version that it was given (`base`, its digest, and `n`, its number in the
     history kept now): "written", "merged" with what was written since, "same", or it "waits" for the operator. `level()`:
     what it may do, asked again where neither the document nor its section can change any more."""
     if why := _unfit(data):
         raise NotTaken(f"this cannot be a version: {WHY[why]}")
     with _state(name) as (gen, state):
+        if gen != owner:
+            raise NotTaken("the instance that wrote this document was deleted: it takes no changes")
         may = level()
         leads = rel in state and state[rel]["doc"] == doc
         with doc_history.lock(name, rel) if leads else nullcontext():
@@ -807,7 +809,8 @@ def contribute(name: str, rel: str, doc: str, data: bytes, base: str, n: int | N
                 if not any((p["doc"], p["sha"]) == (doc, docs.sha(data)) for p in mine):
                     propose(name, gen, rel, doc, data, base, sha, why, by=by)
                 return "waits"
-            doc_history.record_all(name, rel, [(text, docs.sha(text), by)], ({"apart": True},))
+            doc_history.record_all(name, rel, [(data, docs.sha(data), by), (text, docs.sha(text), by)],
+                                   ({"apart": True, **({} if text == data else {"alone": True})}, {"apart": True}))
             _catch_up(name, gen, state, rel)
         doc_history.follow_comments(name, rel)
         archive.take(name, rel)

@@ -6,6 +6,7 @@ An instance's own files stay its own wherever their documents are put (keeps_fil
 own only through a grant, as any other."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import hmac
 import json
@@ -78,10 +79,11 @@ def change_access(name: str, section: str, level: str | None) -> None:
     core.instance_root(name)
     if level is not None and level not in LEVELS:
         raise archive.Refused(f"access is one of: {', '.join(LEVELS)}")
-    if level is not None and section != ALL:
-        _section(section)
     gen = archive._need_generation(name) if level else archive.generation(name)
-    with core._grant_lock(name, "archive"):
+    with core._grant_lock(name, "archive"), archive._held(fcntl.LOCK_SH) if level else nullcontext():
+        # Held: never given for one archive while a backup takes its place
+        if level and section != ALL:
+            _section(section)
         held = rights(name)
         was = core.archive_grants(name)
         # Those of another archive or an earlier instance of this name go with the first change
@@ -330,6 +332,12 @@ def _edited(text: str, edits) -> str:
     return text
 
 
+def _may_change(held: dict[str, str], section: str) -> str:
+    if (level := _level(held, section)) not in ("propose", "write"):
+        raise NotVisible("You may read this document, not change it.")
+    return level
+
+
 def save(name: str, doc, version, edits) -> str:
     """Edits to the version the instance was given. They become the document's next version, brought together with what was
     written since, or wait for the operator."""
@@ -337,10 +345,7 @@ def save(name: str, doc, version, edits) -> str:
     with _reading(name) as held:
         with archive._db() as db:
             _, title, section, _, owner, gen, rel = _one(db, held, doc)
-            if _level(held, section) not in ("propose", "write"):
-                raise NotVisible("You may read this document, not change it.")
-            if archive.generation(owner) != gen:
-                raise archive.Refused("the instance that wrote this document was deleted: it takes no changes")
+            _may_change(held, section)
             epoch, = db.execute("SELECT epoch FROM binding WHERE doc=?", (doc,)).fetchone()
             mine = archive.generation(name)
             base = next(((n, sha, legacy if e == epoch else None) for n, sha, legacy, e in db.execute(
@@ -354,9 +359,9 @@ def save(name: str, doc, version, edits) -> str:
         def level() -> str:
             """Again, where nothing can move the document any more."""
             with archive._db() as db:
-                return _level(held, _one(db, held, doc)[2])
+                return _may_change(held, _one(db, held, doc)[2])
         try:
-            done = doc_lead.contribute(owner, rel, doc, data, base[1], base[2], name, level)
+            done = doc_lead.contribute(owner, gen, rel, doc, data, base[1], base[2], name, level)
         except doc_lead.NotTaken:
             raise
         except (docs.Refused, archive.Refused) as e:            # may name the file, which is its instance's

@@ -683,8 +683,9 @@ def retire(name: str, agreed: str = "") -> None:
     _attach(name)
     if not (gen := generation(name)):
         return
-    if (core.INSTANCES / name).is_dir():
-        from . import doc_lead
+    from . import doc_lead
+    there, waited = (core.INSTANCES / name).is_dir(), {}
+    if there:
         waited = _waiting(gen, bound(gen))
         doc_lead.end_all(name)
         failed: dict[str, str] = {}
@@ -708,13 +709,15 @@ def retire(name: str, agreed: str = "") -> None:
         for rel, e in failed.items():
             if rel not in given_up:
                 raise Refused(f"{docs.DIR}/{rel} could not be copied to the archive: {e}")
-        # A text found just now was in no list, also where its document was
-        new = {rel for rel, ids in _waiting(gen, bound(gen)).items() if set(ids) - set(waited.get(rel, ()))}
-        left = unsaved(name)
-        if any(d["path"] not in given_up or d["path"] in new for d in left):
-            raise Unsaved(name, left)
-    with _intake():
-        _write_generation(name, DETACHED + gen)                  # nothing of it leads from here (generation)
+    with doc_lead._state(name):                                  # no text of another instance comes in between
+        if there:
+            # A text found just now was in no list, also where its document was
+            new = {rel for rel, ids in _waiting(gen, bound(gen)).items() if set(ids) - set(waited.get(rel, ()))}
+            left = unsaved(name)
+            if any(d["path"] not in given_up or d["path"] in new for d in left):
+                raise Unsaved(name, left)
+        with _intake():
+            _write_generation(name, DETACHED + gen)              # nothing of it leads from here (generation)
 
 
 # -- the operator's verbs ---------------------------------------------------------------------------------------------

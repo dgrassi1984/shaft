@@ -115,6 +115,20 @@ class GrantTest(AccessTest):
         self.assertEqual(aa.rights("moth"), {})
         self.assertEqual(self.call("read", id=self.id), HIDDEN)
 
+    def test_no_grant_is_given_while_a_backup_takes_the_archives_place(self):
+        backup, refused = archive.backup(), []
+        real = aa.forget_grants
+
+        def give():
+            real()
+            for section in (aa.ALL, self.sec):
+                worker = threading.Thread(target=lambda: (self.assertRaises(archive.Refused, self.grant, "read", section), refused.append(1)))
+                worker.start()
+                worker.join(20)
+        with mock.patch.object(aa, "forget_grants", give):
+            archive.restore(backup)
+        self.assertEqual((len(refused), aa.rights("moth")), (2, {}))
+
     def test_grants_unclear_in_any_way_give_nothing(self):
         self.grant()
         [row] = core.archive_grants("moth")
@@ -329,6 +343,42 @@ class SaveTest(AccessTest):
         with mock.patch.object(doc_lead, "contribute", late):
             self.assertEqual(self.change(version=mark), HIDDEN)
         self.assertEqual((self.text(), self.waiting()), (TEXT, []))
+
+    def test_a_document_moved_where_it_may_only_be_read_during_a_save_gets_no_text(self):
+        self.lead()
+        self.grant("write")
+        there = aa.create_section("There")
+        self.grant("read", there)
+        mark, real = self.version(), doc_lead.contribute
+
+        def late(*args):
+            aa.move(self.id, there, aa.move_preview(self.id, there)["token"])
+            return real(*args)
+        with mock.patch.object(doc_lead, "contribute", late):
+            self.assertIn("not change it", self.change(version=mark)["error"])
+        self.assertEqual((self.text(), self.waiting()), (TEXT, []))
+
+    def test_a_document_of_a_deleted_instance_is_read_and_takes_no_change(self):
+        self.lead()
+        self.grant("write")
+        mark, real = self.version(), doc_lead.contribute
+
+        def late(*args):
+            archive.retire("wisp")
+            return real(*args)
+        with mock.patch.object(doc_lead, "contribute", late):
+            self.assertIn("was deleted", self.change(version=mark)["error"])
+        shutil.rmtree(core.INSTANCES / "wisp")
+        self.assertIn("was deleted", self.change(version=mark)["error"])
+        self.assertIn(TEXT, self.ok("read", id=self.id))
+
+    def test_what_it_wrote_is_kept_beside_what_became_of_it(self):
+        self.lead()
+        self.grant("write")
+        mark = self.version()
+        self.save("ONE\n\ntwo\n\nthree\n")
+        self.change(version=mark)
+        self.assertEqual(self.texts(self.id)[-2:], ["one\n\nTWO\n\nthree\n", "ONE\n\nTWO\n\nthree\n"])
 
     def test_taking_access_back_waits_for_the_save_and_then_holds(self):
         self.lead()
