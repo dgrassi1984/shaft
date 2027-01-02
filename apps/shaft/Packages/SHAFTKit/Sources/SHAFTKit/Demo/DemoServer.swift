@@ -2379,6 +2379,7 @@ private final class DemoState: @unchecked Sendable {
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
                 }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON(),
                    "sidebar_pins": sidebarPinsJSON(), "waiting": waitingCountsJSON(),
+                   "archive": true,
                    "reminders": ["due": carReminderFiredAt == nil ? 0 : 1, "open": carReminderFiredAt == nil ? 2 : 3,
                                  "undated_open": carReminderFiredAt == nil ? 2 : 1, "enabled": true],
                    "meetings": ["processing": 0, "unfiled": demoMeetingAccount == nil ? 1 : 0,

@@ -9,18 +9,131 @@ enum ArchiveRoute: Hashable {
     case citation(String)
 }
 
+/// How a page of the archive shows another one where there is no navigation stack of the archive's own: beside the list
+/// (`.pane`), or over a phone's page (`.stack`). Nil in a sheet, whose stack does it.
+struct ArchivePages {
+    let follow: (ArchiveRoute) -> Void
+    /// The page draws its title and actions itself, the window's bar being the list's.
+    var bar = false
+    /// Back to the page this one was opened from.
+    var back: (() -> Void)? = nil
+    /// Take the page away: its document was deleted for good. Nil where the system's `dismiss` does.
+    var leave: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    @Entry var archivePages: ArchivePages? = nil
+}
+
+/// A link to a page of the archive.
+struct ArchivePageLink<Title: View>: View {
+    let route: ArchiveRoute
+    @ViewBuilder let title: () -> Title
+    @Environment(\.archivePages) private var pages
+
+    var body: some View {
+        if let pages {
+            Button { pages.follow(route) } label: { title().contentShape(Rectangle()) }
+                .buttonStyle(.borderless)
+                .foregroundStyle(Color.brand)
+        } else {
+            NavigationLink(value: route, label: title)
+        }
+    }
+}
+
+/// A document or a citation, by its route, with what opens the next one.
+struct ArchivePage: View {
+    let route: ArchiveRoute
+    let client: APIClient
+    let open: (SidebarPin) -> Void
+    let changed: @MainActor () async -> Void
+    var closeArchive: (() -> Void)? = nil
+    var canShare: Bool? = nil
+    var listed: ArchivedDocument? = nil
+
+    var body: some View {
+        switch route {
+        case .document(let id):
+            ArchivedDocumentView(id: id, client: client, open: open, changed: changed,
+                                 closeArchive: closeArchive, canShare: canShare, listed: listed)
+        case .citation(let link):
+            ArchiveCitationView(link: link, client: client)
+        }
+    }
+}
+
+/// A phone's page: what its links open is pushed over it, as deep as they go.
+struct ArchivePushes<Next: View>: ViewModifier {
+    @ViewBuilder let next: (ArchiveRoute) -> Next
+    @State private var pushed: ArchiveRoute?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.archivePages, ArchivePages(follow: { pushed = $0 }))
+            .navigationDestination(item: $pushed, destination: next)
+    }
+}
+
+struct ArchivePushedPage: View {
+    let page: ArchivePage
+
+    var body: some View {
+        page.modifier(ArchivePushes { route in
+            ArchivePushedPage(page: ArchivePage(route: route, client: page.client, open: page.open,
+                                                changed: page.changed, canShare: page.canShare))
+        })
+    }
+}
+
+/// A page's title and actions: in the bar of its stack, or at its own top beside the list.
+struct ArchivePageTitle<Actions: View>: ViewModifier {
+    let title: String
+    @ViewBuilder let actions: () -> Actions
+    @Environment(\.archivePages) private var pages
+
+    func body(content: Content) -> some View {
+        if let pages, pages.bar {
+            VStack(spacing: 0) {
+                HStack(spacing: Design.Space.s12) {
+                    if let back = pages.back {
+                        Button(action: back) {
+                            Label { Text("Back", tableName: "DocumentArchive") } icon: { Image(systemName: "chevron.backward") }
+                        }
+                    }
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(Color.textPrimary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                    actions()
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .menuStyle(.borderlessButton)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, Design.Space.s12)
+                .frame(minHeight: 40)
+                Divider()
+                content
+            }
+            .background(Color.canvas)
+        } else {
+            content
+                .navigationTitle(title)
+                .toolbar { ToolbarItem(placement: .primaryAction) { actions() } }
+        }
+    }
+}
+
 extension View {
     func archiveDestinations(client: APIClient, open: @escaping (SidebarPin) -> Void,
                              changed: @escaping @MainActor () async -> Void,
                              closeArchive: (() -> Void)? = nil, canShare: Bool? = nil) -> some View {
         navigationDestination(for: ArchiveRoute.self) { route in
-            switch route {
-            case .document(let id):
-                ArchivedDocumentView(id: id, client: client, open: open, changed: changed,
-                                     closeArchive: closeArchive, canShare: canShare)
-            case .citation(let link):
-                ArchiveCitationView(link: link, client: client)
-            }
+            ArchivePage(route: route, client: client, open: open, changed: changed,
+                        closeArchive: closeArchive, canShare: canShare)
         }
     }
 }
@@ -97,6 +210,9 @@ struct ArchiveLinkPicker: View {
             }
             .disabled(saving)
             .navigationTitle(request.title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Text("Cancel", tableName: "DocumentArchive") }.disabled(saving)
@@ -182,9 +298,9 @@ struct ArchiveLinksBlock: View {
                             if link.deleted {
                                 title(link).foregroundStyle(Color.textSecondary)
                             } else if link.kind == "cites" {
-                                NavigationLink(value: ArchiveRoute.citation(link.id)) { title(link) }
+                                ArchivePageLink(route: .citation(link.id)) { title(link) }
                             } else {
-                                NavigationLink(value: ArchiveRoute.document(link.document)) { title(link) }
+                                ArchivePageLink(route: .document(link.document)) { title(link) }
                             }
                             Spacer(minLength: Design.Space.s8)
                             Button { remove(link.id) } label: { Image(systemName: "minus.circle") }
@@ -233,10 +349,10 @@ private struct ArchiveCitationView: View {
                                     .background(Color.passage)
                             }
                             location(citation.now)
-                            NavigationLink(value: ArchiveRoute.document(citation.document.id)) {
+                            ArchivePageLink(route: .document(citation.document.id)) {
                                 Text("Open Current Document", tableName: "DocumentArchive")
                             }
-                            NavigationLink(value: ArchiveRoute.document(citation.from.id)) {
+                            ArchivePageLink(route: .document(citation.from.id)) {
                                 Text("Cited in \(citation.from.title)", tableName: "DocumentArchive")
                             }
                             Divider()
@@ -261,7 +377,7 @@ private struct ArchiveCitationView: View {
             }
         }
         .background(Color.canvas)
-        .navigationTitle(citation?.document.title ?? String(localized: "Citation", table: "DocumentArchive"))
+        .modifier(ArchivePageTitle(title: citation?.document.title ?? String(localized: "Citation", table: "DocumentArchive")) {})
         .task { await load() }
     }
 

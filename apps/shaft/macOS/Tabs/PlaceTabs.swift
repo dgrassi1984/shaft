@@ -5,7 +5,8 @@ extension SidebarPlace {
     /// The sections that can have a tab, by the name kept for them.
     private static let named: [(name: String, place: SidebarPlace)] = [
         ("unread", .unread), ("work", .work), ("approvals", .approvals), ("contacts", .contacts),
-        ("calendar", .calendar), ("artifacts", .artifacts), ("reminders", .reminders), ("meetings", .meetings),
+        ("calendar", .calendar), ("artifacts", .artifacts), ("archive", .archive),
+        ("reminders", .reminders), ("meetings", .meetings),
     ]
 
     init?(tabName: String) {
@@ -30,6 +31,7 @@ extension SidebarPlace {
         case .unread: String(localized: "Unread")
         case .calendar: String(localized: "Calendar")
         case .artifacts: String(localized: "Artifacts")
+        case .archive: String(localized: "Archive", table: "DocumentArchive")
         }
     }
 
@@ -45,6 +47,7 @@ extension SidebarPlace {
         case .unread: "tray"
         case .calendar: "calendar"
         case .artifacts: "square.on.square"
+        case .archive: "archivebox"
         }
     }
 }

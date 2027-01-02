@@ -221,6 +221,16 @@
         }
       }
     },
+    "Back": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Indietro"
+          }
+        }
+      }
+    },
     "Backups and the downloaded archive leave out waiting texts.": {
       "localizations": {
         "it": {
@@ -237,6 +247,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Annulla"
+          }
+        }
+      }
+    },
+    "Choose a document from the list.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scegli un documento dall’elenco."
           }
         }
       }
@@ -677,6 +697,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "I nuovi documenti in questa cartella saranno visibili da subito a %@."
+          }
+        }
+      }
+    },
+    "No Document Selected": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun documento scelto"
           }
         }
       }

@@ -359,6 +359,8 @@ struct ChatsLayout: View {
             leaveSwitcher(for: .calendar)
         }, artifacts: {
             leaveSwitcher(for: .artifacts)
+        }, archive: {
+            leaveSwitcher(for: .archive)
         }, reminders: {
             leaveSwitcher(for: .reminders)
         }, openArtifact: { pin in
@@ -404,6 +406,7 @@ struct ChatsLayout: View {
                           contacts: { show(.contacts) },
                           calendar: { show(.calendar) },
                           artifacts: { show(.artifacts) },
+                          archive: { show(.archive) },
                           reminders: { show(.reminders) },
                           place: place,
                           recordingSince: recorder.started,
@@ -521,6 +524,7 @@ struct ChatsLayout: View {
         case .unread: unreadScreen
         case .calendar: calendarScreen
         case .artifacts: artifactsScreen
+        case .archive: archiveScreen(.pane)
         case .page(let pin): pinnedPage(pin)
         }
     }
@@ -599,7 +603,14 @@ struct ChatsLayout: View {
     }
 
     private var artifactsScreen: some View {
-        ArtifactsScreen(client: store.client, open: { show(.page($0)) })
+        ArtifactsScreen(client: store.client, open: { show(.page($0)) }, archive: { show(.archive) })
+            .environment(store)
+            .modifier(RecordingInset(recorder: recorder, place: $place))
+    }
+
+    private func archiveScreen(_ layout: ArchiveLayout) -> some View {
+        DocumentArchiveScreen(client: store.client, layout: layout, open: { show(.page($0)) })
+            .id(ObjectIdentifier(store.client))
             .environment(store)
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }
@@ -644,6 +655,7 @@ struct ChatsLayout: View {
         case .place(.contacts): contactsScreen()
         case .place(.calendar): calendarScreen
         case .place(.artifacts): artifactsScreen
+        case .place(.archive): archiveScreen(.stack)
         case .place(.reminders): remindersScreen
         case .place(.page(let pin)): pinnedPage(pin)
         }
@@ -672,6 +684,7 @@ struct ChatsLayout: View {
         case .unread: "unread"
         case .calendar: "calendar"
         case .artifacts: "artifacts"
+        case .archive: "archive"
         case .page: "page"
         }
         UXLog.shared.record(.control, "place", ["kind": .word(name)])

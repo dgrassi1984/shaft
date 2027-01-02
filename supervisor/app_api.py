@@ -377,7 +377,7 @@ def _instances(req: Request) -> Response:
                           "badge": sum(unread.values()), "pins": order.artifact_pins(side), "sidebar_pins": side,
                           "reminders": {**reminders.counts(), "enabled": reminders_enabled},
                           "meetings": meeting_counts, "approvals": calendar_proposals.counts(),
-                          "waiting": waiting.count_items(waiting_items)})
+                          "waiting": waiting.count_items(waiting_items), "archive": True})
 
 
 def _etagged(req: Request, data: dict) -> Response:

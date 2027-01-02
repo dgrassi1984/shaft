@@ -45,6 +45,8 @@ public struct InstancesResponse: Codable, Sendable, Equatable {
     public var meetings: MeetingCounts? = nil
     /// The Waiting for you row's counts; nil from a server before it.
     public var waiting: WaitingCounts? = nil
+    /// Whether the server has the document archive; nil from a server before its sidebar row.
+    public var archive: Bool? = nil
 }
 
 /// An artifact (§10.9) or a document (§10.5.2) pinned to the sidebar: one list for every device, as the server keeps

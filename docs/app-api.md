@@ -230,6 +230,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `waiting` | object | `{count, by_instance}` for the Work badge from [Waiting for you](#241-waiting-for-you). Counts items instances wait on, including those from individually paused instances. Reminders and meetings have separate counts. |
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled, waiting}`. `processing` counts meetings queued for or in transcription. `unfiled` counts ready meetings without an account. `waiting` counts ready meetings that need an account or voices named (§24.1). The apps mark the Meetings row with a spinner and the waiting count. |
+  | `archive` | bool | true: the server has the document archive (§10.15), and the sidebar shows its row (absent from an older server) |
 
   The entries of `sidebar_pins` are `{"kind": "artifact", "instance", "slug", "title", "version", "changed"}` or
   `{"kind": "document", "instance", "path", "title", "version", "changed"}` (a document's title is the operator's name, else its file

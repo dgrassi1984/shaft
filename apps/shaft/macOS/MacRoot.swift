@@ -355,6 +355,7 @@ struct MacChats: View {
                           contacts: { state.choose(.contacts) },
                           calendar: { state.choose(.calendar) },
                           artifacts: { state.choose(.artifacts) },
+                          archive: { state.choose(.archive) },
                           reminders: { state.choose(.reminders) }, place: state.sidebarPlace,
                           recordingSince: recorder.recordingStarted,
                           meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { state.openPage($0) },
@@ -579,7 +580,12 @@ struct MacChats: View {
                            }, recording: recorder.starting || recorder.isRecording)
                 .environment(store)
         case .artifacts:
-            ArtifactsScreen(client: store.client, open: { state.openPage($0) }).environment(store)
+            ArtifactsScreen(client: store.client, open: { state.openPage($0) }, archive: { state.reveal(.archive) })
+                .environment(store)
+        case .archive:
+            DocumentArchiveScreen(client: store.client, layout: .pane, open: { state.openPage($0) })
+                .id(ObjectIdentifier(store.client))
+                .environment(store)
         case .approvals:
             ApprovalsScreen(client: store.client).environment(store)
         case .work:

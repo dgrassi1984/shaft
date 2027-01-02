@@ -13,6 +13,7 @@ enum SidebarPlace: Hashable {
     case unread
     case calendar
     case artifacts
+    case archive
     /// An artifact or a document over the whole pane, with what its pop out offers (a pinned row, a link in one).
     case page(SidebarPin)
 }

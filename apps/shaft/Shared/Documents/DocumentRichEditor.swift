@@ -392,6 +392,10 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
         configuration.websiteDataStore = .nonPersistent()
         bridge.find.install(in: configuration)
         #if os(iOS)
+        if embedsInPage {
+            configuration.userContentController.addUserScript(WKUserScript(source: Self.embedded, injectionTime: .atDocumentEnd,
+                                                                           forMainFrameOnly: true))
+        }
         let view: WKWebView = CommentMenuWebView(frame: .zero, configuration: configuration)
         #else
         let view = WKWebView(frame: .zero, configuration: configuration)
@@ -425,6 +429,13 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
     #else
     private static let linkModifiers = ""
     #endif
+
+    /// Inside another page the text has that page's color and margins, not its own.
+    private static let embedded = """
+    const style = document.createElement('style');
+    style.textContent = 'html, body, .shaft-editor { background: transparent !important; } .shaft-editor .ProseMirror { max-width: none; min-height: 0; padding: 0; }';
+    document.head.append(style);
+    """
 
     private static let links = """
     document.addEventListener('click', event => {
