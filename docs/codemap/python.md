@@ -39,8 +39,6 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/archive_access.py` | `NotVisible`, `CannotUse`, `Stale` | `forget_grants`, `rights`, `keep_to_before`, `change_access`, `readers`, `everyone`, `may_read`, `access`, `sees_new`, `sections`, `create_section`, `rename_section`, `delete_section`, `keeps_file`, `move_preview`, `move`, `find`, `read`, `save`, `label`, `link` |
 | `supervisor/archive_folder.py` | `Invalid` | `excluded`, `labelled`, `sorted_as`, `linked`, `write`, `readable`, `read` |
 | `supervisor/archive_intake.py` | `Gone` | `start`, `section`, `fill`, `outside`, `known`, `leave_out`, `refillable`, `state` |
-| `supervisor/archive_intake.py` | `Gone` | `start`, `section`, `fill`, `outside`, `known`, `leave_out`, `refillable`, `state` |
-| `supervisor/archive_intake.py` | `Gone` | `start`, `section`, `fill`, `outside`, `known`, `leave_out`, `refillable`, `state` |
 | `supervisor/archive_sort.py` | `Wait`, `Late` | `rows`, `tick`, `run`, `run_within`, `shown`, `set_working`, `state` |
 | `supervisor/artifacts.py` | `Refused`, `Missing`, `Invalid`, `KindChanged` | `slug`, `word_name`, `word_data`, `summary`, `delete`, `clean_title`, `rename`, `listing`, `snapshot`, `changed`, `page`, `create`, `create_word`, `state_revision`, `state`, `state_digest`, `widget`, `set_widget`, `set_state` |
 | `supervisor/attention.py` | — | `touches`, `terms`, `matches`, `score`, `section`, `report` |

@@ -489,7 +489,7 @@ not use up what the instances think with: one call of up to eight documents ever
 (`PAUSE_S`), whichever instance it is for, which makes at most 144 a day. On a machine of the operator's it is two documents
 every two and a half minutes. It waits while a plan's allowance is more than half used and ahead of the time gone by, stops
 at a number of dollars a day for each instance (`SHAFT_ARCHIVE_SORT_USD`, where a paid call of unknown cost counts as
-`GUESS_USD`) and at the instance's own daily limit, which what it spends here counts towards, and never
+`cloudllm.GUESS_USD`) and at the instance's own daily limit, which what it spends here counts towards, and never
 takes a local or self-hosted model while an instance thinks on it. Its use is recorded as `<name>@archive`. A document that changed is sorted again after a week.
 
 The operator's hand wins. A kind of label they touched on a document is never written there again by itself, a topic they
