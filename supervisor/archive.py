@@ -14,6 +14,7 @@ Every night the file is copied to archive/backups/, and a copy counts only after
 """
 from __future__ import annotations
 
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -21,14 +22,17 @@ import os
 import secrets
 import shutil
 import sqlite3
+import stat
 import sys
 import time
+import unicodedata
 import zlib
 from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import core, docs
+from . import archive_folder, core, docs
+from .archive_folder import _readable
 
 SCHEMA = 1
 DAILY, WEEKLY = 7, 4               # backups kept: the last of each of 7 days, and of each of 4 weeks
@@ -1071,19 +1075,6 @@ def backup_state() -> dict:
     return {"at": at and at.astimezone(timezone.utc).isoformat(timespec="seconds"), "kept": len(kept), "bytes": size}
 
 
-def _readable(body: str) -> bool:
-    """Whether a thread has what the apps and the web need to show it."""
-    try:
-        t = json.loads(body)
-        for when in (t["created"], *(p["ts"] for p in t["posts"])):
-            datetime.fromisoformat(when)
-        return ((t["anchor"] is None or isinstance(t["anchor"], dict))
-                and all(isinstance(t[k], str) for k in ("doc", "by", "state", "sha"))
-                and all(isinstance(p[k], str) for p in t["posts"] for k in ("pid", "by", "text")))
-    except (ValueError, KeyError, TypeError):
-        return False
-
-
 def verify(path: Path) -> dict:
     """Read all of an archive file back: {"documents", "versions", "comments"}, or Refused with what is wrong."""
     try:
@@ -1132,8 +1123,16 @@ def _sync_folder(path: Path) -> None:
         os.close(fd)
 
 
+def _new_part(path: Path) -> None:
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+
+
 def _copy_db(path: Path, to: Path) -> None:
-    os.close(os.open(to, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+    _new_part(to)
     with closing(_open(path)) as db, closing(sqlite3.connect(to)) as out:
         db.backup(out)
 
@@ -1185,7 +1184,8 @@ def _before() -> Path:
 def _clear_parts() -> None:
     """Copies left by a restore that was killed. Its caller holds the archive, so none is being made."""
     for left in _root().glob(".part-*"):
-        left.unlink(missing_ok=True)
+        if not left.name.startswith(".part-export-"):
+            left.unlink(missing_ok=True)
 
 
 def _erased(path: Path) -> tuple[set[str], set[tuple[str, str]]]:
@@ -1203,59 +1203,308 @@ def _erased(path: Path) -> tuple[set[str], set[tuple[str, str]]]:
         return ids, {(l[1], l[2]) for l in lines if len(l) == 3}
 
 
+def _check_backup(source: Path) -> dict:
+    if source.exists() and not source.is_file():
+        raise Refused(f"{source} is not a regular backup file.")
+    return verify(source)
+
+
 def restore(source: Path) -> dict:
     """Put a backup in the archive's place, without what was deleted for good since. What was there goes to
     archive/before/, for as long as a backup is kept; the documents then take in again what their files' histories still
     have."""
     source = Path(source)
-    verify(source)
+    if source.is_dir():
+        return restore_folder(source)
+    _check_backup(source)
     with _held(fcntl.LOCK_EX):
         _clear_parts()
         part = _root() / f".part-{secrets.token_hex(6)}"
         try:
             shutil.copyfile(source, part)
             part.chmod(0o600)
-            path, journal = _path(), _path().with_name(_path().name + "-journal")
+            path = _path()
             if path.exists():
                 _set_mark()
                 with suppress(sqlite3.Error, Unavailable), closing(_open(path)) as db:
-                    db.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()      # an interrupted write is undone first
-            ids, excluded = _erased(path)
+                    db.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()      # undo an interrupted write first
             with closing(_open(part)) as db:
                 db.execute("BEGIN IMMEDIATE")
-                for doc, gen, rel in db.execute("SELECT doc, generation, path FROM binding").fetchall():
-                    if doc in ids:
-                        _erase(db, doc, gen, rel)
-                db.executemany("INSERT OR IGNORE INTO tombstone VALUES (?, ?)", [(doc, _now()) for doc in sorted(ids)])
-                db.executemany("INSERT OR IGNORE INTO excluded VALUES (?, ?)", sorted(excluded))
+                _keep_erased(db, *_erased(path))
                 db.execute("COMMIT")
-            counts = verify(part)
-            _sync_file(part)
-            if path.exists():
-                aside = _before() / f"restore-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
-                aside.mkdir(mode=0o700, parents=True)
-                if journal.exists():
-                    os.link(journal, aside / journal.name)
-                os.link(path, aside / path.name)
-                for folder in (aside, aside.parent, _root()):
-                    _sync_folder(folder)
-                # Stopped from here on, the archive is plainly missing: never the old file without its journal, nor
-                # the new one with it
-                path.unlink()
-                _sync_folder(_root())
-            journal.unlink(missing_ok=True)
-            _sync_folder(_root())
-            os.replace(part, path)
-            _mark().touch(mode=0o600)
-            _sync_folder(_root())
+            counts = _swap(part)
         except sqlite3.Error as e:
             raise Unavailable(f"the backup could not be prepared: {e}") from e
         finally:
-            for suffix in ("", "-journal"):
-                part.with_name(part.name + suffix).unlink(missing_ok=True)
+            _remove_part(part)
+    _restored(source)
+    return counts
+
+
+def _keep_erased(db, ids: set[str], excluded: set[tuple[str, str]]) -> None:
+    for doc, gen, rel in db.execute("SELECT doc, generation, path FROM binding").fetchall():
+        if doc in ids:
+            _erase(db, doc, gen, rel)
+    db.executemany("INSERT OR IGNORE INTO tombstone VALUES (?, ?)", [(doc, _now()) for doc in sorted(ids)])
+    db.executemany("INSERT OR IGNORE INTO excluded VALUES (?, ?)", sorted(excluded))
+
+
+def _remove_part(part: Path) -> None:
+    for suffix in ("", "-journal"):
+        part.with_name(part.name + suffix).unlink(missing_ok=True)
+
+
+def _restored(source: Path) -> None:
     _taken.clear()
     _comments.clear()
     _log(f"archive put back from {source.name}")
+
+
+def _swap(part: Path) -> dict:
+    counts = verify(part)
+    _sync_file(part)
+    path, journal = _path(), _path().with_name(_path().name + "-journal")
+    _set_mark()
+    if path.exists():
+        aside = _before() / f"restore-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
+        aside.mkdir(mode=0o700, parents=True)
+        if journal.exists():
+            os.link(journal, aside / journal.name)
+        os.link(path, aside / path.name)
+        for folder in (aside, aside.parent, _root()):
+            _sync_folder(folder)
+        # With the old file gone, a stop leaves a missing archive. Its journal must go before the new file lands.
+        path.unlink()
+        _sync_folder(_root())
+    journal.unlink(missing_ok=True)
+    _sync_folder(_root())
+    os.replace(part, path)
+    _sync_folder(_root())
+    return counts
+
+
+# -- portable folders -------------------------------------------------------------------------------------------------
+def _export_destination(folder: Path) -> Path:
+    folder = Path(folder).expanduser()
+    if os.path.lexists(folder):
+        raise Refused(f"{folder} already exists.")
+    if not folder.parent.is_dir():
+        raise Refused(f"{folder.parent} must be an existing folder.")
+    resolved = folder.resolve()
+    parents = [parent.stat() for parent in resolved.parents]
+
+    def inside(root):
+        root = root.resolve()
+        if resolved.is_relative_to(root):
+            return True
+        try:
+            st = root.stat()
+        except FileNotFoundError:
+            # A grant may name a vanished folder that this export would recreate on a case-insensitive disk.
+            names = [unicodedata.normalize("NFC", str(p)).casefold() for p in (resolved, root)]
+            return names[0] == names[1]
+        return any(os.path.samestat(st, parent) for parent in parents)
+
+    for root in (core.INSTANCES, core.SUP_DIR):
+        if inside(root):
+            raise Refused(f"{folder} is inside {root}, where the archive cannot be exported.")
+    for name in core.instance_names():
+        for shared in core.shared_folders(name).values():
+            if inside(shared):
+                raise Refused(f"{folder} is inside a folder shared with {name}.")
+    return resolved
+
+
+@contextmanager
+def _export_snapshot():
+    if not _started():
+        with _nothing() as db:
+            yield db
+        return
+    part = _root() / f".part-export-{secrets.token_hex(8)}"
+    try:
+        with _held(fcntl.LOCK_SH):
+            if not _filled():
+                raise Unavailable("the archive's file is gone or empty; put a backup back first.")
+            _copy_db(_path(), part)
+        verify(part)
+        with closing(sqlite3.connect(f"{part.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            yield db
+    finally:
+        _remove_part(part)
+
+
+def _export_rows(db) -> dict:
+    db.row_factory = sqlite3.Row
+
+    def rows(table, order):
+        return [dict(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY {order}")]
+
+    documents = {d["id"]: dict(d, revisions=[], comments=[]) for d in rows("document", "id")}
+    for b in rows("binding", "doc"):
+        documents[b["doc"]]["binding"] = b
+    for c in rows("comment", "doc, tid, path"):
+        documents[c["doc"]]["comments"].append(c)
+    for row in db.execute("SELECT r.*, b.bytes AS size FROM revision r LEFT JOIN blob b ON r.sha=b.sha "
+                          "ORDER BY r.doc, r.n"):
+        rev = dict(row)
+        documents[rev["doc"]]["revisions"].append(dict(rev, file=archive_folder._history(rev)))
+    return dict(format=archive_folder.FORMAT, version=archive_folder.VERSION, exported=_now(),
+                sections=rows("section", "id"), documents=list(documents.values()),
+                folders=rows("folder", "generation, path"),
+                excluded_paths=rows("excluded", "generation, path_sha"), deleted=rows("tombstone", "id"))
+
+
+def _publish_export(part: Path, folder: Path) -> None:
+    # Darwin's exclusive rename checks and publishes in one operation, even when the new destination is empty.
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    owned = part.stat()
+    if rename(os.fsencode(part), os.fsencode(folder), 0x4):       # RENAME_EXCL
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(folder))
+    try:
+        _sync_folder(folder.parent)
+    except OSError:
+        with suppress(OSError):
+            if os.path.samestat(owned, folder.lstat()):
+                os.rename(folder, part)
+        raise
+
+
+def export(folder: Path) -> dict:
+    """Take a consistent copy of the archive and publish it as a checked folder."""
+    try:
+        folder = _export_destination(folder)
+        stem = os.fsencode(folder.name)[:220].decode(errors="ignore")
+        part = folder.with_name(f".{stem}.part-{secrets.token_hex(8)}")
+        archive_folder._mkdir(part)
+        try:
+            with _export_snapshot() as db:
+                archive_folder.write(part, _export_rows(db), lambda sha: _blob(db, sha))
+            counts = check_folder(part)
+            _export_destination(folder)
+            _publish_export(part, folder)
+            return counts
+        finally:
+            if part.exists():
+                shutil.rmtree(part)
+    except FileExistsError as e:
+        raise Refused(f"{e.filename} already exists.") from e
+    except (OSError, sqlite3.Error) as e:
+        raise Unavailable(f"the archive could not be exported ({e}).") from e
+
+
+def _insert_rows(db, rows: dict, text=None) -> None:
+    def insert(table, entries):
+        keys = archive_folder.SCALARS[table]
+        cols = ", ".join(keys)
+        params = ", ".join(":" + k for k in keys)
+        db.executemany(f"INSERT INTO {table} ({cols}) VALUES ({params})", entries)
+
+    insert("section", rows["sections"])
+    insert("folder", rows["folders"])
+    insert("excluded", rows["excluded_paths"])
+    insert("tombstone", rows["deleted"])
+    shas = set()
+    for doc in rows["documents"]:
+        insert("document", [doc])
+        insert("binding", [doc["binding"]])
+        insert("comment", doc["comments"])
+        for rev in doc["revisions"]:
+            sha = rev["sha"]
+            if sha is not None and sha not in shas:
+                db.execute("INSERT INTO blob VALUES (?, ?, ?)",
+                           (sha, rev["size"], zlib.compress(text(sha)) if text is not None else b""))
+                shas.add(sha)
+        insert("revision", doc["revisions"])
+
+
+def _read_folder(folder: Path) -> tuple:
+    try:
+        rows, text = archive_folder.read(folder)
+        with _nothing() as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            _insert_rows(db, rows)
+    except (archive_folder.Invalid, OSError) as e:
+        raise Refused(str(e)) from e
+    except (sqlite3.Error, RecursionError) as e:
+        raise Refused(f"manifest.json has rows that do not fit together ({e}).") from e
+    return rows, text
+
+
+def _folder_counts(rows: dict, ids: set[str] | frozenset[str] = frozenset()) -> dict:
+    documents = [d for d in rows["documents"] if d["id"] not in ids]
+    return {"documents": len(documents), "versions": sum(len(d["revisions"]) for d in documents),
+            "comments": sum(len(d["comments"]) for d in documents),
+            "documents with missing changes": sum(bool(d["binding"]["problem"]) for d in documents)}
+
+
+def check_folder(folder: Path) -> dict:
+    rows, _ = _read_folder(folder)
+    return _folder_counts(rows)
+
+
+def _restore_target() -> int:
+    path = _path()
+    try:
+        if os.path.lexists(path.with_name(path.name + "-wal")):
+            raise Refused("the archive's journal cannot be checked safely.")
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise Refused("the archive file cannot be checked safely.")
+        return verify(path)["documents"]
+    except FileNotFoundError:
+        return 0
+    except (Refused, OSError) as e:
+        raise Unavailable("the archive here cannot be read; put a backup back or move archive.db away first.") from e
+
+
+def _restore_preview(folder: Path) -> tuple[dict, int]:
+    rows, _ = _read_folder(folder)
+    count = _restore_target()
+    ids, _ = _erased(_path())
+    counts = _folder_counts(rows, ids)
+    counts["documents deleted here"] = len(rows["documents"]) - counts["documents"]
+    return counts, count
+
+
+def restore_folder(source: Path) -> dict:
+    rows, text = _read_folder(source)
+    if count := _restore_target():
+        raise Refused(f"the archive here already has {count} document(s).")
+    try:
+        with _held(fcntl.LOCK_EX):
+            if count := _restore_target():
+                raise Refused(f"the archive here already has {count} document(s).")
+            _clear_parts()
+            ids, excluded = _erased(_path())
+            counts = _folder_counts(rows, ids)
+            counts["documents deleted here"] = len(rows["documents"]) - counts["documents"]
+            part = _root() / f".part-{secrets.token_hex(6)}"
+            try:
+                _new_part(part)
+                with closing(_open(part)) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    for table in _TABLES:
+                        db.execute(table)
+                    db.execute(f"PRAGMA user_version={SCHEMA}")
+                    omitted = [d for d in rows["documents"] if d["id"] in ids]
+                    rows["documents"] = [d for d in rows["documents"] if d["id"] not in ids]
+                    _insert_rows(db, rows, text)
+                    for doc in omitted:
+                        b = doc["binding"]
+                        excluded.add((b["generation"], _path_sha(b["path"])))
+                    _keep_erased(db, ids, excluded)
+                    db.execute("COMMIT")
+                _swap(part)
+            finally:
+                _remove_part(part)
+    except archive_folder.Invalid as e:
+        raise Refused(str(e)) from e
+    except (OSError, sqlite3.Error) as e:
+        raise Unavailable(f"the archive could not be restored ({e}).") from e
+    _restored(source)
     return counts
 
 
@@ -1318,20 +1567,24 @@ def tick(children: dict, start, now: datetime | None = None) -> None:
 
 # -- shaft archive ----------------------------------------------------------------------------------------------------
 def command(action: str | None, args: list[str], off: bool = False, yes: bool = False) -> int:
+    return _cli_command(action, args, off, yes)
+
+
+def _cli_command(action: str | None, args: list[str], off: bool, yes: bool, *, dry_run: bool = False) -> int:
     usage = {"add": (2, 2), "folder": (1, 2), "show": (1, 1), "versions": (1, 2), "trash": (1, 1), "untrash": (1, 1),
-             "delete": (1, 1), "moved": (2, 2), "restore": (1, 1)}
+             "delete": (1, 1), "moved": (2, 2), "export": (1, 1), "check": (0, 1), "restore": (1, 1)}
     low, high = usage.get(action, (0, 0))
-    if not low <= len(args) <= high:
+    if not low <= len(args) <= high or dry_run and (action != "restore" or yes):
         print("see `shaft archive --help`", file=sys.stderr)
         return 2
     try:
-        return _command(action or "list", args, off, yes)
+        return _command(action or "list", args, off, yes, dry_run)
     except (Refused, docs.Refused) as e:
         print(e, file=sys.stderr)
         return 1
 
 
-def _command(action: str, args: list[str], off: bool, yes: bool) -> int:
+def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool = False) -> int:
     if action == "list":
         found = listing()
         for d in found["documents"]:
@@ -1374,15 +1627,39 @@ def _command(action: str, args: list[str], off: bool, yes: bool) -> int:
     elif action == "backups":
         for path in _kept():
             print(path)
-    elif action == "check":
-        with _held(fcntl.LOCK_SH):
-            counts = verify(_path())
-        print("everything reads back: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
-    elif action == "restore":
-        if not yes:
-            raise Refused("this puts a backup in the archive's place (what is there now is kept aside): add --yes")
-        counts = restore(Path(args[0]))
+    elif action == "export":
+        try:
+            folder = _export_destination(Path(args[0]))
+        except OSError as e:
+            raise Unavailable(f"the archive could not be exported ({e}).") from e
         for name in core.instance_names():
             sync(name)
-        print("restored: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
+        _print_counts("exported", export(folder))
+    elif action == "check":
+        if args:
+            counts = check_folder(Path(args[0]).expanduser())
+        else:
+            with _held(fcntl.LOCK_SH):
+                counts = verify(_path())
+        _print_counts("everything reads back", counts)
+    elif action == "restore":
+        source = Path(args[0]).expanduser()
+        if dry_run:
+            if source.is_dir():
+                counts, current = _restore_preview(source)
+                _print_counts("the folder would bring in", counts)
+                print(f"the archive here already has {current} document(s)" if current else "the archive here is empty")
+            else:
+                _print_counts("everything reads back", _check_backup(source))
+        else:
+            if not yes:
+                raise Refused("this puts a copy in the archive's place (what is there now is kept aside); add --yes")
+            counts = restore(source)
+            for name in core.instance_names():
+                sync(name)
+            _print_counts("restored", counts)
     return 0
+
+
+def _print_counts(label: str, counts: dict) -> None:
+    print(label + ": " + ", ".join(f"{n} {k}" for k, n in counts.items()))

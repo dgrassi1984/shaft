@@ -387,6 +387,15 @@ SQLite's online copy, every version read back and compared with its SHA-256, the
 archive cannot be used, and past 5 GB. Backups are on the same disk: Time Machine or another copy of `.supervisor/`
 protects against losing it.
 
+`supervisor/archive.py` exports a verified SQLite snapshot through `supervisor/archive_folder.py`. The folder holds
+the last text in `documents/` or `trash/`, the exact bytes of all versions with text in `history/`, and comments.
+The manifest preserves the archive rows. `excluded.json` lists documents with missing changes. `SHA256SUMS` covers
+the manifest and all the other files. The export is checked before it is published.
+
+A folder restore checks the files and the store constraints before replacing an empty or missing archive. It uses
+the same verified swap as a backup restore. IDs and generations survive, so a restored document keeps following
+its file on the same Mac. On a Mac without that instance generation, the document shows its instance as deleted.
+
 ## Measuring improvement and autonomy
 
 ### Goal families and kept changes

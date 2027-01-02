@@ -306,6 +306,11 @@ document out. A copy that a restore left in `.supervisor/archive/before/` goes a
 backup. Lines about archived documents in `supervisor.log` never begin with the instance's name, so its `record` tool
 does not return them.
 
+An archive export has folders with mode 0700 and files with mode 0600. It is not encrypted. SHAFT refuses to export
+into its instance folders, its supervisor folder, or folders shared with an instance. Keep the export where only
+the intended readers can access it. Deleting a document for good does not remove it from exports already made.
+`SHA256SUMS` can show damage. Anyone who changes the files can also replace their checksums.
+
 ### Shortcuts grants
 
 `shaft shortcuts <name> grant <shortcut>` lets an instance run that one shortcut on the server Mac through the broker
