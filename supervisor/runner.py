@@ -262,7 +262,8 @@ def _take_run_lock(name: str, wait: bool, kind: str = ""):
         except BlockingIOError:
             f.close()
             raise Busy(name) from None
-        if _replies_here.get(name) or not (_measuring_elsewhere(name) or alongside.elsewhere(name)
+        if _replies_here.get(name) or not (_measuring_elsewhere(name)
+                                           or alongside.elsewhere(name) and not alongside.preparing_here(name)
                                            or alongside.reserved_elsewhere(name)):
             break
         fcntl.flock(f, fcntl.LOCK_UN)
@@ -1374,7 +1375,7 @@ def agent_command(root: Path, broker: Broker, agent_args: list[str], profile: Pa
                   extra: dict[str, str]) -> tuple[list[str], dict[str, str]]:
     """The sandboxed command and environment for the agent in `root`, talking to `broker` (already started):
     it may write only in `root` and reach only the model ports, the embedding service, its broker and its egress
-    proxy (the public internet); it may read the operator's shared folders if the broker carries any (shaft share),
+    proxy (the public internet); it may read the operator's shared folders if the broker carries any, and change those shared for writing (shaft share),
     is told which of the operator's mail labels, calendars, Drive and Google Chat accounts its broker serves it (SHAFT_MAIL,
     shaft mail; SHAFT_CALENDAR, shaft calendar; SHAFT_GDRIVE, shaft gdrive; SHAFT_GCHAT, shaft gchat; its Signal and
     WhatsApp conversations: SHAFT_MESSENGER, shaft messenger), whether its model sees images (SHAFT_VISION),
@@ -1382,7 +1383,8 @@ def agent_command(root: Path, broker: Broker, agent_args: list[str], profile: Pa
     redirects live launches to their protected code; replay callers already own a copy and leave it unset."""
     check_settings(broker)
     ports = list(llm_ports) + [EMBED_PORT, broker.port, broker.egress.port]
-    profile.write_text(sandbox.profile(root, HOME, ports, shared=broker.shared, env_root=broker.env_root))
+    profile.write_text(sandbox.profile(root, HOME, ports, shared=broker.shared, env_root=broker.env_root,
+                                       writable=broker.shared_write if broker.shared else ()))
     safe_mkdir(root, ".tmp")
     try:
         stage_docs(root)
@@ -1400,7 +1402,7 @@ def agent_command(root: Path, broker: Broker, agent_args: list[str], profile: Pa
     env = sandbox.agent_env(os.environ, SHAFT_ROOT=str(root), TMPDIR=str(root / ".tmp"),
                             SHAFT_BROKER_URL=f"http://127.0.0.1:{broker.port}", SHAFT_BROKER_TOKEN=broker.token,
                             SHAFT_EMBED_URL=f"http://127.0.0.1:{EMBED_PORT}/v1/embeddings",
-                            **({"SHAFT_SHARED": broker.shared_env()} if broker.shared else {}),
+                            **(broker.shared_vars() if broker.shared else {}),
                             **({"SHAFT_GDRIVE": granted} if (granted := broker.gdrive_env()) else {}),
                             **({"SHAFT_GCHAT": granted} if (granted := broker.gchat_env()) else {}),
                             **({"SHAFT_MESSENGER": granted} if (granted := broker.messenger_env()) else {}),
@@ -1826,6 +1828,8 @@ def _run_writing(name: str, root: Path, kind: str, agent_args: list[str], intera
                             raise _NotBegun
                         paused = _pause(name, root, kind, proc, held, run, broker, until=ends, preparing=preparing)
                         ends = ends + paused if ends is not None else None
+                    elif along is not None and alongside.preparing(name):
+                        along.enter(root, preparation=True)       # or not: it goes on, and the preparation gives up
             finally:
                 if take_back:
                     take_back()
@@ -2418,8 +2422,10 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
                              f"(lost {tried['L']}, won {tried['W']}, tied {tried['T']} replayed cycles). It is on "
                              f"probation and will be reverted on any drop in my judged success.")
     pers = _personality(root)
-    # Beside a cycle (alongside.py) it is the cycle's settle that judges it: a spoken turn never waits for a judge.
-    if pers and pers != before["personality"] and not alongside.elsewhere(name) and judge_ok():
+    # Beside a cycle (alongside.py) it is the cycle's settle that judges it: a spoken turn never waits for a judge. Nor
+    # does a typed reply made ready while a cycle lent it the instance, which may have ended meanwhile: that settles next.
+    if (pers and pers != before["personality"] and not before.get("borrowed") and not alongside.elsewhere(name)
+            and judge_ok()):
         try:
             with core.timed_phase("personality check"):
                 metrics.check_personality(name)
@@ -2940,10 +2946,12 @@ def _commit_outside_drive(name: str, root: Path) -> None:
 
 def _access(name: str) -> tuple | None:
     """What a process started now would keep of what the operator lets the instance use: the supervisor's credentials,
-    the tools switched off, the shared folders (Broker.access). None when that cannot be read: never equal, so a kept
+    the tools switched off, the shared folders and which it may change (Broker.access). None when that cannot be read: never equal, so a kept
     process ends, and the launch of the next one says why."""
     try:
-        return secrets_env(), *core.tool_access(name)
+        off, folders, writable = core.tool_access(name)
+        return secrets_env(), off, folders, {l for l in writable if folders[l].is_dir()
+                                                 and not core.leads_elsewhere(folders[l]) and not core.write_refused(folders[l])}
     except (OSError, ValueError):
         return None
 
@@ -3012,14 +3020,19 @@ class Turn:
         self._begin_held(stack)
         reply.served()
 
-    def try_begin_warm(self, talk_id: str, waits=lambda: False) -> None:
+    def try_begin_warm(self, talk_id: str, waits=lambda: False, yields=lambda: False) -> None:
         """Take an idle instance for a warm-up, without registering a Reply that would pause a cycle. `waits()`: whether
-        to go on waiting for a busy one (a conversation the operator is having aloud already pauses its cycle)."""
+        to go on waiting for a busy one (a conversation the operator is having aloud already pauses its cycle, and
+        api.beside_cycle has it go on beside a typed preparation). `yields()`: whether a real reply came meanwhile, which
+        then has the instance instead."""
         while True:
             stack = ExitStack()
             try:
                 stack.enter_context(run_lock(self.name, wait=False, kind=f"api-warm:{talk_id}"))
-                break
+                if not yields():
+                    break
+                stack.close()
+                raise Busy(self.name)
             except Busy:
                 stack.close()
                 if not waits():
@@ -3309,7 +3322,8 @@ class Warm:
                         return Warm.ALREADY
                     key = "typed:" + self.talk_id if self.typed else self.talk_id
                     self.turn.try_begin_warm(key, lambda: not self.wanted and not self.closed
-                                             and not cancelled() and not self.typed and on_wait is not None and on_wait())
+                                             and not cancelled() and on_wait is not None and on_wait(),
+                                             yields=lambda: self.typed and (self.wanted > 0 or bool(replying(self.name))))
                 else:
                     self.turn.begin(on_wait)
             except Busy:
@@ -3322,6 +3336,7 @@ class Warm:
             self.turn.ok = False                    # until its request_done came and nobody stopped it
             try:
                 if warming and self.typed:
+                    self.turn.before["borrowed"] = alongside.preparing_here(self.name)   # from a cycle (_settle_now)
                     talk = (self.turn.before.get("code") or {}).get("shaft/talk.py")
                     if not isinstance(talk, bytes) or TYPED_PREPARE not in talk:
                         self.turn.release()

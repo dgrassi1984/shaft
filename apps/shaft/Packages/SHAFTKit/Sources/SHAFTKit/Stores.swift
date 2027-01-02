@@ -1781,7 +1781,7 @@ public final class ChatStore {
 
     /// Folder… in the composer's + menu: let the instance read each of `paths` (folders on the server Mac) from its next
     /// run — the reply to this message is one — as Settings → Access → Shared folders does, and name each in the draft
-    /// as `shared/<label>/`. Read-only, like every shared folder; already shared is no change. The composer does not
+    /// as `shared/<label>/`. New shares are read-only and existing shares keep their mode. The composer does not
     /// send while `sharingFolders`, so the message never leaves without the folders it names. False with `actionError`
     /// set when a grant fails or the server does not share folders.
     @discardableResult
@@ -1821,7 +1821,8 @@ public final class ChatStore {
         sharingFolders = true
         defer { sharingFolders = false }
         do {
-            guard try await client.access(instance).folders?.contains(folder) == true else {
+            let folders = try await client.access(instance).folders
+            guard folders?.contains(where: { $0.label == folder.label && $0.path == folder.path }) == true else {
                 actionError = .transport(code: 0, message: "shared/\(folder.label)/ is no longer shared with "
                                          + "\(instance).")
                 return false

@@ -139,7 +139,8 @@ class SetupTest(LocalTest):
             if args[2] == "off":
                 core.remove_shared_folder(args[1], args[3] if len(args) == 4 else None)
             else:
-                core.add_shared_folder(args[1], args[2])
+                write = {"--write": True, "--read-only": False}.get(args[2])
+                core.add_shared_folder(args[1], args[-1], write)
                 if self.during_grant:
                     hook, self.during_grant = self.during_grant, None
                     hook()
@@ -935,7 +936,7 @@ class AccessTest(SetupTest):
         got = self.get("/app/v1/access/wisp")
         covers = [{"instance": n, "documents": 0} for n in core.instance_names()]
         self.assertIn("wisp", [c["instance"] for c in covers])
-        self.assertEqual(got, {"instance": "wisp", "archive": {"all": None, "everything": False, "covers": covers, "sections": []}, "folders": [], "folder": None, "browser": {"installed": "1.64.0", "run": True},
+        self.assertEqual(got, {"instance": "wisp", "archive": {"all": None, "everything": False, "covers": covers, "sections": []}, "folders": [], "folder": None, "folders_writable": True, "browser": {"installed": "1.64.0", "run": True},
                                "web_search": False, "telegram": False, "mail": [], "mail_watch": [], "calendar": [], "drive": [], "docs": [],
                                "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False,
                                "event_threads": False, "event_threads_quiet": False, "location": False,
@@ -1038,6 +1039,10 @@ class AccessTest(SetupTest):
         folder = tempfile.mkdtemp(prefix="shaft-share-")
         self.addCleanup(shutil.rmtree, folder, True)
         cases = [({"grant": "folder", "action": "grant", "what": folder}, [["share", "wisp", folder]]),
+                 ({"grant": "folder", "action": "grant", "what": folder, "writable": True},
+                  [["share", "wisp", "--write", folder]]),
+                 ({"grant": "folder", "action": "grant", "what": folder, "writable": False},
+                  [["share", "wisp", "--read-only", folder]]),
                  ({"grant": "folder", "action": "revoke", "what": folder}, [["share", "wisp", "off", folder]]),
                  ({"grant": "folder", "action": "revoke"}, [["share", "wisp", "off"]]),
                  ({"grant": "mail", "action": "grant", "alias": "work", "what": "Assistant"},
@@ -1086,11 +1091,19 @@ class AccessTest(SetupTest):
         a.mkdir(parents=True), b.mkdir(parents=True)
         self.grant(grant="folder", action="grant", what=str(a))
         got = json.loads(self.grant(grant="folder", action="grant", what=str(b)).body)
-        self.assertEqual(got["folders"], [{"label": "Notes", "path": str(a)}, {"label": "Notes-2", "path": str(b)}])
+        self.assertEqual(got["folders"], [{"label": "Notes", "path": str(a), "write": False},
+                                          {"label": "Notes-2", "path": str(b), "write": False}])
         self.assertEqual(got["folder"], str(a))
-        self.assertEqual(got["granted"], {"label": "Notes-2", "path": str(b)})
+        self.assertEqual(got["granted"], {"label": "Notes-2", "path": str(b), "write": False})
+        got = json.loads(self.grant(grant="folder", action="grant", what=str(b), writable=True).body)
+        self.assertEqual([f["write"] for f in got["folders"]], [False, True])
+        self.assertEqual(got["granted"], {"label": "Notes-2", "path": str(b), "write": True})
+        for bad in ({"action": "revoke", "what": str(b), "writable": True}, {"action": "grant", "what": "--write"},
+                    {"action": "grant", "what": str(b), "writable": "yes"}):
+            self.error(self.grant(grant="folder", **bad), 400, "bad_request")
+        self.assertEqual(core.shared_writable("wisp"), {"Notes-2"})
         got = json.loads(self.grant(grant="folder", action="revoke", what=str(a)).body)
-        self.assertEqual(got["folders"], [{"label": "Notes-2", "path": str(b)}])   # keeps its label
+        self.assertEqual(got["folders"], [{"label": "Notes-2", "path": str(b), "write": True}])   # keeps its label
         self.assertNotIn("granted", got)
         got = json.loads(self.grant(grant="folder", action="revoke").body)
         self.assertEqual((got["folders"], got["folder"]), ([], None))
@@ -1111,7 +1124,7 @@ class AccessTest(SetupTest):
         self.grant(grant="folder", action="grant", what=str(real))
         self.during_grant = lambda: self.run_now(["share", "wisp", str(other)], who="app other")
         got = json.loads(self.grant(grant="folder", action="grant", what=str(base / "link") + "/").body)
-        self.assertEqual(got["granted"], {"label": "Notes", "path": str(real)})   # already shared: the same entry
+        self.assertEqual(got["granted"], {"label": "Notes", "path": str(real), "write": False})   # already shared: the same entry
         self.assertEqual([f["label"] for f in got["folders"]], ["Notes", "other"])
 
     def google_work(self):

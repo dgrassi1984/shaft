@@ -79,6 +79,7 @@ final class SetupSteps {
     var accessChecked: Set<AccessRow> = []
     /// The folder chosen (`NSOpenPanel`), the ScrapeBadger key and the bot token as typed: held only until sent.
     var accessFolder = ""
+    var accessFolderWritable = false
     var messengerChoices: Set<String> = []
     /// Apple Reminders: all lists by default, or specific list IDs when `appleRemindersAll` is false.
     var appleRemindersAll = true
@@ -180,6 +181,7 @@ final class SetupSteps {
         appleRemindersChoices = []
         printerChoices = nil
         (accessFolder, webKey, telegramToken, grantingRow, failedRow) = ("", "", "", nil, nil)
+        accessFolderWritable = false
         google.reset()
     }
 
@@ -578,6 +580,7 @@ final class SetupSteps {
     /// A folder chosen in the open panel: it is the folder row's, which it ticks.
     func choose(folder: URL) {
         accessFolder = folder.path
+        accessFolderWritable = false
         accessChecked.insert(.folder)
     }
 
@@ -617,7 +620,8 @@ final class SetupSteps {
         case .folder:
             let path = accessFolder
             guard !path.isEmpty else { throw FormProblem("Choose the folder \(name) may read, or untick it.") }
-            let answer = try await client.grantAccess(name, .folder(path))
+            let writable = access?.foldersWritable == true && accessFolderWritable
+            let answer = try await client.grantAccess(name, .folder(path, writable: writable ? true : nil))
             if current() { access = answer }
         case .browser:
             let answer = try await client.grantAccess(name, .browser)

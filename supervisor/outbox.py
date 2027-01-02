@@ -262,9 +262,10 @@ def _heading(app: str, draft: dict) -> str:
     return f"{app} draft to {action_ticket.plain(label)}:"
 
 
-def sendable(draft: dict, talk: str | None, turn: str) -> str:
+def sendable(draft: dict, talk: str | None, turn: str, began: str = "") -> str:
     """Why gchat_send may not send `draft` now ("" when it may): only a pending Chat draft, in a conversation with the
-    operator (never a cycle), in a later turn than the one that wrote it — the operator spoke after seeing it."""
+    operator (never a cycle), in a later turn than the one that wrote it — the operator spoke after seeing it. `began`:
+    when they began the message being answered, if it was said in pieces: a draft made since is of this same message."""
     if draft.get("app") != "gchat":
         raise Refused("only a Google Chat draft is sent this way; a WhatsApp or email draft is sent by the operator")
     if draft["state"] != "pending":
@@ -272,7 +273,7 @@ def sendable(draft: dict, talk: str | None, turn: str) -> str:
     if not talk:
         return ("a draft is sent only when the operator asks, in a conversation with you: they press Send on its card, "
                 "or ask you in a later message")
-    if draft.get("turn") and draft["turn"] == turn:
+    if draft.get("turn") and draft["turn"] == turn or began and draft["created"] >= began:
         return ("you wrote this draft in this same reply: the operator has not seen it yet. Show it and let them ask "
                 "(or press Send on its card)")
     return ""

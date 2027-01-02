@@ -696,8 +696,9 @@ def _enter(name: str, gen: str, new: list[dict], failed: dict[str, str] | None =
                 if archive_intake.known(name, gen, d, outside, outs):
                     break
                 try:
-                    count += bool(add(name, rel, _folder_of=gen, _sha=d["sha"], _outs_then=outs))
-                    outs.discard(("in", rel))                    # it is in: that was for this
+                    if add(name, rel, _folder_of=gen, _sha=d["sha"], _outs_then=outs):
+                        count += 1
+                        outs.discard(("in", rel))                # it is in: that was for this
                     break
                 except Overtaken:                                # this may be what went out just now, under another name
                     outs, outside = look()

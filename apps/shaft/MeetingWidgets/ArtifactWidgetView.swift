@@ -40,7 +40,7 @@ struct ArtifactWidgetView: View {
             ArtifactNoticeView(
                 title: nil,
                 symbol: "doc.questionmark",
-                message: "Not there any more. Choose another in this widget's settings.",
+                message: String(localized: "Not there any more. Choose another in this widget's settings.", table: "ArtifactWidget"),
                 isWarning: false,
                 family: family,
                 palette: palette
@@ -49,7 +49,7 @@ struct ArtifactWidgetView: View {
             ArtifactNoticeView(
                 title: nil,
                 symbol: "doc.text",
-                message: "Touch and hold, then Edit Widget to choose an artifact or document.",
+                message: String(localized: "Touch and hold, then Edit Widget to choose an artifact or document.", table: "ArtifactWidget"),
                 isWarning: false,
                 accentSymbol: true,
                 family: family,
@@ -59,7 +59,7 @@ struct ArtifactWidgetView: View {
             ArtifactNoticeView(
                 title: entryName,
                 symbol: nil,
-                message: "Open SHAFT to pair this iPhone",
+                message: String(localized: "Open SHAFT to pair this iPhone", table: "ArtifactWidget"),
                 isWarning: false,
                 family: family,
                 palette: palette
@@ -80,10 +80,30 @@ struct ArtifactWidgetView: View {
 private extension WidgetPageFailure {
     var message: String {
         switch self {
-        case .notReachable: "Mac not reachable"
-        case .outdatedServer: "Update SHAFT on the Mac"
-        case .couldNotRead: "Page not readable"
+        case .notReachable: String(localized: "Mac not reachable", table: "ArtifactWidget")
+        case .outdatedServer: String(localized: "Update SHAFT on the Mac", table: "ArtifactWidget")
+        case .couldNotRead: String(localized: "Page not readable", table: "ArtifactWidget")
         }
+    }
+}
+
+// Local timestamp formatter so WaitingWidget and InstanceWidget keep their English WidgetStamp strings unchanged.
+private enum ArtifactStamp {
+    static func dateTime(_ date: Date, relativeTo now: Date, calendar: Calendar = .current) -> String {
+        let style = Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).hour().minute()
+        let time = date.formatted(style)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
+                                           to: calendar.startOfDay(for: date)).day
+        if days == 0 { return time }
+        if days == 1 { return String(localized: "tomorrow, \(time)", table: "ArtifactWidget") }
+        if days == -1 { return String(localized: "yesterday, \(time)", table: "ArtifactWidget") }
+        if let days, (-6...6).contains(days) {
+            return date.formatted(style.weekday(.abbreviated))
+        }
+        if calendar.isDate(date, equalTo: now, toGranularity: .year) {
+            return date.formatted(style.month(.abbreviated).day())
+        }
+        return date.formatted(style.year().month(.abbreviated).day())
     }
 }
 
@@ -122,7 +142,7 @@ private struct ArtifactPageBody: View {
         let trimmed = page.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
         if let fallbackName, !fallbackName.isEmpty { return fallbackName }
-        return "Artifact"
+        return String(localized: "Artifact", table: "ArtifactWidget")
     }
 
     private var trimmedText: String? {
@@ -140,16 +160,35 @@ private struct ArtifactPageBody: View {
         if !page.items.isEmpty {
             return .openList(open: page.items.count)
         }
+        if !page.doneItems.isEmpty {
+            return .allDone(done: page.done ?? page.doneItems.count)
+        }
         return trimmedText != nil ? .textOnly : .empty
     }
 
+    private var reasonCopy: (symbol: String, message: String) {
+        switch page.reason {
+        case "empty":
+            ("doc", String(localized: "This page has no text to show here.", table: "ArtifactWidget"))
+        case "no_browser":
+            ("globe", String(localized: "To read this page, the Mac needs SHAFT's browser: shaft browser install", table: "ArtifactWidget"))
+        case "no_summary":
+            ("doc.richtext", String(localized: "This kind of page has no summary. Tap to open it.", table: "ArtifactWidget"))
+        default:
+            ("doc.badge.clock", String(localized: "No summary for this page yet. Tap to open it.", table: "ArtifactWidget"))
+        }
+    }
+
+    private var problemMessage: String {
+        String(localized: "Its summary can't be read. Tap to open.", table: "ArtifactWidget")
+    }
+
     private var refreshStamp: String {
-        WidgetStamp.dateTime(fetchedAt, relativeTo: now)
+        ArtifactStamp.dateTime(fetchedAt, relativeTo: now)
     }
 
     private var failureNotice: String? {
         guard let failure else { return nil }
-        if failure == .notReachable { return WidgetStamp.unreachable(fetchedAt, relativeTo: now) }
         return "\(failure.message) · \(refreshStamp)"
     }
 
@@ -197,21 +236,36 @@ private struct ArtifactPageBody: View {
                 smallTextOnly(lines: 1, font: .caption2, showTimestamp: false)
             }
         case .empty:
+            let info = reasonCopy
             ViewThatFits(in: .vertical) {
-                smallMessageBody(symbol: nil, message: "Tap to open", font: .subheadline, showTimestamp: true)
-                smallMessageBody(symbol: nil, message: "Tap to open", font: .footnote, showTimestamp: true)
-                smallMessageBody(symbol: nil, message: "Tap to open", font: .caption, showTimestamp: false)
+                smallMessageBody(symbol: info.symbol, symbolColor: palette.secondary, message: info.message,
+                                 font: .footnote, showTimestamp: true)
+                smallMessageBody(symbol: info.symbol, symbolColor: palette.secondary, message: info.message,
+                                 font: .caption, showTimestamp: true)
+                smallMessageBody(symbol: info.symbol, symbolColor: palette.secondary, message: info.message,
+                                 font: .caption2, showTimestamp: true)
+                smallMessageBody(symbol: nil, symbolColor: palette.secondary, message: info.message,
+                                 font: .caption, showTimestamp: true)
+                smallMessageBody(symbol: nil, symbolColor: palette.secondary, message: info.message,
+                                 font: .caption2, showTimestamp: true)
+                smallMessageBody(symbol: nil, symbolColor: palette.secondary, message: info.message,
+                                 font: .caption2, showTimestamp: false)
+                smallMessageBody(symbol: nil, symbolColor: palette.secondary, message: info.message,
+                                 font: .caption2, showTimestamp: false, allowShrink: true)
             }
         case .problem:
+            let message = problemMessage
             ViewThatFits(in: .vertical) {
-                smallMessageBody(symbol: "exclamationmark.triangle", message: "Its summary can't be read. Tap to open.",
+                smallMessageBody(symbol: "exclamationmark.triangle", symbolColor: palette.warning, message: message,
                                  font: .footnote, showTimestamp: true)
-                smallMessageBody(symbol: "exclamationmark.triangle", message: "Its summary can't be read. Tap to open.",
+                smallMessageBody(symbol: "exclamationmark.triangle", symbolColor: palette.warning, message: message,
                                  font: .caption, showTimestamp: true)
-                smallMessageBody(symbol: nil, message: "Its summary can't be read. Tap to open.",
+                smallMessageBody(symbol: nil, symbolColor: palette.warning, message: message,
                                  font: .caption, showTimestamp: true)
-                smallMessageBody(symbol: nil, message: "Its summary can't be read. Tap to open.",
+                smallMessageBody(symbol: nil, symbolColor: palette.warning, message: message,
                                  font: .caption2, showTimestamp: false)
+                smallMessageBody(symbol: nil, symbolColor: palette.warning, message: message,
+                                 font: .caption2, showTimestamp: false, allowShrink: true)
             }
         }
     }
@@ -230,7 +284,7 @@ private struct ArtifactPageBody: View {
                     .foregroundStyle(palette.primary)
                     .lineLimit(1)
                     .privacySensitive()
-                Text("\(open) open")
+                Text("\(open) open", tableName: "ArtifactWidget")
                     .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(palette.accent)
                     .lineLimit(1)
@@ -256,11 +310,11 @@ private struct ArtifactPageBody: View {
                     .privacySensitive()
                     .opacity(contentOpacity)
             } else if page.items.isEmpty {
-                Spacer(minLength: 4)
-                Text("Tap to open")
-                    .font(.caption)
-                    .foregroundStyle(palette.secondary)
-                    .lineLimit(1)
+                let info = reasonCopy
+                reasonLine(symbol: showTimestamp ? info.symbol : nil, symbolColor: palette.secondary,
+                           message: info.message, font: rowFont, spacing: 5,
+                           allowShrink: maxRows == 0 && !showTimestamp)
+                    .padding(.top, 5)
                     .opacity(contentOpacity)
             }
 
@@ -349,8 +403,15 @@ private struct ArtifactPageBody: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func smallMessageBody(symbol: String?, message: String, font: Font, showTimestamp: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private func smallMessageBody(
+        symbol: String?,
+        symbolColor: Color,
+        message: String,
+        font: Font,
+        showTimestamp: Bool,
+        allowShrink: Bool = false
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(palette.primary)
@@ -358,22 +419,9 @@ private struct ArtifactPageBody: View {
                 .privacySensitive()
                 .opacity(contentOpacity)
 
-            Spacer(minLength: 4)
-
-            VStack(alignment: .leading, spacing: 4) {
-                if let symbol {
-                    Image(systemName: symbol)
-                        .font(.footnote)
-                        .foregroundStyle(palette.warning)
-                        .accessibilityHidden(true)
-                }
-                Text(message)
-                    .font(font)
-                    .foregroundStyle(palette.secondary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .opacity(contentOpacity)
+            reasonLine(symbol: symbol, symbolColor: symbolColor, message: message, font: font,
+                       spacing: 5, allowShrink: allowShrink)
+                .opacity(contentOpacity)
 
             Spacer(minLength: 4)
 
@@ -416,9 +464,32 @@ private struct ArtifactPageBody: View {
                              rowSpacing: 2, divider: false)
             }
         case .allDone(let done):
-            ViewThatFits(in: .vertical) {
-                wideAllDone(done: done, showText: true, textLines: 1, card: false)
-                wideAllDone(done: done, showText: false, textLines: 0, card: false)
+            if page.doneItems.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    wideAllDone(done: done, showText: true, textLines: 1, card: false,
+                                maxDoneRows: 0, rowFont: .footnote, rowSpacing: 4, divider: false)
+                    wideAllDone(done: done, showText: false, textLines: 0, card: false,
+                                maxDoneRows: 0, rowFont: .footnote, rowSpacing: 4, divider: false)
+                }
+            } else {
+                ViewThatFits(in: .vertical) {
+                    wideAllDone(done: done, showText: true, textLines: 1, card: false,
+                                maxDoneRows: 4, rowFont: .footnote, rowSpacing: 3, divider: false)
+                    wideAllDone(done: done, showText: true, textLines: 1, card: false,
+                                maxDoneRows: 3, rowFont: .footnote, rowSpacing: 3, divider: false)
+                    wideAllDone(done: done, showText: true, textLines: 1, card: false,
+                                maxDoneRows: 3, rowFont: .caption, rowSpacing: 2, divider: false)
+                    wideAllDone(done: done, showText: true, textLines: 1, card: false,
+                                maxDoneRows: 2, rowFont: .footnote, rowSpacing: 3, divider: false)
+                    wideAllDone(done: done, showText: true, textLines: 1, card: false,
+                                maxDoneRows: 2, rowFont: .caption, rowSpacing: 2, divider: false)
+                    wideAllDone(done: done, showText: false, textLines: 0, card: false,
+                                maxDoneRows: 2, rowFont: .caption, rowSpacing: 2, divider: false)
+                    wideAllDone(done: done, showText: false, textLines: 0, card: false,
+                                maxDoneRows: 1, rowFont: .caption, rowSpacing: 2, divider: false)
+                    wideAllDone(done: done, showText: false, textLines: 0, card: false,
+                                maxDoneRows: 0, rowFont: .caption, rowSpacing: 2, divider: false)
+                }
             }
         case .textOnly:
             ViewThatFits(in: .vertical) {
@@ -429,9 +500,10 @@ private struct ArtifactPageBody: View {
                 wideTextOnly(lines: 1, font: .caption)
             }
         case .empty:
-            wideMessageBody(symbol: nil, message: "Tap to open")
+            let info = reasonCopy
+            wideMessageBody(symbol: info.symbol, symbolColor: palette.secondary, message: info.message)
         case .problem:
-            wideMessageBody(symbol: "exclamationmark.triangle", message: "Its summary can't be read. Tap to open.")
+            wideMessageBody(symbol: "exclamationmark.triangle", symbolColor: palette.warning, message: problemMessage)
         }
     }
 
@@ -462,10 +534,36 @@ private struct ArtifactPageBody: View {
                              rowSpacing: 2, divider: false)
             }
         case .allDone(let done):
-            ViewThatFits(in: .vertical) {
-                wideAllDone(done: done, showText: true, textLines: 3, card: true)
-                wideAllDone(done: done, showText: true, textLines: 1, card: true)
-                wideAllDone(done: done, showText: false, textLines: 0, card: false)
+            if page.doneItems.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    wideAllDone(done: done, showText: true, textLines: 3, card: true,
+                                maxDoneRows: 0, rowFont: .footnote, rowSpacing: 4, divider: false)
+                    wideAllDone(done: done, showText: true, textLines: 1, card: true,
+                                maxDoneRows: 0, rowFont: .footnote, rowSpacing: 4, divider: false)
+                    wideAllDone(done: done, showText: false, textLines: 0, card: false,
+                                maxDoneRows: 0, rowFont: .footnote, rowSpacing: 4, divider: false)
+                }
+            } else {
+                ViewThatFits(in: .vertical) {
+                    wideAllDone(done: done, showText: true, textLines: 2, card: false,
+                                maxDoneRows: 12, rowFont: .subheadline, rowSpacing: 5, divider: true)
+                    wideAllDone(done: done, showText: true, textLines: 2, card: false,
+                                maxDoneRows: 12, rowFont: .footnote, rowSpacing: 4, divider: true)
+                    wideAllDone(done: done, showText: true, textLines: 1, card: false,
+                                maxDoneRows: 10, rowFont: .footnote, rowSpacing: 4, divider: true)
+                    wideAllDone(done: done, showText: true, textLines: 1, card: false,
+                                maxDoneRows: 8, rowFont: .footnote, rowSpacing: 4, divider: true)
+                    wideAllDone(done: done, showText: true, textLines: 1, card: false,
+                                maxDoneRows: 6, rowFont: .footnote, rowSpacing: 3, divider: true)
+                    wideAllDone(done: done, showText: true, textLines: 1, card: false,
+                                maxDoneRows: 4, rowFont: .footnote, rowSpacing: 3, divider: true)
+                    wideAllDone(done: done, showText: false, textLines: 0, card: false,
+                                maxDoneRows: 3, rowFont: .caption, rowSpacing: 2, divider: false)
+                    wideAllDone(done: done, showText: false, textLines: 0, card: false,
+                                maxDoneRows: 1, rowFont: .caption, rowSpacing: 2, divider: false)
+                    wideAllDone(done: done, showText: false, textLines: 0, card: false,
+                                maxDoneRows: 0, rowFont: .caption, rowSpacing: 2, divider: false)
+                }
             }
         case .textOnly:
             ViewThatFits(in: .vertical) {
@@ -476,9 +574,10 @@ private struct ArtifactPageBody: View {
                 wideTextOnly(lines: 2, font: .caption)
             }
         case .empty:
-            wideMessageBody(symbol: nil, message: "Tap to open")
+            let info = reasonCopy
+            wideMessageBody(symbol: info.symbol, symbolColor: palette.secondary, message: info.message)
         case .problem:
-            wideMessageBody(symbol: "exclamationmark.triangle", message: "Its summary can't be read. Tap to open.")
+            wideMessageBody(symbol: "exclamationmark.triangle", symbolColor: palette.warning, message: problemMessage)
         }
     }
 
@@ -501,7 +600,7 @@ private struct ArtifactPageBody: View {
                         .privacySensitive()
                         .opacity(contentOpacity)
                     if let openCount {
-                        Text("\(openCount) open")
+                        Text("\(openCount) open", tableName: "ArtifactWidget")
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(palette.accent)
                             .lineLimit(1)
@@ -525,7 +624,7 @@ private struct ArtifactPageBody: View {
                             .privacySensitive()
                         Spacer(minLength: 4)
                         if let openCount {
-                            Text("\(openCount) open")
+                            Text("\(openCount) open", tableName: "ArtifactWidget")
                                 .font(.caption.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(palette.accent)
                                 .lineLimit(1)
@@ -551,7 +650,7 @@ private struct ArtifactPageBody: View {
                 Spacer(minLength: 4)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     if let openCount {
-                        Text("\(openCount) open")
+                        Text("\(openCount) open", tableName: "ArtifactWidget")
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(palette.accent)
                             .widgetAccentable()
@@ -578,9 +677,13 @@ private struct ArtifactPageBody: View {
         rowSpacing: CGFloat,
         divider: Bool
     ) -> some View {
-        let shown = Array(page.items.prefix(maxRows))
-        let remaining = max(0, open - shown.count)
-        let showMore = !shown.isEmpty && remaining > 0
+        let shownOpen = Array(page.items.prefix(maxRows))
+        let remaining = max(0, open - shownOpen.count)
+        let showMore = !shownOpen.isEmpty && remaining > 0
+        // Finished rows fill only the slots left once every open item is shown.
+        let doneSlots = remaining == 0 ? max(0, maxRows - shownOpen.count) : 0
+        let shownDone = Array(page.doneItems.prefix(doneSlots))
+        let hasRows = !shownOpen.isEmpty || !shownDone.isEmpty
 
         return VStack(alignment: .leading, spacing: 0) {
             wideHeader(openCount: open)
@@ -597,29 +700,32 @@ private struct ArtifactPageBody: View {
                     .padding(.top, 2)
             }
 
-            if divider, !shown.isEmpty {
+            if divider, hasRows {
                 Rectangle()
                     .fill(palette.hairline)
                     .frame(height: 0.5)
                     .padding(.vertical, 6)
                     .accessibilityHidden(true)
                     .opacity(contentOpacity)
-            } else if !shown.isEmpty || page.items.isEmpty {
+            } else if hasRows {
                 Spacer(minLength: 5)
             }
 
-            if !shown.isEmpty {
+            if hasRows {
                 VStack(alignment: .leading, spacing: rowSpacing) {
-                    ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
+                    ForEach(Array(shownOpen.enumerated()), id: \.offset) { _, item in
                         OpenItemRow(text: item, font: rowFont, palette: palette)
+                    }
+                    ForEach(Array(shownDone.enumerated()), id: \.offset) { _, item in
+                        DoneItemRow(text: item, font: rowFont, palette: palette)
                     }
                 }
                 .opacity(contentOpacity)
-            } else if page.items.isEmpty {
-                Text("Tap to open")
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
-                    .lineLimit(1)
+            } else if page.items.isEmpty && page.doneItems.isEmpty {
+                let info = reasonCopy
+                reasonLine(symbol: maxRows > 0 ? info.symbol : nil, symbolColor: palette.secondary,
+                           message: info.message, font: rowFont, spacing: 6, allowShrink: maxRows == 0)
+                    .padding(.top, 6)
                     .opacity(contentOpacity)
             }
 
@@ -634,39 +740,74 @@ private struct ArtifactPageBody: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func wideAllDone(done: Int?, showText: Bool, textLines: Int, card: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func wideAllDone(
+        done: Int?,
+        showText: Bool,
+        textLines: Int,
+        card: Bool,
+        maxDoneRows: Int,
+        rowFont: Font,
+        rowSpacing: CGFloat,
+        divider: Bool
+    ) -> some View {
+        let shownDone = Array(page.doneItems.prefix(maxDoneRows))
+        let listingDone = !shownDone.isEmpty
+        return VStack(alignment: .leading, spacing: listingDone ? 0 : 6) {
             wideHeader(openCount: nil)
 
             if showText, textLines > 0, let text = trimmedText {
                 Text(text)
-                    .font(.footnote)
+                    .font(listingDone ? .caption : .footnote)
                     .foregroundStyle(palette.secondary)
                     .lineLimit(textLines)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .privacySensitive()
                     .opacity(contentOpacity)
+                    .padding(.top, listingDone ? 2 : 0)
             }
 
-            Spacer(minLength: 4)
+            if listingDone {
+                AllDoneBadge(done: done, compact: true, showSymbol: true, inline: true, palette: palette)
+                    .opacity(contentOpacity)
+                    .padding(.top, 5)
 
-            if card {
-                AllDoneBadge(done: done, compact: false, showSymbol: true, palette: palette)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .background {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(palette.elevated)
+                if divider {
+                    Rectangle()
+                        .fill(palette.hairline)
+                        .frame(height: 0.5)
+                        .padding(.vertical, 6)
+                        .accessibilityHidden(true)
+                        .opacity(contentOpacity)
+                }
+
+                VStack(alignment: .leading, spacing: rowSpacing) {
+                    ForEach(Array(shownDone.enumerated()), id: \.offset) { _, item in
+                        DoneItemRow(text: item, font: rowFont, palette: palette)
                     }
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(palette.hairline, lineWidth: palette.renderingMode == .fullColor ? 0.5 : 1)
-                    }
-                    .opacity(contentOpacity)
+                }
+                .padding(.top, divider ? 0 : 5)
+                .opacity(contentOpacity)
             } else {
-                AllDoneBadge(done: done, compact: false, showSymbol: true, palette: palette)
-                    .opacity(contentOpacity)
+                Spacer(minLength: 4)
+
+                if card {
+                    AllDoneBadge(done: done, compact: false, showSymbol: true, palette: palette)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(palette.elevated)
+                        }
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(palette.hairline, lineWidth: palette.renderingMode == .fullColor ? 0.5 : 1)
+                        }
+                        .opacity(contentOpacity)
+                } else {
+                    AllDoneBadge(done: done, compact: false, showSymbol: true, palette: palette)
+                        .opacity(contentOpacity)
+                }
             }
 
             Spacer(minLength: 0)
@@ -694,34 +835,30 @@ private struct ArtifactPageBody: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func wideMessageBody(symbol: String?, message: String) -> some View {
+    private func wideMessageBody(symbol: String?, symbolColor: Color, message: String) -> some View {
         ViewThatFits(in: .vertical) {
-            wideMessageLayout(symbol: symbol, message: message, font: .subheadline)
-            wideMessageLayout(symbol: symbol, message: message, font: .footnote)
-            wideMessageLayout(symbol: nil, message: message, font: .caption)
-            wideMessageLayout(symbol: nil, message: message, font: .caption2)
+            wideMessageLayout(symbol: symbol, symbolColor: symbolColor, message: message, font: .subheadline)
+            wideMessageLayout(symbol: symbol, symbolColor: symbolColor, message: message, font: .footnote)
+            wideMessageLayout(symbol: symbol, symbolColor: symbolColor, message: message, font: .caption)
+            wideMessageLayout(symbol: nil, symbolColor: symbolColor, message: message, font: .caption)
+            wideMessageLayout(symbol: nil, symbolColor: symbolColor, message: message, font: .caption2)
+            wideMessageLayout(symbol: nil, symbolColor: symbolColor, message: message, font: .caption2, allowShrink: true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func wideMessageLayout(symbol: String?, message: String, font: Font) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func wideMessageLayout(
+        symbol: String?,
+        symbolColor: Color,
+        message: String,
+        font: Font,
+        allowShrink: Bool = false
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             wideHeader(openCount: nil)
-            Spacer(minLength: 4)
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let symbol {
-                    Image(systemName: symbol)
-                        .font(font)
-                        .foregroundStyle(palette.warning)
-                        .accessibilityHidden(true)
-                }
-                Text(message)
-                    .font(font)
-                    .foregroundStyle(palette.secondary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .opacity(contentOpacity)
+            reasonLine(symbol: symbol, symbolColor: symbolColor, message: message, font: font,
+                       spacing: 6, allowShrink: allowShrink)
+                .opacity(contentOpacity)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -729,12 +866,43 @@ private struct ArtifactPageBody: View {
 
     // MARK: - Shared Pieces
 
+    private func reasonLine(
+        symbol: String?,
+        symbolColor: Color,
+        message: String,
+        font: Font,
+        spacing: CGFloat,
+        allowShrink: Bool
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: spacing) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(font)
+                    .foregroundStyle(symbolColor)
+                    .accessibilityHidden(true)
+            }
+            if allowShrink {
+                Text(message)
+                    .font(font)
+                    .foregroundStyle(palette.secondary)
+                    .multilineTextAlignment(.leading)
+                    .minimumScaleFactor(0.75)
+            } else {
+                Text(message)
+                    .font(font)
+                    .foregroundStyle(palette.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     private var quietRefreshLabel: some View {
         Text(refreshStamp)
             .font(.caption2.monospacedDigit())
             .foregroundStyle(palette.secondary)
             .lineLimit(1)
-            .accessibilityLabel("Refreshed \(refreshStamp)")
+            .accessibilityLabel(Text("Refreshed \(refreshStamp)", tableName: "ArtifactWidget"))
     }
 
     private func failureFooter(_ notice: String) -> some View {
@@ -747,11 +915,11 @@ private struct ArtifactPageBody: View {
     }
 
     private func moreLabel(_ count: Int, font: Font) -> some View {
-        Text("+\(count) more")
+        Text("+\(count) more", tableName: "ArtifactWidget")
             .font(font.weight(.medium).monospacedDigit())
             .foregroundStyle(palette.secondary)
             .lineLimit(1)
-            .accessibilityLabel("\(count) more open")
+            .accessibilityLabel(Text("\(count) more open", tableName: "ArtifactWidget"))
     }
 }
 
@@ -764,10 +932,12 @@ private struct OpenItemRow: View {
 
     var body: some View {
         let diameter = min(max(markSize, 6), 10)
+        let column = min(max(markSize + 3, 9), 13)
         HStack(alignment: .center, spacing: 7) {
             Circle()
                 .strokeBorder(palette.secondary.opacity(0.75), lineWidth: 1.2)
                 .frame(width: diameter, height: diameter)
+                .frame(width: column, height: column)
                 .accessibilityHidden(true)
             Text(text)
                 .font(font)
@@ -779,32 +949,96 @@ private struct OpenItemRow: View {
     }
 }
 
+private struct DoneItemRow: View {
+    let text: String
+    let font: Font
+    let palette: WidgetPalette
+    @ScaledMetric(relativeTo: .footnote) private var markSize: CGFloat = 7
+
+    var body: some View {
+        let column = min(max(markSize + 3, 9), 13)
+        HStack(alignment: .center, spacing: 7) {
+            Image(systemName: "checkmark.circle.fill")
+                .resizable()
+                .scaledToFit()
+                .frame(width: column, height: column)
+                .foregroundStyle(palette.secondary)
+                .accessibilityLabel(Text("done", tableName: "ArtifactWidget"))
+            Text(text)
+                .font(font)
+                .foregroundStyle(palette.secondary)
+                .strikethrough(true, color: palette.secondary)
+                .lineLimit(1)
+                .privacySensitive()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 private struct AllDoneBadge: View {
     let done: Int?
     let compact: Bool
     let showSymbol: Bool
+    var inline: Bool = false
     let palette: WidgetPalette
 
+    @ViewBuilder
+    private var heading: some View {
+        // An empty list has nothing open and nothing done.
+        if done == 0 {
+            Text("Nothing on the list", tableName: "ArtifactWidget")
+        } else {
+            Text("All done", tableName: "ArtifactWidget")
+        }
+    }
+
     var body: some View {
-        HStack(alignment: .center, spacing: compact ? 6 : 8) {
-            if showSymbol {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(compact ? .subheadline : .title3)
-                    .foregroundStyle(palette.accent)
-                    .widgetAccentable()
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                // An empty list has nothing open and nothing done.
-                Text(done == 0 ? "Nothing on the list" : "All done")
-                    .font(compact ? .subheadline.weight(.semibold) : .headline.weight(.semibold))
+        if inline {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if showSymbol {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(palette.accent)
+                        .widgetAccentable()
+                        .accessibilityHidden(true)
+                }
+                heading
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(palette.primary)
                     .lineLimit(1)
                 if let done, done > 0 {
-                    Text("\(done) done")
-                        .font((compact ? Font.caption : .subheadline).monospacedDigit())
+                    Text("·")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondary)
+                        .accessibilityHidden(true)
+                    Text("\(done) done", tableName: "ArtifactWidget")
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(palette.secondary)
                         .lineLimit(1)
+                }
+            }
+        } else {
+            HStack(alignment: .center, spacing: compact ? 6 : 8) {
+                if showSymbol {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(compact ? .subheadline : .title3)
+                        .foregroundStyle(palette.accent)
+                        .widgetAccentable()
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    heading
+                        .font(compact ? .subheadline.weight(.semibold) : .headline.weight(.semibold))
+                        .foregroundStyle(palette.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    if let done, done > 0 {
+                        Text("\(done) done", tableName: "ArtifactWidget")
+                            .font((compact ? Font.caption : .subheadline).monospacedDigit())
+                            .foregroundStyle(palette.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
                 }
             }
         }
@@ -830,11 +1064,12 @@ private struct ArtifactNoticeView: View {
             layout(messageFont: .footnote, showSymbol: symbol != nil)
             layout(messageFont: .caption, showSymbol: false)
             layout(messageFont: .caption2, showSymbol: false)
+            layout(messageFont: .caption2, showSymbol: false, allowShrink: true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func layout(messageFont: Font, showSymbol: Bool) -> some View {
+    private func layout(messageFont: Font, showSymbol: Bool, allowShrink: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let title {
                 Text(title)
@@ -850,11 +1085,19 @@ private struct ArtifactNoticeView: View {
                     .accessibilityHidden(true)
             }
             Spacer(minLength: 0)
-            Text(message)
-                .font(messageFont)
-                .foregroundStyle(messageColor)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
+            if allowShrink {
+                Text(message)
+                    .font(messageFont)
+                    .foregroundStyle(messageColor)
+                    .multilineTextAlignment(.leading)
+                    .minimumScaleFactor(0.75)
+            } else {
+                Text(message)
+                    .font(messageFont)
+                    .foregroundStyle(messageColor)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -897,6 +1140,7 @@ private enum ArtifactPreviewData {
         kind: .artifact,
         title: "Weekend list",
         items: ["Milk", "Sourdough bread"],
+        doneItems: ["Free-range eggs", "Olive oil", "Coffee beans"],
         open: 2,
         done: 3,
         updated: recent
@@ -907,6 +1151,7 @@ private enum ArtifactPreviewData {
         title: "Weekend list",
         text: "Saturday market and errands",
         items: [],
+        doneItems: ["Milk", "Sourdough bread", "Free-range eggs", "Olive oil", "Coffee beans", "Fresh basil"],
         open: 0,
         done: 6,
         updated: recent
@@ -922,7 +1167,22 @@ private enum ArtifactPreviewData {
     static let emptyPage = page(
         kind: .artifact,
         title: "Weekend map",
-        updated: recent
+        updated: recent,
+        reason: "empty"
+    )
+
+    static let noBrowserPage = page(
+        kind: .artifact,
+        title: "Weekend map",
+        updated: recent,
+        reason: "no_browser"
+    )
+
+    static let noSummaryPage = page(
+        kind: .artifact,
+        title: "Trip slides",
+        updated: recent,
+        reason: "no_summary"
     )
 
     static let brokenPage = page(
@@ -936,12 +1196,15 @@ private enum ArtifactPreviewData {
         title: String,
         text: String = "",
         items: [String] = [],
+        doneItems: [String] = [],
         open: Int? = nil,
         done: Int? = nil,
         updated: Date? = nil,
-        problem: String = ""
+        problem: String = "",
+        reason: String = ""
     ) -> WidgetPage {
-        WidgetPage(kind: kind, title: title, text: text, items: items, open: open, done: done, updated: updated, problem: problem)
+        WidgetPage(kind: kind, title: title, text: text, items: items, doneItems: doneItems,
+                   open: open, done: done, updated: updated, problem: problem, reason: reason)
     }
 }
 
@@ -953,6 +1216,8 @@ private enum ArtifactPreviewData {
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.allDone, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.textOnly, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.docRef, name: "Trip notes")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.emptyPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend map")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.noBrowserPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend map")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.noSummaryPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Trip slides")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.brokenPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.stale, failure: .notReachable), ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .gone, ref: ArtifactPreviewData.listRef, name: "Weekend list")
@@ -969,6 +1234,8 @@ private enum ArtifactPreviewData {
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.allDone, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.textOnly, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.docRef, name: "Trip notes")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.emptyPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend map")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.noBrowserPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend map")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.noSummaryPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Trip slides")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.brokenPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.stale, failure: .notReachable), ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .gone, ref: ArtifactPreviewData.listRef, name: "Weekend list")
@@ -985,6 +1252,8 @@ private enum ArtifactPreviewData {
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.allDone, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.textOnly, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.docRef, name: "Trip notes")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.emptyPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend map")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.noBrowserPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend map")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.noSummaryPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Trip slides")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.brokenPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.stale, failure: .notReachable), ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .gone, ref: ArtifactPreviewData.listRef, name: "Weekend list")

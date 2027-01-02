@@ -286,6 +286,14 @@ class Site(BaseHTTPRequestHandler):
                 <button type="button" onclick="join()">Next</button></div><button type="button" onclick="step()">Step</button>
                 <script>let kept; const join = () => fetch("/joined", {method: "POST", body: user.value + pw.value});
                   const step = () => { kept = pw.value; pw.remove(); }</script>""",
+            "/one-page": """<!doctype html><title>One page</title><main></main><script>
+                const main = document.querySelector("main");
+                const inbox = () => { main.innerHTML = '<button type="button">Show more</button>'; };
+                const enter = async () => { await fetch("/entered", {method: "POST", body: pw.value});
+                  document.cookie = "session=1; secure"; inbox(); };
+                if (document.cookie.includes("session=1")) inbox();
+                else main.innerHTML = '<label>Password <input id="pw" type="password"></label>' +
+                  '<button type="button" onclick="enter()">Sign in</button>';</script>""",
             "/autosave": """<!doctype html><title>Autosave</title><iframe name="sink"></iframe>
                 <form method="post" action="/form-saved" target="sink"><input name="draft" value="1"></form>
                 <script>setInterval(() => { document.forms[0].submit();
@@ -1138,7 +1146,22 @@ class ChromiumTest(unittest.TestCase):
             self.assertIs(after["page_password"], False)
             marked = browser_act.with_typed(str(tab), after)   # the server's handles are text
             self.assertEqual(browser_act.decide(marked, "click", {}, [])[0], "ask")
-        self.assertEqual(server.posts, [])
+            self.assertEqual(server.posts, [])
+
+            # A site that never loads another page asks on after the sign-in. Opened again it has the login, not the mark.
+            tab = ok("open", url="https://news.example/one-page")["tab"]
+            look = ok("look")
+            for action, name in (("password", "Password"), ("click", "Sign in")):
+                args = {"tab": tab, "run": "own-run", "who": "example", "account": "mail", "action": action,
+                        "ref": ref(look, name), "never": [], "approved": True, "expires": int(time.time() * 1000) + 60_000}
+                found = browser_act.account_wire("facts", args, entry, 30)
+                browser_act.account_dispatch(root, args | {"digest": found["digest"]}, entry, found["facts"])
+                entry = accounts.get(root, "mail")
+            self.assertEqual([path for path, _ in server.posts], ["/entered"])
+            for verdict in ("ask", "free"):
+                found = ok("facts", action="click", ref=ref(ok("look"), "Show more"))["facts"]
+                self.assertEqual(browser_act.decide(browser_act.with_typed(str(tab), found), "click", {}, [])[0], verdict)
+                tab = ok("open", url="https://news.example/one-page")["tab"]
 
     @unittest.skipUnless(NODE, "node")
     def test_the_rules_of_a_fill_spare_other_tabs_and_end_without_the_worker(self):

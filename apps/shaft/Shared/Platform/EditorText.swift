@@ -18,10 +18,15 @@ private typealias SystemRepresentable = UIViewRepresentable
 @MainActor
 final class EditorText {
     fileprivate weak var anchor: SystemView?
+    /// The caret was put in it: its place counts also when a button has the keyboard.
+    var entered = false
 
     /// Shows `text` in place of `read`. False: it holds something else, a letter is being composed, or the text view is not
     /// found, so that this cannot be told: the version is asked for again (`catchUp`), and saving goes on without it.
-    func replace(_ read: String, with text: String) -> Bool {
+    ///
+    /// `caret`: text put in at a caret goes before the words after it, and the caret stays behind. Standing at `from` (or
+    /// with a selection that ends there), it goes to `to`.
+    func replace(_ read: String, with text: String, caret follows: (from: Int, to: Int)? = nil) -> Bool {
         guard let view = textView else { return false }
         #if os(macOS)
         guard view.string == read, !view.hasMarkedText(), let storage = view.textStorage else { return false }
@@ -32,7 +37,9 @@ final class EditorText {
         #endif
         // From its own text: an accent may be written in two ways that compare as equal.
         let changes = TextChanges(from: storage.string, to: text)
-        let selected = changes.moved(view.selectedRange)
+        let follows = follows.flatMap { view.selectedRange.upperBound == $0.from ? $0 : nil }
+        let selected = follows.map { NSRange(location: min($0.to, text.utf16.count), length: 0) }
+            ?? changes.moved(view.selectedRange)
         let before = caret(in: view)
         storage.beginEditing()
         if changes.changes.count > 1000, let first = changes.changes.first, let last = changes.changes.last {
@@ -66,6 +73,17 @@ final class EditorText {
             }
         }
         return true
+    }
+
+    /// Where the caret is in `text`, after any selection; nil: never put there, or it shows something else.
+    func caret(in text: String) -> Int? {
+        guard let view = textView else { return nil }
+        #if os(macOS)
+        guard entered || view.window?.firstResponder === view, view.string.utf16.elementsEqual(text.utf16) else { return nil }
+        #else
+        guard entered || view.isFirstResponder, view.text.utf16.elementsEqual(text.utf16) else { return nil }
+        #endif
+        return view.selectedRange.upperBound
     }
 
     private func keep(_ view: SystemTextView, at place: CGFloat) {
