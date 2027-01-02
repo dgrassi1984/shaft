@@ -708,7 +708,16 @@ def setup(base: Path, port: int):
                     },
                 },
             },
+            "sitter": {
+                "name": "sitter", "kind": "account", "hosts": ["sitter.example"],
+                "address": "operator@example.com", "created": "2026-12-28T16:20:00",
+                "account": {"state": "used"},
+            },
         },
+    }
+    # Kept outside keys_store so listing keys can never include an account password.
+    account_passwords: dict[tuple[str, str], str] = {
+        ("tundra", "sitter"): "Ex4mple-S1tter!9876",
     }
 
     def printable_ascii(text: str) -> bool:
@@ -773,6 +782,9 @@ def setup(base: Path, port: int):
                                           f"{key_name} holds a Google login and cannot be replaced here.")
                 if existing["kind"] == "login":
                     raise app_api.Refusal(409, "refused", "Fill in this login instead of replacing it.")
+                if existing["kind"] == "account":
+                    raise app_api.Refusal(409, "refused",
+                                          f"{key_name} holds an account and cannot be replaced here.")
                 if not replace:
                     raise app_api.Refusal(409, "exists", f"A key named {key_name} already exists.")
             bucket[key_name] = {
@@ -902,6 +914,52 @@ def setup(base: Path, port: int):
                 device["allowed"] = device["id"] in ids
             return app_api._json(200, keys_payload(n))
 
+    def reveal_instance_account_route(req, n):
+        body = app_api._body(req)
+        key_name = body.get("name")
+        if set(body) != {"name"} or not isinstance(key_name, str) or not key_name_re.fullmatch(key_name):
+            raise app_api.Refusal(400, "bad_request", "A valid account name is required.")
+        with keys_lock:
+            row = keys_store.get(n, {}).get(key_name)
+            password = account_passwords.get((n, key_name))
+            if row is None or row["kind"] != "account" or password is None:
+                raise app_api.Refusal(404, "not_found", f"No account named {key_name}.")
+            return app_api._json(200, {
+                "name": row["name"],
+                "username": row.get("address") or "",
+                "password": password,
+            })
+
+    def change_instance_account_route(req, n):
+        body = app_api._body(req)
+        key_name = body.get("name")
+        if (set(body) - {"name", "username", "password"}
+                or not isinstance(key_name, str) or not key_name_re.fullmatch(key_name)):
+            raise app_api.Refusal(400, "bad_request",
+                                  "An account change takes name, optional username and optional password.")
+        raw_username = body.get("username")
+        raw_password = body.get("password")
+        if raw_username is not None and not isinstance(raw_username, str):
+            raise app_api.Refusal(400, "bad_request", "User name must be one printable line.")
+        if raw_password is not None and not isinstance(raw_password, str):
+            raise app_api.Refusal(400, "bad_request", "Password must be one printable line.")
+        username = (raw_username or "").strip()
+        if username and (len(username) > 254 or any(not ch.isprintable() or ch in "\r\n" for ch in username)):
+            raise app_api.Refusal(400, "bad_request", "User name must be one printable line, up to 254 characters.")
+        password = raw_password or ""
+        if password and (len(password) > 256 or any(not ch.isprintable() or ch in "\r\n" for ch in password)):
+            raise app_api.Refusal(400, "bad_request", "Password must be one printable line.")
+        with keys_lock:
+            row = keys_store.get(n, {}).get(key_name)
+            if row is None or row["kind"] != "account":
+                raise app_api.Refusal(404, "not_found", f"No account named {key_name}.")
+            if username:
+                row["address"] = username
+            if password:
+                account_passwords[n, key_name] = password
+            row["account"] = {"state": "registered"}
+            return app_api._json(200, keys_payload(n))
+
     def delete_instance_key_route(req, n):
         body = app_api._body(req)
         key_name = body.get("name")
@@ -912,6 +970,7 @@ def setup(base: Path, port: int):
             if key_name not in bucket:
                 raise app_api.Refusal(404, "not_found", f"No key named {key_name}.")
             del bucket[key_name]
+            account_passwords.pop((n, key_name), None)
             return app_api._json(200, keys_payload(n))
 
     order_id_re = re.compile(r"^o[1-9][0-9]*$")
@@ -1196,7 +1255,8 @@ def setup(base: Path, port: int):
         r"/server/restart": {"GET": server_restart, "POST": server_restart},
     }
     key_patterns = {rf"/keys/{app_api.N}", rf"/keys/{app_api.N}/delete", rf"/keys/{app_api.N}/login",
-                    rf"/keys/{app_api.N}/code", rf"/keys/{app_api.N}/devices"}
+                    rf"/keys/{app_api.N}/code", rf"/keys/{app_api.N}/devices",
+                    rf"/keys/{app_api.N}/account", rf"/keys/{app_api.N}/reveal"}
     order_patterns = {rf"/orders/{app_api.N}", rf"/orders/{app_api.N}/drop"}
     urgent_alert_patterns = {rf"/urgent-alerts/{app_api.N}", rf"/urgent-alerts/{app_api.N}/cancel"}
     overridden_patterns = key_patterns | order_patterns | urgent_alert_patterns
@@ -1220,6 +1280,8 @@ def setup(base: Path, port: int):
         (rf"/keys/{app_api.N}/login", {"POST": fill_instance_login_route}),
         (rf"/keys/{app_api.N}/code", {"POST": instance_login_code_route}),
         (rf"/keys/{app_api.N}/devices", {"POST": instance_devices_route}),
+        (rf"/keys/{app_api.N}/account", {"POST": change_instance_account_route}),
+        (rf"/keys/{app_api.N}/reveal", {"POST": reveal_instance_account_route}),
         (rf"/keys/{app_api.N}/delete", {"POST": delete_instance_key_route}),
         (rf"/orders/{app_api.N}", {"GET": instance_orders_route, "POST": instance_orders_route}),
         (rf"/orders/{app_api.N}/drop", {"POST": drop_instance_order_route}),

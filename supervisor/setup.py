@@ -140,7 +140,7 @@ def _granted(a: dict) -> list[str]:
         lines.append("the tabs open in their own browser, which you may list and read"
                      + ("" if a["browser_tabs"]["alone"] else " when they write to you"))
     if a["browser_tabs"].get("act"):
-        lines.append("their browser, where you may act in conversation replies with browser_look and browser_act")
+        lines.append("their browser, where you may use browser_look, browser_act and account_new in conversation replies")
     if (a.get("screen") or {}).get("on"):
         lines.append("their Mac's screen: the window in front or the whole screen, which you may look at with "
                      "screen_look when they ask" + (" or while you work alone" if a["screen"]["alone"] else ""))

@@ -698,9 +698,10 @@ public struct InstanceKeyLogin: Codable, Sendable, Equatable {
     public var problem: String?
     public var cloud: InstanceKeyCloud?
     public var code: Code?
+    public var account: String?
 
     private enum CodingKeys: String, CodingKey {
-        case state, needs, uses, digest, hosts, url, problem, cloud, code
+        case state, needs, uses, digest, hosts, url, problem, cloud, code, account
     }
 
     public init(from decoder: any Decoder) throws {
@@ -713,6 +714,7 @@ public struct InstanceKeyLogin: Codable, Sendable, Equatable {
         url = try fields.decodeIfPresent(String.self, forKey: .url)
         problem = try fields.decodeIfPresent(String.self, forKey: .problem)
         code = try? fields.decodeIfPresent(Code.self, forKey: .code)
+        account = try? fields.decodeIfPresent(String.self, forKey: .account)
         do {
             cloud = try fields.decodeIfPresent(InstanceKeyCloud.self, forKey: .cloud)
         } catch {
@@ -721,9 +723,35 @@ public struct InstanceKeyLogin: Codable, Sendable, Equatable {
     }
 }
 
+public struct InstanceKeyAccount: Codable, Sendable, Equatable {
+    public var state: String
+
+    public init(state: String) {
+        self.state = state
+    }
+}
+
+/// Revealed credentials for one instance-created account (`POST /app/v1/keys/<n>/reveal`).
+/// Decoded on demand only: never `Encodable`, never persisted, and redacted in string descriptions.
+public struct InstanceAccountSecret: Decodable, Sendable, Equatable, CustomStringConvertible,
+                                     CustomDebugStringConvertible {
+    public let name: String
+    public let username: String
+    public let password: String
+
+    public init(name: String, username: String, password: String) {
+        self.name = name
+        self.username = username
+        self.password = password
+    }
+
+    public var description: String { "InstanceAccountSecret(\(name), redacted)" }
+    public var debugDescription: String { description }
+}
+
 public struct InstanceKey: Codable, Sendable, Equatable, Identifiable {
     public var name: String
-    /// `"key"`, `"google"` or `"login"` (future kinds still decode).
+    /// `"key"`, `"google"`, `"login"` or `"account"` (future kinds still decode).
     public var kind: String
     public var hosts: [String]
     public var header: String
@@ -731,10 +759,12 @@ public struct InstanceKey: Codable, Sendable, Equatable, Identifiable {
     public var address: String?
     public var created: String?
     public var login: InstanceKeyLogin?
+    public var account: InstanceKeyAccount?
 
     public var id: String { name }
     public var isGoogle: Bool { kind == "google" }
     public var isLogin: Bool { kind == "login" }
+    public var isAccount: Bool { kind == "account" }
 
     public init(name: String, kind: String = "key", hosts: [String] = [], header: String = "Authorization",
                 scheme: String = "Bearer", address: String? = nil, created: String? = nil) {
@@ -748,7 +778,7 @@ public struct InstanceKey: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, kind, hosts, header, scheme, address, created, login
+        case name, kind, hosts, header, scheme, address, created, login, account
     }
 
     public init(from decoder: any Decoder) throws {
@@ -761,6 +791,7 @@ public struct InstanceKey: Codable, Sendable, Equatable, Identifiable {
         address = try fields.decodeIfPresent(String.self, forKey: .address)
         created = try fields.decodeIfPresent(String.self, forKey: .created)
         login = try? fields.decodeIfPresent(InstanceKeyLogin.self, forKey: .login)   // one odd row never hides the list
+        account = try? fields.decodeIfPresent(InstanceKeyAccount.self, forKey: .account)
     }
 }
 

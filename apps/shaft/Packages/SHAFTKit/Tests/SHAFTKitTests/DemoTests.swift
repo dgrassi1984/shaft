@@ -623,12 +623,12 @@ struct DemoTests {
         let client = try #require(session.store?.client)
 
         let initial = try await client.instanceKeys("tundra")
-        #expect(initial.keys.map(\.name) == ["drive", "github", "lightbulb", "petshop"])
+        #expect(initial.keys.map(\.name) == ["drive", "github", "lightbulb", "petshop", "sitter"])
         #expect(try await client.instanceKeys("ada").keys.isEmpty)
 
         let added = try await client.setInstanceKey("tundra", name: "linear", value: "demo-secret",
                                                     hosts: ["https://api.linear.app/graphql"])
-        #expect(added.keys.map(\.name) == ["drive", "github", "lightbulb", "linear", "petshop"])
+        #expect(added.keys.map(\.name) == ["drive", "github", "lightbulb", "linear", "petshop", "sitter"])
         #expect(added.keys.first { $0.name == "linear" }?.hosts == ["api.linear.app"])
 
         let exists = await #expect(throws: APIError.self) {
@@ -649,12 +649,65 @@ struct DemoTests {
         #expect(refusedGoogle?.status == 409 && refusedGoogle?.code == "refused")
 
         let afterDelete = try await client.deleteInstanceKey("tundra", name: "linear")
-        #expect(afterDelete.keys.map(\.name) == ["drive", "github", "lightbulb", "petshop"])
+        #expect(afterDelete.keys.map(\.name) == ["drive", "github", "lightbulb", "petshop", "sitter"])
 
         let missing = await #expect(throws: APIError.self) {
             _ = try await client.deleteInstanceKey("tundra", name: "linear")
         }
         #expect(missing?.status == 404 && missing?.code == "not_found")
+    }
+
+    @Test func demoInstanceAccountRevealsChangesAndRefusesReplace() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+
+        let initial = try await client.instanceKeys("tundra")
+        let sitter = try #require(initial.keys.first { $0.name == "sitter" })
+        #expect(sitter.isAccount)
+        #expect(sitter.hosts == ["sitter.example"])
+        #expect(sitter.address == "operator@example.com")
+        #expect(sitter.account == InstanceKeyAccount(state: "registered"))
+
+        let revealed = try await client.revealInstanceAccount("tundra", name: "sitter")
+        #expect(revealed.name == "sitter")
+        #expect(revealed.username == "operator@example.com")
+        #expect(!revealed.password.isEmpty)
+
+        for nonAccount in ["github", "drive", "petshop", "missing"] {
+            let error = await #expect(throws: APIError.self) {
+                _ = try await client.revealInstanceAccount("tundra", name: nonAccount)
+            }
+            #expect(error?.status == 404 && error?.code == "not_found")
+        }
+
+        let refusedReplace = await #expect(throws: APIError.self) {
+            _ = try await client.setInstanceKey("tundra", name: "sitter", value: "other",
+                                                hosts: ["sitter.example"], replace: true)
+        }
+        #expect(refusedReplace?.status == 409 && refusedReplace?.code == "refused")
+
+        let renamed = try await client.changeInstanceAccount("tundra", name: "sitter", username: "new@sitter.example")
+        #expect(renamed.keys.first { $0.name == "sitter" }?.address == "new@sitter.example")
+        #expect(try await client.revealInstanceAccount("tundra", name: "sitter").password == revealed.password)
+
+        let rotatedPassword = "R0tated-S1tter!4321"
+        _ = try await client.changeInstanceAccount("tundra", name: "sitter", password: rotatedPassword)
+        let afterRotate = try await client.revealInstanceAccount("tundra", name: "sitter")
+        #expect(afterRotate.username == "new@sitter.example")
+        #expect(afterRotate.password == rotatedPassword)
+
+        let bad = await #expect(throws: APIError.self) {
+            _ = try await client.changeInstanceAccount("tundra", name: "sitter", password: "bad\nline-secret")
+        }
+        #expect(bad?.status == 400 && bad?.code == "bad_request")
+        #expect(bad?.message.contains("line-secret") == false)
+
+        _ = try await client.deleteInstanceKey("tundra", name: "sitter")
+        let deleted = await #expect(throws: APIError.self) {
+            _ = try await client.revealInstanceAccount("tundra", name: "sitter")
+        }
+        #expect(deleted?.status == 404 && deleted?.code == "not_found")
     }
 
     @Test func demoLoginRejectsStaleDigestAndAllowsCorrection() async throws {

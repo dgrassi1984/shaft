@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { codeVersion, googleExport, guardRules, isHTML, localPatterns, truncate, actionDigest, canonicalJSON, cutFacts, sellsSomething, sensitiveField, submitRule } from "../core.mjs";
+import { actRules, codeVersion, googleExport, guardRules, inAddress, isHTML, localPatterns, truncate, actionDigest, canonicalJSON, conceal, concealValue, cutFacts, digestInput, ownSubmitAllowed, passwordAllowed, scopeSecrets, sellsSomething, sensitiveField, submitRule } from "../core.mjs";
 
 test("the manifest uses the contracted identity and permissions", async () => {
   const manifest = JSON.parse(await readFile(new URL("../manifest.json", import.meta.url), "utf8"));
@@ -12,7 +12,7 @@ test("the manifest uses the contracted identity and permissions", async () => {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(codeVersion, manifest.version);
   assert.equal(manifest.incognito, "not_allowed");
-  assert.deepEqual(manifest.permissions, ["tabs", "scripting", "nativeMessaging", "storage", "declarativeNetRequest", "debugger"]);
+  assert.deepEqual(manifest.permissions, ["tabs", "scripting", "nativeMessaging", "storage", "declarativeNetRequest", "debugger", "alarms"]);
   assert.deepEqual(manifest.optional_host_permissions, ["<all_urls>"]);
   assert.equal(manifest.externally_connectable, undefined);
   assert.equal(manifest.content_scripts, undefined);
@@ -133,4 +133,107 @@ test("guard and submit changes share a queue and preserve each other's rules", a
   } finally {
     delete globalThis.chrome;
   }
+});
+
+const secret = "pw-own-9F3a";
+const passwordRow = { type: "password", sensitive: "password", value: secret, autocomplete: "current-password" };
+
+test("own is true only when every sensitive field is that password", () => {
+  assert.deepEqual(scopeSecrets([passwordRow], secret), { own: true, passwords: 1, new_password: false });
+  assert.equal(scopeSecrets([passwordRow], "").own, false);
+  assert.equal(scopeSecrets([passwordRow]).own, false);
+  assert.equal(scopeSecrets([{ ...passwordRow, value: "" }], secret).own, false);
+  assert.equal(scopeSecrets([{ ...passwordRow, value: "operator-typed-7Q" }], secret).own, false);
+  const confirm = [passwordRow, { ...passwordRow, value: "", autocomplete: "new-password" }];
+  assert.deepEqual(scopeSecrets(confirm, secret), { own: false, passwords: 2, new_password: true });
+  assert.equal(scopeSecrets([passwordRow, { type: "text", sensitive: "code", value: "otp-code-xy", autocomplete: "one-time-code" }], secret).own, false);
+  assert.equal(scopeSecrets([passwordRow, { type: "text", sensitive: "card", value: secret, autocomplete: "cc-number" }], secret).own, false);
+  // A card or a code stays false even when someone labels it as a password field.
+  assert.equal(scopeSecrets([{ type: "password", sensitive: "code", value: secret, autocomplete: "" }], secret).own, false);
+  assert.equal(scopeSecrets([{ type: "password", sensitive: "card", value: secret, autocomplete: "" }], secret).own, false);
+  assert.equal(scopeSecrets([], secret).own, false);
+  assert.equal(scopeSecrets([{ type: "text", sensitive: "", value: "hello", autocomplete: "section-a new-password" }], secret).new_password, true);
+  assert.equal(scopeSecrets([{ ...passwordRow, autocomplete: "new-password" }], secret).new_password, true);
+});
+
+test("a password action is only an editable https password field", () => {
+  const ok = { tag: "input", type: "password", sensitive: "password", editable: true, disabled: false, url: "https://login.example/in" };
+  assert.equal(passwordAllowed(ok), true);
+  for (const facts of [
+    { ...ok, url: "http://login.example/in" }, { ...ok, url: "http://localhost/in" }, { ...ok, url: "http://127.0.0.1/in" },
+    { ...ok, disabled: true }, { ...ok, editable: false }, { ...ok, type: "text" }, { ...ok, sensitive: "card" },
+    { ...ok, sensitive: "code" }, { ...ok, tag: "textarea" },
+  ]) assert.equal(passwordAllowed(facts), false, facts.url + facts.type + facts.sensitive);
+});
+
+test("submitting a sensitive form stays refused without the account password", () => {
+  const form = { own: true, sensitive: true, action: "https://login.example/session", passwords: 1, new_password: false };
+  const facts = { url: "https://login.example/in", submits: true, form };
+  const args = { action: "click", account: "mail", secret };
+  assert.equal(ownSubmitAllowed(facts, args), true);
+  assert.equal(ownSubmitAllowed(facts, { ...args, secret: "" }), false);
+  assert.equal(ownSubmitAllowed(facts, { action: "click", secret }), false);
+  assert.equal(ownSubmitAllowed({ ...facts, form: { ...form, own: false } }, args), false);
+  assert.equal(ownSubmitAllowed({ ...facts, url: "http://login.example/in" }, args), false);
+  assert.equal(ownSubmitAllowed({ ...facts, form: { ...form, action: "http://login.example/session" } }, args), false);
+  assert.equal(ownSubmitAllowed({ ...facts, submits: false }, { ...args, action: "press", key: "Enter" }), true);
+  assert.equal(ownSubmitAllowed({ ...facts, submits: false }, { ...args, action: "press", key: "Tab" }), false);
+  assert.equal(ownSubmitAllowed({ ...facts, submits: false }, args), false);
+});
+
+test("the account secret never enters the digest and is replaced wherever text is returned", async () => {
+  assert.equal(conceal(`Welcome ${secret}`, secret), "Welcome (hidden)");
+  assert.equal(conceal(secret, secret), "(hidden)");
+  assert.equal(conceal("untouched", secret), "untouched");
+  assert.equal(conceal(secret, ""), secret);
+  const facts = concealValue({
+    title: `Welcome ${secret}`, label: secret,
+    fields: [{ label: "Note", value: secret, cut: false }, { label: "Other", value: `x${secret}y`, cut: false }],
+    form: { own: true, action: "https://login.example/session" },
+  }, secret);
+  assert.equal(JSON.stringify(facts).includes(secret), false);
+  assert.equal(facts.fields[0].value, "(hidden)");
+  assert.equal(facts.fields[1].value, "x(hidden)y");
+  const kept = concealValue([["password", secret, true], ["note", `see ${secret}`]], secret);
+  const input = digestInput(facts, { action: "password", ref: 3, secret, account: "mail", text: "visible" }, kept);
+  assert.equal(JSON.stringify(input).includes(secret), false);
+  assert.equal(input.action, "password");
+  assert.equal(input.text, "visible");
+  assert.equal(input.secret, undefined);
+  const digest = await actionDigest(facts, { action: "password", ref: 3, secret, account: "mail" }, kept);
+  assert.equal(digest, await actionDigest(facts, { action: "password", ref: 3 }, kept));
+  // The copy that runs in the page has no module around it.
+  const copied = eval(`(${concealValue.toString()})`);
+  assert.equal(copied(secret, secret), "(hidden)");
+  assert.equal(copied({ value: secret }, secret).value, "(hidden)");
+  assert.equal(JSON.stringify(copied({ title: `a ${secret} b` }, secret)).includes(secret), false);
+});
+
+test("a filled password goes in no address and to one host, and filling it in sends nothing", () => {
+  const rules = (...args) => actRules(7, "https://site.example/a", [7], ["never.example"], true, ...args);
+  const blocks = list => list.map(rule => rule.condition);
+  const words = inAddress("Ab1*!@|x+ é(");
+  assert.ok(words.includes("Ab1*%21%40%7Cx%2B+%C3%A9%28"));
+  assert.ok(words.includes("Ab1*!%40%7Cx%2B%20%C3%A9("));
+  assert.ok(words.includes("Ab1%2A%21%40%7Cx%2B%20%C3%A9%28"));
+  assert.ok(words.every(word => /^[\x21-\x7e]+$/.test(word) && !word.includes("|")));
+  assert.deepEqual(inAddress(undefined), []);
+  for (const destination of [undefined, "", "site.example"]) {
+    const list = rules(destination, "pw-own-9F3a");
+    assert.ok(list.every(rule => rule.id >= 200 && rule.id < 300));
+    assert.equal(new Set(list.map(rule => rule.id)).size, list.length);
+    assert.ok(blocks(list).some(c => c.tabIds?.[0] === 7 && c.requestDomains?.[0] === "never.example"));
+    assert.ok(blocks(list).some(c => c.tabIds?.[0] === 7 && c.responseHeaders));
+    assert.ok(blocks(list).some(c => c.tabIds?.[0] === 7 && c.urlFilter === "pw-own-9F3a" && c.isUrlFilterCaseSensitive === false && c.resourceTypes.includes("image")));
+  }
+  assert.ok(blocks(rules("")).some(c => c.tabIds?.[0] === 7 && c.requestMethods && c.resourceTypes.includes("xmlhttprequest")));
+  assert.ok(!blocks(rules("site.example")).some(c => c.requestMethods && c.resourceTypes.includes("xmlhttprequest")));
+});
+
+test("filling in holds only the forms of the other open tabs", () => {
+  const other = actRules(7, "https://site.example/a", [7, 8], ["never.example"], false, "", "pw-own-9F3a")
+    .map(rule => rule.condition).filter(c => c.tabIds?.includes(8));
+  assert.ok(other.some(c => c.requestMethods && !c.resourceTypes.includes("xmlhttprequest")));
+  assert.ok(other.every(c => c.urlFilter || !c.resourceTypes.some(type => !["main_frame", "sub_frame"].includes(type))));
+  assert.ok(!other.some(c => c.responseHeaders));
 });

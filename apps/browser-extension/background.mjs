@@ -1,4 +1,4 @@
-import { codeVersion, googleExport, isHTML, textLimit, truncate } from "./core.mjs";
+import { codeVersion, googleExport, inspectPage, isHTML, textLimit, truncate } from "./core.mjs";
 import { actingBusy, browserOperation, restoreStopped, stoppedRuns, TabError } from "./act.mjs";
 import { changeGuard } from "./rules.mjs";
 
@@ -452,22 +452,37 @@ async function imageTab(tab) {
     if (!tab.active || !(await unchanged(tab)).active || switched) {
       throw new TabError("not-visible", "That tab is not active in its window.");
     }
-    // The server refuses the picture when it shows a frame of a site the operator blocked.
-    const frames = await chrome.scripting.executeScript({
-      target: { tabId: tab.id, allFrames: true }, func: () => location.href,
-    }).then(found => found.map(frame => frame.result).filter(Boolean), () => []);
+    const metadata = { url: tab.url, title: tab.title ?? "" };
+    const before = await checkImageFrames(tab.id);
+    if (before.some(frame => frame.page_password)) return { ...metadata, page_password: true };
     const jpeg = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg" });
+    const after = await checkImageFrames(tab.id);
     if (!(await unchanged(tab)).active || switched) {
       throw new TabError("not-visible", "That tab was no longer active when captured.");
     }
     if (navigated) throw new TabError("failed", "The tab changed during the request. Try again.");
+    if (after.some(frame => frame.page_password)) return { ...metadata, page_password: true };
     const data = jpeg.slice(jpeg.indexOf(",") + 1);
     if (data.length > 29_000_000) throw new TabError("too-large", "The tab image is too large.");
-    return { url: tab.url, title: tab.title ?? "", frames, jpeg: data };
+    // The server also refuses images of blocked frames.
+    const frames = [...new Set([...before, ...after].map(frame => frame.url))];
+    return { ...metadata, frames, jpeg: data };
   } finally {
     chrome.tabs.onActivated.removeListener(activated);
     chrome.tabs.onUpdated.removeListener(updated);
   }
+}
+
+async function checkImageFrames(tabId) {
+  const found = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    world: "ISOLATED",
+    func: inspectPage, args: ["page-password"],
+  }).catch(() => []);
+  if (!found.some(frame => frame.frameId === 0) || found.some(frame => !frame.result)) {
+    throw new TabError("failed", "The browser could not check the tab for filled passwords.");
+  }
+  return found.map(frame => frame.result);
 }
 
 // Last, once the queues above exist: the tabs of the worker before a reload, then the first look for an update.

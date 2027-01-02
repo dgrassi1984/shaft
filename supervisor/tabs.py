@@ -29,6 +29,7 @@ OLD = ("The SHAFT browser extension running in the operator's browser is too old
 OPEN_VERSION = (0, 3, 0)   # 0.2.0 refused every page: its guard rule was over the browser's size limit
 OPEN_TIMEOUT = 45
 ACT_VERSION = (0, 4, 0)
+PASSWORD_VERSION = (0, 5, 0)
 ACT_OPS = ("look", "facts", "act")
 # Names that only make sense inside the operator's own network or the tailnet: never opened with his session.
 LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".home.arpa", ".intranet", ".corp", ".ts.net",
@@ -58,7 +59,7 @@ Conflict = hostspool.Conflict   # an answer without an outstanding request, or w
 
 class ActionError(Refused):
     def __init__(self, code):
-        self.code = code
+        self.code = code if code in _ERRORS else "failed"
         super().__init__(_ERRORS.get(code, _ERRORS["failed"]))
 
 
@@ -295,6 +296,8 @@ def call(op, args, timeout=30) -> dict:
         raise Refused("More than one browser matches this tab handle. Reconnect one browser and list the tabs again.")
     host = next(iter(matching))
     if op in ACT_OPS:
+        if args.keys() & {"account", "secret", "hide"} and _version(matching[host].get("version")) < PASSWORD_VERSION:
+            raise Refused("Update the SHAFT browser extension to use an account password.")
         if _version(matching[host].get("version")) < ACT_VERSION:
             raise Refused("Update the SHAFT browser extension to act.")
         # The browser itself keeps an action away from the never list: afterwards the site would already have been visited.
@@ -347,8 +350,31 @@ def remember(name, handle, talk, url, *, opened=False):
         data = {k: v for k, v in (_CONTROL.read(file) or {}).items() if v.get("at", 0) > week}
         old = data.get(handle, {})
         data[handle] = {"handle": handle, "talk": talk, "host": list(origin(url)),
-                        "at": time.time(), "opened": opened or old.get("opened", False)}
+                        "at": time.time(), "opened": opened or old.get("opened", False),
+                        **({"typed": old["typed"]} if "typed" in old else {})}
         _CONTROL.write(file, data)
+
+
+def set_typed(name, handle, account, doc):
+    """An account's password goes into this page (`doc`). Nothing takes the mark away: no click proves that the page sent
+    it, or that its script let it go. Another page is another `doc`."""
+    with _CONTROL.locked() as path:
+        file = path / f"{name}.json"
+        data = _CONTROL.read(file) or {}
+        row = data.setdefault(handle, {"at": time.time()})
+        row["typed"] = {**row.get("typed", {}), doc: account}   # going back can bring an earlier page as it was
+        _CONTROL.write(file, data)
+
+
+def typed(handle, doc):
+    """(instance, account) whose password was filled in on this page: the page's script may still hold it
+    after its field is gone, and another instance may be the next to act there."""
+    with _CONTROL.locked() as path:
+        for file in path.glob("*.json"):
+            account = (_CONTROL.read(file) or {}).get(handle, {}).get("typed", {}).get(doc)
+            if account:
+                return file.stem, account
+    return None
 
 
 def foreign(name, handle):

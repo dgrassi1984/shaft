@@ -5371,7 +5371,7 @@ def _keys_verb(req: Request, n: str, args: list[str], value: str | None = None) 
         status = {"bad_request": 400, "not_found": 404}.get(kind, 409)
         raise Refusal(status, kind if kind in ("bad_request", "not_found", "exists", "changed") else "refused",
                       _verb_said(rows))
-    if args[0] in {"login", "code", "delete"}:
+    if args[0] in {"login", "code", "delete", "account"}:
         apns.refresh_widgets()
     return _json(200, {"keys": last["keys"], **({"warning": last["warning"]} if last.get("warning") else {})})
 
@@ -5408,7 +5408,8 @@ def _fill_login(req: Request, n: str) -> Response:
             or not all(isinstance(data.get(k, ""), str) for k in ("username", "password")):
         raise Refusal(400, "bad_request", "A login takes name, digest, username and password.")
     typed = {k: data.get(k, "") for k in ("username", "password")}
-    return _keys_verb(req, n, ["login", name, "--digest=" + digest, *(["--cloud"] if data.get("cloud") else [])], json.dumps(typed))
+    return _keys_verb(req, n, ["login", name, "--digest=" + digest, *(["--cloud"] if data.get("cloud") else []),
+                               *(["--account"] if data.get("account") else [])], json.dumps(typed))
 
 
 def _login_code(req: Request, n: str) -> Response:
@@ -5449,6 +5450,31 @@ def _delete_key(req: Request, n: str) -> Response:
     if set(data) != {"name"} or not isinstance(name, str) or not SECRET_NAME_RE.fullmatch(name):
         raise Refusal(400, "bad_request", "A valid key name is required.")
     return _keys_verb(req, n, ["delete", name])
+
+
+def _change_account(req: Request, n: str) -> Response:
+    data = _body(req)
+    name = data.pop("name", None)
+    if (not isinstance(name, str) or not core.SECRET_NAME_RE.fullmatch(name) or set(data) - {"username", "password"}
+            or not all(isinstance(v, str) for v in data.values())):
+        raise Refusal(400, "bad_request", "An account change takes name and optional username and password.")
+    return _keys_verb(req, n, ["account", name], json.dumps(data))
+
+
+def _reveal_account(req: Request, n: str) -> Response:
+    from . import accounts
+    data = _body(req)
+    name = data.get("name")
+    if set(data) != {"name"} or not isinstance(name, str) or not core.SECRET_NAME_RE.fullmatch(name):
+        raise Refusal(400, "bad_request", "A valid key name is required.")
+    try:
+        entry = accounts.get(core.instance_root(n), name)
+    except SystemExit:
+        entry = None
+    if entry is None:
+        raise Refusal(404, "not_found", "There is no account with that name.")
+    log(f"{_who(req)}: operator showed the password for {n}'s account {name}")
+    return _json(200, {"name": name, "username": entry["username"], "password": entry["password"]})
 
 
 # -- SSH hosts (§18.6.4) ----------------------------------------------------------------------------------------------
@@ -5977,6 +6003,8 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/keys/{N}/code", {"POST": _login_code}),
     (rf"/keys/{N}/devices", {"POST": _key_devices}),
     (rf"/keys/{N}/delete", {"POST": _delete_key}),
+    (rf"/keys/{N}/account", {"POST": _change_account}),
+    (rf"/keys/{N}/reveal", {"POST": _reveal_account}),
     (rf"/ssh/{N}", {"GET": _ssh, "POST": _ssh}),
     (rf"/ssh/{N}/scan", {"POST": _ssh_scan}),
     (rf"/ssh/{N}/(?P<ident>h-[0-9a-f]{{8}})/(?P<act>log)", {"GET": _ssh_host}),
