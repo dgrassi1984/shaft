@@ -528,6 +528,10 @@ struct CommentComposer: View {
     @State private var submitted = false
     @State private var dictation = FieldDictation()
     @FocusState private var focused: Bool
+    #if os(iOS)
+    /// A line of the text.
+    @ScaledMetric(relativeTo: .body) private var line: CGFloat = 22
+    #endif
 
     private var instance: String {
         (docs as? DocumentsStore)?.instance ?? screen?.instance ?? (docs as? ArtifactsStore)?.instance ?? ""
@@ -554,7 +558,7 @@ struct CommentComposer: View {
     var body: some View {
         #if os(macOS)
         // A compact sheet sized to what it holds (no scroll view, no minimum height): its title in line with the
-        // fields, the field growing as it is written, the actions at its foot. Return writes a new line; ⌘↩ sends.
+        // fields, the field growing as it is written, the actions at its foot.
         VStack(alignment: .leading, spacing: 0) {
             Text(title)
                 .font(.headline)
@@ -643,8 +647,9 @@ struct CommentComposer: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The comment's text, 5 lines tall at first and growing to 12 as it is written. On the Mac a text view, where
-    /// Return writes a new line (a text field's Return ended the editing and the next key replaced the whole text).
+    /// The comment's text, 5 lines tall at first and growing to 12 as it is written. Return sends and Option-Return is a
+    /// new line, as in the chat; on the on-screen keyboard Return is a new line. A text view on both: a text field's
+    /// Return ends the editing, and what is typed next is lost or replaces the whole text.
     @ViewBuilder
     private var field: some View {
         #if os(macOS)
@@ -660,6 +665,7 @@ struct CommentComposer: View {
                     .foregroundStyle(Color.textPrimary)
                     .scrollContentBackground(.hidden)
                     .focused($focused)
+                    .returnSends(submitIfAny)
                     .accessibilityLabel("Your comment")
             }
             .overlay(alignment: .topLeading) {
@@ -673,12 +679,9 @@ struct CommentComposer: View {
                 }
             }
         #else
-        TextField("Your comment", text: $text, axis: .vertical)
-            .textFieldStyle(.plain)
-            .font(.body)
-            .foregroundStyle(Color.textPrimary)
-            .lineLimit(5...12)
+        ReplyField(placeholder: "Your comment", text: $text, maxHeight: line * 12, send: submitIfAny)
             .focused($focused)
+            .frame(maxWidth: .infinity, minHeight: line * 5, alignment: .topLeading)
         #endif
     }
 
@@ -692,17 +695,21 @@ struct CommentComposer: View {
     private var sendButton: some View {
         Button(action) { submit() }
             .disabled(submitted || (empty && !dictation.hasPendingAudio))
-            .help(String(localized: "\(action) (⌘↩)"))
+            .help(String(localized: "\(action) (↩)"))
     }
 
     /// ⌘↩, on the Mac and with a keyboard on iPad: sends as the button does, and takes the key even while there is
     /// nothing to send. A disabled button lets it through to the menu bar, where Chat → Send sent the chat's own draft.
     private var sendShortcut: some View {
-        Button("") { if !empty || dictation.hasPendingAudio { submit() } }
+        Button("", action: submitIfAny)
             .keyboardShortcut(.return, modifiers: .command)
             .opacity(0)
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
+    }
+
+    private func submitIfAny() {
+        if !empty || dictation.hasPendingAudio { submit() }
     }
 
     private func start() {

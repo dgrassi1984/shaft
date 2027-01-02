@@ -47,6 +47,22 @@ struct ReturnSendsPinTests {
         #expect(question.contains(".disabled(finishing)"))
     }
 
+    /// 2027-01-02: Return in a comment or in a page's message was a new line. The page opens its sheet itself, so a
+    /// Return already on its way must not send it: nothing goes before `ready`, and a held key sends once at most.
+    @Test func commentsAndPageMessagesSendOnReturn() throws {
+        let comment = try source("Documents/CommentViews.swift")
+        #expect(comment.contains(".returnSends(submitIfAny)"))
+        #expect(comment.contains("ReplyField(placeholder: \"Your comment\", text: $text,"))
+        let page = try source("Artifacts/PageMessageSheet.swift")
+        #expect(page.contains(".returnSends(submit)"))
+        #expect(page.contains("onKey: { _ in submit() }"))
+        #expect(page.contains("private func submit() {\n        guard canSend else { return }"))
+        #expect(page.contains("private var canSend: Bool {\n        draft.ready && "))
+        let field = try source("Platform/TextViews.swift")
+        #expect(field.contains("for command in [send, queue, ctrlQueue] { command.repeatBehavior = .nonRepeatable }"))
+        #expect(field.contains("if press.phase == .down { send() }"))
+    }
+
     @Test func composerLetsTheEditorInsertTheNewline() throws {
         let composer = try source("Composer/ComposerView.swift")
         #expect(composer.contains(".returnSends("))

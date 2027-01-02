@@ -24,6 +24,8 @@ struct ReplyField: View {
     /// Its place among the fields the keyboard can go to.
     var focused: FocusState<Int?>.Binding?
     var index = 0
+    /// How tall it grows before it scrolls (iOS).
+    var maxHeight: CGFloat = 180
     var send: () -> Void
     #if os(iOS)
     @Environment(\.isEnabled) private var isEnabled
@@ -37,7 +39,7 @@ struct ReplyField: View {
     private var field: some View {
         #if os(iOS)
         // Not a TextField: a hardware Return ends its editing even when it is handled, and what is typed next is lost.
-        ComposerTextView(text: $text, height: $height, placeholder: String(localized: placeholder), maxHeight: 180,
+        ComposerTextView(text: $text, height: $height, placeholder: String(localized: placeholder), maxHeight: maxHeight,
                          focusRequest: 0, isEditable: isEnabled, onKey: { _ in send() })
             .frame(height: height)
             .padding(.horizontal, -Design.Composer.horizontalInset)       // its text starts where a TextField's does
@@ -63,7 +65,7 @@ enum FieldReturnAction: Equatable {
 }
 
 extension View {
-    /// Return in a focused text field, by the composer's rules. With no `queue`, Cmd-Return passes to the shortcuts.
+    /// Return in a focused text field or editor, by the composer's rules. With no `queue`, Cmd-Return passes to the shortcuts.
     func returnSends(_ send: @escaping () -> Void, queue: (() -> Void)? = nil) -> some View {
         // Keypad Enter arrives as U+0003.
         onKeyPress(keys: [.return, "\u{3}"], phases: [.down, .repeat]) { press in
@@ -276,6 +278,7 @@ final class ComposerUITextView: UITextView {
         let option = UIKeyCommand(input: "\r", modifierFlags: .alternate, action: #selector(newLine))
         send.discoverabilityTitle = String(localized: "Send")
         for command in [send, queue, ctrlQueue, shift, option] { command.wantsPriorityOverSystemBehavior = true }
+        for command in [send, queue, ctrlQueue] { command.repeatBehavior = .nonRepeatable }   // a held key sends once
         return [send, queue, ctrlQueue, shift, option]
     }
 

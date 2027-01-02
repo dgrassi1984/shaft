@@ -431,11 +431,23 @@ struct NativeChromePinTests {
         let card = composer[try #require(composer.range(of: "struct QuoteCard: View {")).lowerBound...]
         #expect(card.contains("answerField\n                DictateButton(dictation, text: $quote.answer,"))
         for path in ["Shared/Documents/CommentViews.swift", "Shared/Cycles/CyclesPanel.swift", "Shared/Chat/ChatSheets.swift",
-                     "Shared/Feed/QuestionCard.swift"] {   // Contacts has no field: the operator asks his own instance
+                     "Shared/Feed/QuestionCard.swift", "Shared/Feed/FeedRowsViews.swift",
+                     "Shared/Settings/InstanceOrdersSection.swift", "Shared/Root/GroupContextView.swift"] {   // Contacts has no field: the operator asks his own instance
             let source = try shared(path)
             #expect(source.contains("DictateButton(dictation, text:"), "\(path) has no 🎙")
             #expect(source.contains("guard await dictation.finishForSend(timeout: .seconds(4))"), "\(path) sends while it still writes")
         }
+    }
+
+    /// 2027-01-02: the message a page wrote could not be dictated into. The words go in at the caret, and a Cancel while
+    /// Send waits for the last of them sends nothing.
+    @Test func aPagesMessageCanBeDictatedInto() throws {
+        let page = try shared("Shared/Artifacts/PageMessageSheet.swift")
+        #expect(page.contains("DictateButton(dictation, text: $draft.text, instance: instance)"))
+        #expect(page.contains("dictation.editor = editor"))
+        #expect(page.contains("guard draft.finishing else { return }"))
+        #expect(page.contains("draft.finishing = false\n        dictation.stopNow()\n        cancel()"))
+        #expect(page.components(separatedBy: "Button(\"Cancel\", action: stopAndCancel)").count == 3)
     }
 
     /// Bug 2026-12-18: the model's name, 🎙 and Send stood beside the field and narrowed it, so a long message wrapped

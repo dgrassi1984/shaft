@@ -43,6 +43,20 @@ struct ReturnSendsTests {
     }
 
     @Test func returnSendsAndShiftReturnEditsAtTheCaret() async throws {
+        try await pressesReturn { text, send in
+            TextField("Reply", text: text, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(1...4)
+                .returnSends(send)
+        }
+    }
+
+    /// 2027-01-02: Return in a comment, or in a page's message, was a new line.
+    @Test func returnSendsFromAnEditorToo() async throws {
+        try await pressesReturn { text, send in TextEditor(text: text).returnSends(send) }
+    }
+
+    private func pressesReturn(@ViewBuilder in field: (Binding<String>, @escaping () -> Void) -> some View) async throws {
         let app = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 240, height: 100),
                               styleMask: .borderless, backing: .buffered, defer: false)
@@ -52,10 +66,7 @@ struct ReturnSendsTests {
         var text = "abcd"
         var sends = 0
         let host = NSHostingView(rootView:
-            TextField("Reply", text: Binding(get: { text }, set: { text = $0 }), axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(1...4)
-                .returnSends { sends += 1 }
+            field(Binding(get: { text }, set: { text = $0 }), { sends += 1 })
         )
         window.contentView = host
         // The window only hosts the field. Its events are dispatched locally.

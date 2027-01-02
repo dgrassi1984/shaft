@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Dictation into a field (its 🎙, `DictateButton`): the composer's, a ↩ Reply card's answer, a comment, feedback. The
 /// microphone goes into the on-device transcriber, as voice mode hears, with what is heard written into the field live,
-/// after what was already there (`DictationText`). Nothing is sent: you read it, fix it and send it as you would typed
+/// after what was already there, or at the caret of a field that has an `editor` (`DictationText`). Nothing is sent: you read it, fix it and send it as you would typed
 /// words. The language is the one voice mode uses with the instance (VoicePreferences), switched from the button's menu.
 ///
 /// Each field has its own; one listens at a time, and starting in one field stops the other. Dictation stops, keeping
@@ -51,6 +51,9 @@ final class FieldDictation {
     @ObservationIgnored private(set) weak var chat: ChatStore?
     /// In that chat, the Reply card whose answer it writes; nil for the main field.
     @ObservationIgnored private var answer: Int?
+    /// The field's text view, where the words go in at the caret (a page's message, which is there before you speak);
+    /// nil: after what the field holds.
+    @ObservationIgnored var editor: EditorText?
     /// How many of its buttons are on show: a view made anew comes before the old one goes.
     private var buttons = 0
     /// Its field is on show.
@@ -111,7 +114,8 @@ final class FieldDictation {
         ])
     }
 
-    private func writeDictation(_ value: String, to target: Binding<String>) {
+    /// `caret`: where the dictated words ended in the field, and where they end now.
+    private func writeDictation(_ value: String, to target: Binding<String>, caret: (from: Int, to: Int)) {
         writingDictation = true
         defer { writingDictation = false }
         if let chat {
@@ -119,6 +123,9 @@ final class FieldDictation {
             if !UXLog.shared.isOn { main.clearComposeTiming() }
             else if !value.isEmpty { main.wroteDictation = true }
         }
+        // An empty text view has no font to give what is put in: its binding does.
+        let read = target.wrappedValue
+        if let editor, !read.isEmpty { _ = editor.replace(read, with: value, caret: caret) }
         target.wrappedValue = value
     }
 
@@ -229,7 +236,7 @@ final class FieldDictation {
         self.instance = instance
         self.language = language
         self.field = field
-        text = DictationText(base: field.wrappedValue)
+        text = DictationText(base: field.wrappedValue, caret: editor?.caret(in: field.wrappedValue))
         written = field.wrappedValue
         let (events, results) = AsyncStream<TranscriptEvent>.makeStream()
         self.results = results
@@ -364,8 +371,9 @@ final class FieldDictation {
         if let refined {
             let current = target.wrappedValue
             tracked.trackFieldEdit(to: current)
+            let end = tracked.end ?? current.utf16.count
             if let updated = tracked.apply(refined: refined, to: current), updated != current {
-                writeDictation(updated, to: target)
+                writeDictation(updated, to: target, caret: (end, updated.utf16.count - (current.utf16.count - end)))
             }
         }
         finishRefining(generation: mine)
@@ -535,17 +543,18 @@ final class FieldDictation {
         // Typed into while a result was on its way: the hand wins, and dictation stops.
         if field.wrappedValue != written {
             if flushing, text.heard.isEmpty {
-                text = DictationText(base: field.wrappedValue)
+                text = DictationText(base: field.wrappedValue, caret: editor?.caret(in: field.wrappedValue))
             } else {
                 if !flushing { stopNow() }
                 return
             }
         }
+        let end = text.end
         text.apply(event)
         let new = text.text
         guard new != field.wrappedValue else { return }
         written = new
-        writeDictation(new, to: field)
+        writeDictation(new, to: field, caret: (end, text.end))
     }
 
     private func cancelRefinement() {

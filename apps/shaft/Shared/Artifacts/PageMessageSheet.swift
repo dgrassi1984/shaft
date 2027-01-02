@@ -14,6 +14,8 @@ final class PageMessageDraft: Identifiable {
     var stateError: String?
     var sendError: String?
     var sending = false { didSet { proposal.sending = sending } }
+    /// Send waits for dictation's last words; Cancel, or the page going away, takes it back.
+    var finishing = false
     var ready = false
     var stateAttempt = 0
 
@@ -36,7 +38,12 @@ struct PageMessageSheet: View {
     let send: @MainActor (String) -> Void
     @FocusState private var focused: Bool
     @State private var textHeight: CGFloat = 216
+    @State private var dictation = FieldDictation()
+    /// Dictated words go in at its caret.
+    @State private var editor = EditorText()
     #if os(iOS)
+    /// The text view measures itself; its box here is as tall as `textHeight` says.
+    @State private var fieldHeight: CGFloat = 216
     @State private var detent = PresentationDetent.medium
     #endif
 
@@ -55,7 +62,7 @@ struct PageMessageSheet: View {
                 .padding(.bottom, Design.Space.s12)
             fields
             SheetFooter {
-                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction).disabled(draft.sending)
+                Button("Cancel", action: stopAndCancel).keyboardShortcut(.cancelAction).disabled(draft.sending)
                 sendButton.compactPrimary()
             }
             .padding(.horizontal, -Design.Space.gutter)
@@ -71,6 +78,7 @@ struct PageMessageSheet: View {
         .background { sendShortcut }
         .task(id: draft.stateAttempt) { await readState() }
         .task { await enableAfterDelay() }
+        .onDisappear { draft.finishing = false }
         #else
         NavigationStack {
             ScrollView {
@@ -83,7 +91,7 @@ struct PageMessageSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: cancel).disabled(draft.sending)
+                    Button("Cancel", action: stopAndCancel).disabled(draft.sending)
                 }
                 ToolbarItem(placement: .confirmationAction) { sendButton }
             }
@@ -95,9 +103,11 @@ struct PageMessageSheet: View {
         .interactiveDismissDisabled(draft.sending)
         .task(id: draft.stateAttempt) { await readState() }
         .task { await enableAfterDelay() }
+        .onDisappear { draft.finishing = false }
         #endif
     }
 
+    /// The page opened this, not the operator: a Return he was already pressing, like a click, must not send it.
     private func enableAfterDelay() async {
         do { try await Task.sleep(for: .milliseconds(600)) }
         catch { return }
@@ -117,31 +127,18 @@ struct PageMessageSheet: View {
                 .font(.callout)
                 .foregroundStyle(Color.textPrimary)
             }
-            TextEditor(text: $draft.text)
-                .font(.body)
-                .foregroundStyle(Color.textPrimary)
-                .scrollContentBackground(.hidden)
-                .focused($focused)
-                .accessibilityLabel(Text("Message", tableName: "PageMessage"))
-                .frame(height: min(max(textHeight, 216), maxEditorHeight))
-                .background(alignment: .topLeading) {
-                    // Measure the editor's text insets and keep the last blank line.
-                    Text(verbatim: draft.text + (draft.text.hasSuffix("\n") ? "\u{200B}" : ""))
-                        .font(.body)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 8)
-                        .hidden()
-                        .accessibilityHidden(true)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
-                }
+            HStack(alignment: .bottom, spacing: Design.Space.s4) {
+                field
+                DictateButton(dictation, text: $draft.text, instance: instance)
+            }
                 .padding(Design.Space.s12)
                 .elevatedBlock()
                 .overlay {
                     RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
                         .strokeBorder(focused ? Color.brand.opacity(0.8) : Color.hairline, lineWidth: focused ? 1.5 : 1)
                 }
-                .disabled(draft.sending)
+                .disabled(draft.sending || draft.finishing)
+                .onAppear { dictation.editor = editor }
             if let validation {
                 Text(validation).font(.footnote).foregroundStyle(Color.danger)
             }
@@ -155,6 +152,49 @@ struct PageMessageSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Return sends and Option-Return is a new line, as in the chat; on the on-screen keyboard Return is a new line.
+    private var field: some View {
+        editorView
+            .focused($focused)
+            .reached(by: editor)
+            .frame(height: min(max(textHeight, 216), maxEditorHeight))
+            .background(alignment: .topLeading) {
+                // Measure the editor's text insets and keep the last blank line.
+                Text(verbatim: draft.text + (draft.text.hasSuffix("\n") ? "\u{200B}" : ""))
+                    .font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, Self.inset.width)
+                    .padding(.vertical, Self.inset.height)
+                    .hidden()
+                    .accessibilityHidden(true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
+            }
+    }
+
+    @ViewBuilder
+    private var editorView: some View {
+        #if os(macOS)
+        TextEditor(text: $draft.text)
+            .font(.body)
+            .foregroundStyle(Color.textPrimary)
+            .scrollContentBackground(.hidden)
+            .returnSends(submit)
+            .accessibilityLabel(Text("Message", tableName: "PageMessage"))
+        #else
+        ComposerTextView(text: $draft.text, height: $fieldHeight,
+                         placeholder: String(localized: "Message", table: "PageMessage"), maxHeight: maxEditorHeight,
+                         focusRequest: 0, isEditable: !draft.sending && !draft.finishing, onKey: { _ in submit() })
+            .padding(.horizontal, -Design.Composer.horizontalInset)       // its text starts where the words above do
+        #endif
+    }
+
+    /// The text's insets in its view.
+    #if os(macOS)
+    private static let inset = CGSize(width: 5, height: 8)
+    #else
+    private static let inset = CGSize(width: 0, height: Design.Composer.textInset)
+    #endif
+
     private var cleaned: String { PageMessage.clean(draft.text) }
 
     private var validation: String? {
@@ -166,12 +206,15 @@ struct PageMessageSheet: View {
         return nil
     }
 
-    private var canSend: Bool { draft.ready && draft.rev != nil && !draft.sending && validation == nil }
+    private var canSend: Bool {
+        draft.ready && draft.rev != nil && !draft.sending && !draft.finishing
+            && (validation == nil || cleaned.isEmpty && dictation.hasPendingAudio)
+    }
 
     private var sendButton: some View {
         Button("Send", action: submit)
             .disabled(!canSend)
-            .help(Text("Send (⌘↩)", tableName: "PageMessage"))
+            .help(Text("Send (↩)", tableName: "PageMessage"))
     }
 
     private var sendShortcut: some View {
@@ -184,6 +227,18 @@ struct PageMessageSheet: View {
 
     private func submit() {
         guard canSend else { return }
-        send(cleaned)
+        draft.finishing = true
+        Task {
+            let finished = await dictation.finishForSend(timeout: .seconds(4))
+            guard draft.finishing else { return }               // cancelled, or closed by the page
+            draft.finishing = false
+            if finished, canSend { send(cleaned) }
+        }
+    }
+
+    private func stopAndCancel() {
+        draft.finishing = false
+        dictation.stopNow()
+        cancel()
     }
 }
