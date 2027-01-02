@@ -36,6 +36,7 @@ morning brief could not write notes/ and its 20 KB fallback was cut at 4,000 cha
 """
 from __future__ import annotations
 
+import calendar
 import contextlib
 import fcntl
 import hashlib
@@ -384,23 +385,47 @@ def _slot(*what: str):
             yield None
             return
         try:
-            lock.truncate(0)                                     # the number in it was of the last one (_end_left_over)
             yield lock
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def _end_left_over(name: str, plugin: str) -> None:
-    """End the plugin of a run whose supervisor was killed: it goes on by itself, writes where the next one does, and
-    nothing else would stop it. It holds the job's slot, and wrote who it is there before it began."""
-    with _slot("run", name, plugin) as free:
-        if free:
-            return
+def _boot() -> str:
+    """Stands for this start of the Mac, since process numbers begin again with the next; "" when it cannot be told."""
     try:
-        pid = int(_slot_file("run", name, plugin).read_text())
-        said = subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout
-        if said and not said.rstrip("\n").endswith(f"-m shaft.plugin_runner {plugin}"):
-            return                                               # another's; with none, its group is what it started
+        return subprocess.run(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+@contextlib.contextmanager
+def _usual_stop():
+    """What SIGTERM does is put back after a run, which has its own way (_run)."""
+    usual = signal.getsignal(signal.SIGTERM)
+    try:
+        yield
+    finally:
+        if signal.getsignal(signal.SIGTERM) is not usual:
+            signal.signal(signal.SIGTERM, usual)
+
+
+def _end_left_over(name: str, plugin: str) -> None:
+    """End what is at work of a run whose supervisor was killed: it goes on by itself, writes where the next one does, and
+    nothing else would stop it. Its first process wrote its number with the job's slot before it began, and the number went
+    when the run ended. What that process started may be at work without it, and without the slot."""
+    path = _slot_file("run", name, plugin)
+    try:
+        pid, boot = path.read_text().split()
+        pid, wrote = int(pid), path.stat().st_mtime
+        if boot != _boot():
+            return
+        said = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
+                              env={"LC_ALL": "C", "TZ": "UTC"}).stdout.strip()
+        # It wrote as it began, whatever it runs now: one that began at another time is another's. With none, its number
+        # was not given again for as long as anything of its group is there
+        if said and abs(calendar.timegm(time.strptime(said, "%a %b %d %H:%M:%S %Y")) - wrote) > 5:
+            return
         if _running(entry(name, plugin)):                        # asked last: whoever wrote its number said so before
             return
         os.killpg(pid, signal.SIGKILL)
@@ -431,7 +456,7 @@ def run(name: str, plugin: str) -> int:
         log(f"{name}: job {plugin} not run — {said} (one at a time)")
         return 3
     _end_left_over(name, plugin)
-    with _slot("run", name, plugin) as mine:                  # two would write one file, and nobody could tell whose it is
+    with _usual_stop(), _slot("run", name, plugin) as mine:      # two would write one file, and nobody could tell whose it is
         if not mine:
             return skipped("it is running already", "it is running already")
         if not job["long"]:
@@ -498,38 +523,48 @@ def _run(name: str, root: Path, job: dict, slot) -> int:
         if value:
             env[key] = value
 
+    boot, hold, asked = _boot(), True, False
+
     def limits():
         resource.setrlimit(resource.RLIMIT_CPU, (timeout + 5, timeout + 5))
         resource.setrlimit(resource.RLIMIT_FSIZE, (100 * 1024 ** 2, 100 * 1024 ** 2))
         os.ftruncate(slot.fileno(), 0)                           # who holds the slot, should this process be killed
-        os.write(slot.fileno(), str(os.getpid()).encode())
+        os.write(slot.fileno(), f"{os.getpid()} {boot}".encode())
 
     def stopped(*_):                                             # no SystemExit: what goes on past errors would go on
-        raise KeyboardInterrupt
+        nonlocal asked
+        asked = True
+        if not hold:                                             # while it starts, its number is not known here yet
+            raise KeyboardInterrupt
     timed_out, since_ns, proc = False, time.time_ns(), None
-    usual = signal.signal(signal.SIGTERM, stopped) if threading.current_thread() is threading.main_thread() else None
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, stopped)
     try:
         proc = subprocess.Popen(sandbox.wrap(prof, [python, "-E", "-s", "-m", "shaft.plugin_runner", plugin]),
                                 cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, start_new_session=True, preexec_fn=limits,
                                 pass_fds=(slot.fileno(),))       # the job's slot is taken for as long as it lives
+        hold = False
+        if asked:
+            raise KeyboardInterrupt
         try:
             out, err = proc.communicate(json.dumps(job["args"]), timeout=timeout)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             out, err = proc.communicate()
             timed_out = True
+        hold = True                                              # it is over: what it gave is not lost for a stop
         code = proc.returncode
     except BaseException:
         _update(name, plugin, running=None, pid=None)
         raise
     finally:
+        hold = True
         if proc is not None:                                     # also what it started and left behind: it writes there too
             with contextlib.suppress(OSError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
-        if usual is not None:
-            signal.signal(signal.SIGTERM, usual)
+            os.ftruncate(slot.fileno(), 0)                       # nothing of it is at work
         broker.stop()
         prof.unlink(missing_ok=True)
     seconds = round(time.monotonic() - started, 1)
@@ -744,8 +779,8 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
         return []
     e = entry(name, plugin)
     last = e.get("published") if isinstance(e.get("published"), dict) else {}
-    # {target: the digests it was about to have}, kept until what is published is said, below. Found here after a kill, or a
-    # write that failed: the target may have that text already, and then what was published last is not there any more
+    # {target: the digests it was about to have}, kept until what is published is said, below. Found here only after a kill:
+    # the target may have that text already, and then what was published last is not there any more
     unsure = dict(e["publishing"]) if isinstance(e.get("publishing"), dict) else {}
     now, done, problems = {}, [], []
     for target, source in job["publishes"].items():
@@ -764,16 +799,18 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
         digest = hashlib.sha256(data).hexdigest()
         if last.get(target) == digest and not (target in unsure and _stands(root, target) in unsure[target]):
             continue
+        held = unsure.get(target, [])
         try:
-            unsure[target] = [*unsure.get(target, []), digest][-20:]
+            unsure[target] = [*(d for d in held if d != digest), digest][-20:]
             _update(name, plugin, publishing=unsure)
             _replace_beneath(root, target, data)
         except (OSError, UnsafePath) as err:
+            unsure[target] = held                                # it is not there: only a kill leaves that unknown
             problems.append(f"{target}: not written ({err})")
             continue
         now[target], done = digest, done + [target]
     key = hashlib.sha256("\n".join(problems).encode()).hexdigest()[:16] if problems else None
-    _update(name, plugin, published=now, publishing={t: d for t, d in unsure.items() if t not in done} or None, publish_problem=key)
+    _update(name, plugin, published=now, publishing={t: d for t, d in unsure.items() if d and t not in done} or None, publish_problem=key)
     if problems and key != e.get("publish_problem"):
         _deliver(name, "scheduler", f"My scheduled job {plugin} ran, but did not publish:\n\n"
                  + "\n".join(f"- {p}" for p in problems))
