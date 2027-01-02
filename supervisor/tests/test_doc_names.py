@@ -157,6 +157,6 @@ class NameTest(test_archive_intake.Base):
                      "Costi, gennaio.md", "Piano (1).md", "a (b) c (d)/e.md", "a/b/c/d/e/f/g/h.md"):
             self.assertEqual(docs._rel(unicodedata.normalize("NFD", name)), unicodedata.normalize("NFC", name))
         for name in (".nascosto.md", "a/../b.md", "a//b.md", "/a.md", "è\u202e.md", "a\u00a0b.md", "a\nb.md", "a\u200bb.md", "«a».md",
-                     "\u0301a.md", "a\ufe0f.md", "a\u034f.md", "a?.md", "a&b.md", "a(1.md", "a)b(.md", "a((1)).md", "(.md", "'a.md", "a;b.md", "a\"b.md", "a`b.md", "a$b.md", "a\\b.md", "a\x00.md", "a/b/c/d/e/f/g/h/i.md", "è.txt"):
+                     "\u0301a.md", "a\ufe0f.md", "a\u034f.md", "a\u3164.md", "a\U00013441.md", "a?.md", "a&b.md", "a(1.md", "a)b(.md", "a((1)).md", "(.md", "'a.md", "a;b.md", "a\"b.md", "a`b.md", "a$b.md", "a\\b.md", "a\x00.md", "a/b/c/d/e/f/g/h/i.md", "è.txt"):
             with self.assertRaises(docs.Refused, msg=ascii(name)):
                 docs._rel(name)

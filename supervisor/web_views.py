@@ -1890,7 +1890,7 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
             'data-after="doc-saved"{a}><input type="hidden" name="sha" value="none">'
             '<input type="hidden" name="dir" value="{dir}"><label>Document name{inside} '
             '<input name="path" required placeholder="plan, or folder/plan" '
-            'pattern="[\\p{{L}}\\p{{N}}](?:[\\p{{L}}\\p{{M}}\\p{{N}} _.,\'’\\-]|\\([\\p{{L}}\\p{{M}}\\p{{N}} _.,\'’\\-]*\\))*(/[\\p{{L}}\\p{{N}}](?:[\\p{{L}}\\p{{M}}\\p{{N}} _.,\'’\\-]|\\([\\p{{L}}\\p{{M}}\\p{{N}} _.,\'’\\-]*\\))*)*" maxlength="80"></label>'
+            'pattern="(?!.*[\\p{{Default_Ignorable_Code_Point}}\\u{{13441}}\\u{{13442}}])[\\p{{L}}\\p{{N}}](?:[\\p{{L}}\\p{{M}}\\p{{N}} _.,\'’\\-]|\\([\\p{{L}}\\p{{M}}\\p{{N}} _.,\'’\\-]*\\))*(/[\\p{{L}}\\p{{N}}](?:[\\p{{L}}\\p{{M}}\\p{{N}} _.,\'’\\-]|\\([\\p{{L}}\\p{{M}}\\p{{N}} _.,\'’\\-]*\\))*)*" maxlength="80"></label>'
             '<textarea name="text" hidden></textarea><button type="submit" class="small">Create</button></form></details>',
             n=q(name), dir=folder, inside=inside, a=post_attrs("Documents", actions.RUN_NOW_S))
     parent, _, here = folder.rpartition("/")

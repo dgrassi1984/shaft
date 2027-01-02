@@ -32,7 +32,7 @@ MAX_BYTES = 256 * 1024
 DEPTH = 8                          # folders and file of a document's path
 LETTERS = r"\w\u0300-\u1fff"       # for a regex that finds a path in a text: \w has no vowel signs or accents of their own
 # Letters and marks that show nothing: two names that look the same would be two documents
-UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U00013441\U00013442\U000e0100-\U000e01ef]")
 BRACKETS = re.compile(r"[^()]*(?:\([^()]*\)[^()]*)*")        # each closed, none in another: else a Markdown link ends early
 
 
