@@ -1410,11 +1410,17 @@ def setup(base: Path, port: int):
                 return False, f"no instance named {args[1]!r}"
             core.set_paused(args[1], True, reason="a kill", note=False)
             return True, f"killed {args[1]}: nothing was running"
-        if verb == "delete" and args[2:] == ["--yes"]:     # the folder goes; the archive line as delete.delete says it
+        if verb == "delete" and args[2:3] == ["--yes"]:    # the folder goes; the archive line as delete.delete says it
+            from supervisor import archive
             name = args[1]
             if name not in names():
                 return False, f"not deleted: no instance named {name!r}, and nothing of one left"
+            try:
+                archive.retire(name, args[4] if args[3:4] == ["--unsaved"] else "")
+            except archive.Refused as e:
+                return False, f"not deleted: {e}"
             shutil.rmtree(inst / name)
+            archive.forget_generation(name)
             for flag in (core.SUP_DIR / f"paused-{name}", core.SUP_DIR / f"first-reply-{name}"):
                 flag.unlink(missing_ok=True)
             return True, f"archive: .supervisor/deleted/{name}-fixture.tar.gz (RESTORE.md inside)"
