@@ -45,6 +45,8 @@ def access(name: str) -> dict:
                      for g in a["gchat"]],
             **({"meetings": filed} if filed else {}),
             "meetings_unfiled": {"account": None} in a["meetings"],
+            # the document archive (archive_access.py): all of it, or some sections; null while it cannot be read
+            "archive": a.get("archive"),
             "claude_notes": a["claude_notes"], "reminders": a["reminders"], "event_threads": a["event_threads"],
             "event_threads_quiet": a["event_threads_quiet"],
             "ask_first": a["ask_first"], "allowances": a["allowances"],

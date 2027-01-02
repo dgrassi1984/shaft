@@ -2038,7 +2038,13 @@ def _archive_meta(doc: dict) -> Html:
                      button=_archive_change(doc["id"], "moved", "It was moved", path=moved)) if moved and not doc["trashed"] else "")
 
 
-def archive_listing(found: dict) -> Html:
+def _archive_readers(held: dict[str, dict[str, str]], section: str) -> Html:
+    from . import archive_access
+    seen = [f"{r['instance']} ({r['level']})" for r in archive_access.readers(held, section)]
+    return h('<p class="dim">{t}</p>', t="Who else can see it: " + (", ".join(seen) or "no instance"))
+
+
+def archive_listing(found: dict, held: dict[str, dict[str, str]]) -> Html:
     sections = {s["id"]: s["title"] for s in found["sections"]}
     active, trash = {}, []
     for doc in found["documents"]:
@@ -2054,8 +2060,8 @@ def archive_listing(found: dict) -> Html:
             active.setdefault(doc["section"], []).append(h('<li>{row}</li>', row=row))
     backup = found["backup"]
     return h('{active}{trash}<p class="dim">Last good backup: {at}. Archive size: {size}.</p>',
-             active=join(h('<section class="panel"><h2>{title}</h2><ul>{rows}</ul></section>',
-                           title=sections[section], rows=join(rows)) for section, rows in active.items()) if active else
+             active=join(h('<section class="panel"><h2>{title}</h2>{who}<ul>{rows}</ul></section>',
+                           title=sections[section], who=_archive_readers(held, section), rows=join(rows)) for section, rows in active.items()) if active else
              Html('<p>No documents in the archive yet. Open a document and choose Add to the archive.</p>'),
              trash=h('<details class="panel"><summary>Trash ({n})</summary><ul>{rows}</ul></details>',
                      n=len(trash), rows=join(trash)) if trash else "",

@@ -32,6 +32,7 @@ import shutil
 import stat
 import threading
 import time
+from bisect import bisect_left
 from collections import Counter
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
@@ -62,6 +63,8 @@ WHY = {
     "deleted": "the operator deleted the document meanwhile",
     "restored": "a backup was put back before it was settled",
     "unwritten": "a backup was put back, and its file could not be written: this was its last version",
+    "asks": "another instance, which may only propose, wrote it",
+    "follows": "another instance wrote it, and this document follows its own instance's file",
     "yours": "it would take away a line of the operator's, or bring back one they took away",
     "before": "the scheduled job that wrote it may have read the document as it was before",
     "first": "a scheduled job wrote it without the document as it is: what it wrote before is not known",
@@ -126,16 +129,21 @@ _held = threading.local()
 def _state(name: str):
     """(generation, its leading documents), to change only in here; what changed is saved by _save_json. Within another of
     the same thread it is that one."""
-    gen, mine = archive.generation(name), _held.__dict__.setdefault("states", {})
-    if (key := gen or f"none-{name}") in mine:
-        yield gen, mine[key]
-        return
-    with core.config_lock(_file(key)):
-        mine[key] = _load(gen) if gen else {}
-        try:
+    mine = _held.__dict__.setdefault("states", {})
+    while True:
+        gen = archive.generation(name)
+        if (key := gen or f"none-{name}") in mine:
             yield gen, mine[key]
-        finally:
-            del mine[key]
+            return
+        with core.config_lock(_file(key)):
+            if archive.generation(name) != gen:                  # deleted, or made again, while this waited
+                continue
+            mine[key] = _load(gen) if gen else {}
+            try:
+                yield gen, mine[key]
+            finally:
+                del mine[key]
+            return
 
 
 @contextmanager
@@ -709,6 +717,50 @@ def _words(text: str) -> dict[str, set[str]]:
             for x in text.splitlines() if (line := " ".join(x.split()))}
 
 
+def _order(before: str, after: str) -> tuple[set[str], set[str]]:
+    """Of the lines in both: (the fewest that explain the other order, all those that are on the other side of another).
+    Of a line that is there more often in one of them, the first ones are the same or the last ones are: whichever says
+    that less was moved."""
+    texts = [[_key(line) for x in t.splitlines() if (line := " ".join(x.split()))] for t in (before, after)]
+    return min((_crossed(*(_places(t, step) for t in texts)) for step in (1, -1)), key=lambda found: len(found[0]))
+
+
+def _places(lines: list[str], step: int) -> dict[tuple[str, int], int]:
+    """{(line, which of those like it, counted from the start or from the end): where it is}, in the order of the text."""
+    seen: Counter = Counter()
+    found = {}
+    for i in range(len(lines))[::step]:
+        found[lines[i], seen[lines[i]]] = i
+        seen[lines[i]] += 1
+    return dict(sorted(found.items(), key=lambda x: x[1]))
+
+
+def _crossed(a: dict, b: dict) -> tuple[set[str], set[str]]:
+    both = [x for x in a if x in b]
+    to = [b[x] for x in both]
+    if to == sorted(to):
+        return set(), set()
+    ends, tails, back = [], [], []                               # the longest run that kept its order
+    for i, at in enumerate(to):
+        k = bisect_left(ends, at)
+        ends[k:k + 1], tails[k:k + 1] = [at], [i]
+        back.append(tails[k - 1] if k else -1)
+    i, stayed = tails[-1], set()
+    while i >= 0:
+        stayed.add(i)
+        i = back[i]
+    crossed, most, least = set(), -1, len(b)
+    for i, at in enumerate(to):
+        if at < most:
+            crossed.add(both[i][0])
+        most = max(most, at)
+    for i in reversed(range(len(to))):
+        if to[i] > least:
+            crossed.add(both[i][0])
+        least = min(least, to[i])
+    return {x[0] for i, x in enumerate(both) if i not in stayed}, crossed
+
+
 def _within(few: dict[str, set[str]], many: dict[str, set[str]], until: float) -> set[str]:
     """Those of `few` whose words are all in one of `many`."""
     docs.in_time(until)
@@ -732,10 +784,11 @@ def _within(few: dict[str, set[str]], many: dict[str, set[str]], until: float) -
 
 def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str, new: str, until: float) -> str:
     """Why a job's text asks the operator first, whatever it was written from, or "": a line they added that is there would
-    go, or one they took away that is not there would be back, perhaps with more in it. Who added and who took away is read
-    from all the versions, once: what came out is kept, as digests, with the number of the last one looked at. Lines of a
-    job's text that they took (_accept) stay the job's. Of a version that is missing nobody knows who wrote it, nor what
-    was taken away in it: the lines after it are theirs, and any new one asks until they took a text."""
+    go, or one they took away that is not there would be back, perhaps with more in it, or one they moved would change
+    places. Who added and who took away is read from all the versions, once: what came out is kept, as digests, with the
+    number of the last one looked at. Lines of a job's text that they took (_accept) stay the job's. Of a version that is
+    missing nobody knows who wrote it, nor what was taken away in it: the lines after it are theirs, and any new one asks
+    until they took a text."""
     path = _folder("jobs", gen) / f"yours-{_key(one['doc'] + one['era'])}.json"
     try:
         kept = json.loads(path.read_text())
@@ -748,12 +801,12 @@ def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str,
         old = archive.numbered(one["doc"], n, first) if first > max(n, 1) else []
         return [*({**r, **said.get(str(r["id"]), {})} for r in old), *(r for r in rows if r["id"] >= n)]
     todo = since(n)
-    if n and (not todo or (todo[0]["id"], todo[0]["sha"]) != (n, kept["sha"])):        # not the history it was read from
+    if n and ("placed" not in kept or not todo or (todo[0]["id"], todo[0]["sha"]) != (n, kept["sha"])):        # not the history it was read from
         kept, n = {}, 0
         todo = since(0)
     # {line: (how many of it are away, its words, or none once they took one with more in it: then only itself asks)}
     added, gone = set(kept.get("added", [])), {x: (k, set(words)) for x, (k, words) in kept.get("gone", {}).items()}
-    blind = kept.get("blind", False)
+    blind, placed = kept.get("blind", False), set(kept.get("placed", []))
     before, last, lost, at = "", None, not n and archive.began_again(one["doc"]), n or 1
     try:
         for row in todo:
@@ -776,6 +829,8 @@ def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str,
             more = _within({x: words for x, (_, words) in gone.items() if words and x not in come},
                            {x: words for x, words in _words(text).items() if x in come}, until) if took else set()
             added -= {x for x in went if not b[x]}
+            moved = _order(before, text)[0] if theirs else set()
+            placed = placed - moved - come if took else placed | (b.keys() if lost else moved) if theirs else placed
             if theirs:                                           # one that is there may have been away in a version that is missing
                 added |= b.keys() if lost else come & set(row["accepted"]) if took else come
             gone = {x: (left, set() if x in more else words) for x, (k, words) in gone.items()
@@ -786,13 +841,15 @@ def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str,
             before, last, lost = text, row, False
         a, b = _lines(now), _lines(new)
         come = {x: words for x, words in _words(new).items() if b[x] > a[x]}
-        return "yours" if any(b[x] < a[x] for x in added & a.keys()) or come and (blind or lost) \
+        # Of a moved line that is not there now, or of which one of several goes, nobody can say that it is where it was put
+        return "yours" if placed & (_order(now, new)[1] | {x for x in b if not a[x] or b[x] < a[x]}) or any(b[x] < a[x] for x in added & a.keys()) or come and (blind or lost) \
             or come.keys() & gone.keys() or _within({x: words for x, (_, words) in gone.items() if words}, come, until) else ""
     except docs.TooMuch:
         return "costly"                                          # the next time goes on from here
     finally:
         if last is not None and last["id"] != n:
             _save_json(path, {"doc": one["doc"], "n": last["id"], "sha": last["sha"], "added": sorted(added), "blind": blind,
+                              "placed": sorted(placed),
                               "gone": {x: [k, sorted(words)] for x, (k, words) in gone.items()}})
 
 
@@ -991,6 +1048,53 @@ def publish(name: str, rel: str, data: bytes, job: str, before: str = "", run: s
     return True
 
 
+class NotTaken(docs.Refused):
+    """What another instance asked for, with why in words it may read."""
+
+
+MAX_ASKED = 20     # texts of one other instance that wait here at most
+
+
+def contribute(name: str, owner: str, rel: str, doc: str, data: bytes, base: str, n: int | None, by: str, level) -> str:
+    """What another instance, `by`, makes of a version that it was given (`base`, its digest, and `n`, its number in the
+    history kept now): "written", "merged" with what was written since, "same", or it "waits" for the operator. `level()`:
+    what it may do, asked again where neither the document nor its section can change any more."""
+    if why := _unfit(data):
+        raise NotTaken(f"this cannot be a version: {WHY[why]}")
+    with _state(name) as (gen, state):
+        if gen != owner:
+            raise NotTaken("the instance that wrote this document was deleted: it takes no changes")
+        may = level()
+        leads = rel in state and state[rel]["doc"] == doc
+        with doc_history.lock(name, rel) if leads else nullcontext():
+            text, rows = data, doc_history.rows(name, rel)
+            if leads:
+                sha, current = head(name, rel)
+                text, why = (data, "older") if n is None else \
+                    _together(name, rel, doc, rows, _base_text(name, rel, base), n, data) if data != current else (data, "")
+            else:
+                current, sha = docs.read_bytes(name, rel)
+                why = "follows"
+            if text == current:
+                return "same"
+            if may != "write":
+                text, why = data, "asks"
+            if why:
+                mine = [p for p in waiting(gen) if p["by"] == by]
+                # The same text made of another version asks for something else
+                if not any((p["doc"], p["sha"], p["base"]) == (doc, docs.sha(data), base) for p in mine):
+                    if len(mine) >= MAX_ASKED:
+                        raise NotTaken(f"{len(mine)} of your texts already wait for the operator there")
+                    propose(name, gen, rel, doc, data, base, sha, why, by=by)
+                return "waits"
+            doc_history.record_all(name, rel, [(data, docs.sha(data), by), (text, docs.sha(text), by)],
+                                   ({"apart": True, **({} if text == data else {"alone": True})}, {"apart": True}))
+            _catch_up(name, gen, state, rel)
+        doc_history.follow_comments(name, rel)
+        archive.take(name, rel)
+    return "written" if text == data else "merged"
+
+
 @contextmanager
 def deciding(name: str, rel: str):
     """While the instance answers a suggestion: None when the document does not lead, else what makes a text its next
@@ -1026,12 +1130,13 @@ def deciding(name: str, rel: str):
 
 # -- proposals --------------------------------------------------------------------------------------------------------
 def propose(name: str, gen: str, rel: str, doc: str, data: bytes, base: str, sha: str, reason: str, job: str = "",
-            era: str = "", n: int = 0) -> str:
+            era: str = "", n: int = 0, by: str = "") -> str:
     """Set the instance's text aside for the operator. On disk before its copy is replaced. `reason`: a key of WHY. Of a
-    job's: `era`, and the number `n` of the version that counted: what its next has from since then is looked at too."""
+    job's: `era`, and the number `n` of the version that counted: what its next has from since then is looked at too. `by`: another
+    instance, whose text it is."""
     folder = _folder("proposals", gen)
     for p in waiting(gen):
-        if (p["doc"], p["sha"], p["head"], p["job"], p["era"]) == (doc, docs.sha(data), sha, job, era):
+        if (p["doc"], p["sha"], p["base"], p["head"], p["job"], p["era"], p["by"]) == (doc, docs.sha(data), base, sha, job, era, by):
             return p["id"]
     pid = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}-{secrets.token_hex(2)}"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1040,7 +1145,7 @@ def propose(name: str, gen: str, rel: str, doc: str, data: bytes, base: str, sha
         f.flush()
         os.fsync(f.fileno())
     _save_json(folder / f"{pid}.json", {"id": pid, "path": rel, "doc": doc, "sha": docs.sha(data), "base": base, "head": sha,
-                                       "reason": reason, "job": job, "era": era, "n": n,
+                                       "reason": reason, "job": job, "era": era, "n": n, "by": by,
                                        "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     core.log(f"archive: {name}/{docs.DIR}/{rel}: the instance's text waits for the operator: {WHY[reason]}")
     return pid
@@ -1101,7 +1206,7 @@ def waiting(gen: str) -> list[dict]:
         try:
             one = json.loads(path.read_text())
             found.append({**{k: one[k] for k in ("id", "path", "doc", "sha", "base", "head", "reason", "job", "era", "n", "at")},
-                          "why": WHY.get(one["reason"], one["reason"])})
+                          "by": one.get("by", ""), "why": WHY.get(one["reason"], one["reason"])})
         except FileNotFoundError:                                # taken or discarded meanwhile
             continue
         except (OSError, ValueError, KeyError) as e:
@@ -1121,7 +1226,7 @@ def states() -> dict[str, dict]:
         if not state and not texts:
             continue
         for rel, doc in archive.ids(name).items():
-            waits = [{k: p[k] for k in ("id", "at", "why", "reason")} for p in texts if p["doc"] == doc]
+            waits = [{k: p[k] for k in ("id", "at", "why", "reason", "by")} for p in texts if p["doc"] == doc]
             if rel in state or waits:
                 found[doc] = {"leads": rel in state, "waiting": waits}
     return found

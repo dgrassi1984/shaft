@@ -120,6 +120,7 @@ struct DocsListView: View {
     @State private var favoriteProblem: String?
     @State private var archiveSelection: ArchiveSelection?
     @State private var archiveProblem: String?
+    @State private var keepingFolder: (path: String, readers: String)?
     @State private var renameTarget: PageRenameTarget?
     @State private var renameProblem: String?
     private var canRename: Bool { docs.list?.canRename == true && !screen.archived }
@@ -187,6 +188,15 @@ struct DocsListView: View {
         }
         .archiveDocumentSheet(selection: $archiveSelection, problem: $archiveProblem, docs: docs,
                               client: instances.client, open: { screen.openDocument($0) })
+        .confirmationDialog(Text("Keep Folder in Archive", tableName: "DocumentArchive"),
+                            isPresented: Binding(get: { keepingFolder != nil }, set: { if !$0 { keepingFolder = nil } }),
+                            titleVisibility: .visible, presenting: keepingFolder) { pending in
+            Button { setArchiveFolder(pending.path, keep: true) } label: {
+                Text("Keep Folder in Archive", tableName: "DocumentArchive")
+            }
+        } message: { pending in
+            Text("New documents in this folder will be seen at once by \(pending.readers).", tableName: "DocumentArchive")
+        }
         .promptPageRename($renameTarget) { target, title in
             guard canRename, let path = target.path else { return }
             Task {
@@ -357,13 +367,11 @@ struct DocsListView: View {
         if let archive = docs.list?.archive {
             let kept = archive.folders.contains(path)
             Button {
-                Task {
-                    do {
-                        _ = try await instances.client.setArchiveFolder(docs.instance, folder: path, keep: !kept)
-                        await docs.refresh()
-                    } catch {
-                        archiveProblem = APIError.from(error)?.message
-                    }
+                guard keepingFolder == nil else { return }
+                if !kept, let readers = archive.readers, !readers.isEmpty {
+                    keepingFolder = (path, readers.map(\.instance).formatted(.list(type: .and)))
+                } else {
+                    setArchiveFolder(path, keep: !kept)
                 }
             } label: {
                 if kept {
@@ -371,6 +379,17 @@ struct DocsListView: View {
                 } else {
                     Text("Keep Folder in Archive", tableName: "DocumentArchive")
                 }
+            }
+        }
+    }
+
+    private func setArchiveFolder(_ path: String, keep: Bool) {
+        Task {
+            do {
+                _ = try await instances.client.setArchiveFolder(docs.instance, folder: path, keep: keep)
+                await docs.refresh()
+            } catch {
+                archiveProblem = APIError.from(error)?.message
             }
         }
     }

@@ -14,6 +14,13 @@ struct DocumentArchiveScreen: View {
     @State private var generation = 0
     @State private var preparingExport = false
     @State private var saver = DocumentSaver()
+    @State private var sharing: ArchiveShareTarget?
+    @State private var editingSection = false
+    @State private var sectionToRename: DocumentArchive.Section?
+    @State private var sectionTitle = ""
+    @State private var sectionToDelete: DocumentArchive.Section?
+    @State private var savingSection = false
+    @State private var sectionProblem: String?
 
     init(client: APIClient, initialDocumentID: String? = nil, open: @escaping (SidebarPin) -> Void,
          unavailable: @escaping () -> Void) {
@@ -30,12 +37,27 @@ struct DocumentArchiveScreen: View {
                     .padding(.horizontal, Design.Space.gutter)
                 if let archive {
                     let groups = archive.grouped(matching: query)
+                    let emptySections = archive.canShare == true && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? archive.sections.filter { section in !groups.sections.contains { $0.id == section.id } }
+                        : []
                     List {
                         ForEach(groups.sections) { group in
                             Section {
                                 rows(group.documents)
                             } header: {
-                                Text(group.title)
+                                if archive.canShare == true, let section = archive.sections.first(where: { $0.id == group.id }) {
+                                    sectionHeader(section)
+                                } else {
+                                    Text(group.title)
+                                }
+                            }
+                        }
+                        ForEach(emptySections) { section in
+                            Section {
+                                Text("No documents in this section.", tableName: "DocumentArchive")
+                                    .foregroundStyle(Color.textSecondary)
+                            } header: {
+                                sectionHeader(section)
                             }
                         }
                         if !groups.trash.isEmpty {
@@ -45,7 +67,7 @@ struct DocumentArchiveScreen: View {
                                 Text("Trash", tableName: "DocumentArchive")
                             }
                         }
-                        if groups.sections.isEmpty && groups.trash.isEmpty {
+                        if groups.sections.isEmpty && groups.trash.isEmpty && emptySections.isEmpty {
                             if archive.documents.isEmpty {
                                 Text("No documents in the archive yet.", tableName: "DocumentArchive")
                             } else {
@@ -82,15 +104,47 @@ struct DocumentArchiveScreen: View {
                 #endif
             }
             .navigationDestination(for: String.self) { id in
-                ArchivedDocumentView(id: id, client: client, open: open, changed: refresh, closeArchive: { dismiss() })
+                ArchivedDocumentView(id: id, client: client, open: open, changed: refresh,
+                                     closeArchive: { dismiss() }, canShare: archive.map { $0.canShare == true })
             }
         }
         .sheetFrame(minWidth: 620, minHeight: 640)
+        .staysThroughQuit()
         .task { await refresh() }
         .task(id: preparingExport) {
             if preparingExport { await prepareExport() }
         }
         .documentExport(saver)
+        .sheet(item: $sharing) { target in
+            ArchiveSharingSheet(client: client, target: target, changed: refresh)
+        }
+        .alert(sectionToRename == nil ? Text("New Section", tableName: "DocumentArchive")
+                                      : Text("Rename Section", tableName: "DocumentArchive"),
+               isPresented: $editingSection) {
+            TextField(text: $sectionTitle) { Text("Section Name", tableName: "DocumentArchive") }
+            Button(role: .cancel) {} label: { Text("Cancel", tableName: "DocumentArchive") }
+            Button {
+                let id = sectionToRename?.id
+                let title = sectionTitle
+                changeSection { _ = try await client.saveArchiveSection(id: id, title: title) }
+            } label: { Text("Save", tableName: "DocumentArchive") }
+            .disabled(sectionTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .confirmationDialog(Text("Delete Section?", tableName: "DocumentArchive"),
+                            isPresented: Binding(get: { sectionToDelete != nil }, set: { if !$0 { sectionToDelete = nil } }),
+                            titleVisibility: .visible, presenting: sectionToDelete) { section in
+            Button(role: .destructive) {
+                changeSection { _ = try await client.deleteArchiveSection(section.id) }
+            } label: { Text("Delete Section", tableName: "DocumentArchive") }
+        } message: { section in
+            Text("Empty “\(section.title)” before deleting it, including documents in the trash.", tableName: "DocumentArchive")
+        }
+        .alert(Text("Couldn’t change the section", tableName: "DocumentArchive"),
+               isPresented: Binding(get: { sectionProblem != nil }, set: { if !$0 { sectionProblem = nil } })) {
+            Button(role: .cancel) {} label: { Text("OK", tableName: "DocumentArchive") }
+        } message: {
+            Text(sectionProblem ?? "")
+        }
     }
 
     @ViewBuilder
@@ -104,6 +158,59 @@ struct DocumentArchiveScreen: View {
         }
         .disabled(preparingExport || saver.file != nil || archive?.documents.isEmpty != false)
         Button { Task { await refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+        if archive?.canShare == true {
+            Menu {
+                Button { sharing = .whole } label: {
+                    Text("Who can see the whole archive", tableName: "DocumentArchive")
+                }
+                Button { editSection(nil) } label: { Text("New Section…", tableName: "DocumentArchive") }
+            } label: {
+                Label { Text("Archive actions", tableName: "DocumentArchive") } icon: { Image(systemName: "ellipsis.circle") }
+            }
+            .disabled(savingSection)
+        }
+    }
+
+    private func sectionHeader(_ section: DocumentArchive.Section) -> some View {
+        HStack {
+            Text(section.title)
+            Spacer()
+            Button { sharing = .section(section) } label: {
+                Text("Who can see it", tableName: "DocumentArchive")
+            }
+            .buttonStyle(.borderless)
+            Menu {
+                Button { editSection(section) } label: { Text("Rename Section…", tableName: "DocumentArchive") }
+                Button(role: .destructive) { sectionToDelete = section } label: {
+                    Text("Delete Section…", tableName: "DocumentArchive")
+                }
+            } label: {
+                Label { Text("Section actions", tableName: "DocumentArchive") } icon: { Image(systemName: "ellipsis.circle") }
+                    .labelStyle(.iconOnly)
+            }
+            .accessibilityLabel(Text("Actions for \(section.title)", tableName: "DocumentArchive"))
+        }
+        .disabled(savingSection)
+    }
+
+    private func editSection(_ section: DocumentArchive.Section?) {
+        sectionToRename = section
+        sectionTitle = section?.title ?? ""
+        editingSection = true
+    }
+
+    private func changeSection(_ change: @escaping @MainActor () async throws -> Void) {
+        guard !savingSection else { return }
+        savingSection = true
+        Task {
+            defer { savingSection = false }
+            do {
+                try await change()
+                await refresh()
+            } catch {
+                sectionProblem = APIError.from(error)?.message
+            }
+        }
     }
 
     private func prepareExport() async {
@@ -205,14 +312,17 @@ struct ArchivedDocumentView: View {
     let id: String
     let client: APIClient
     let open: (SidebarPin) -> Void
-    let changed: () async -> Void
+    let changed: @MainActor () async -> Void
     var closeArchive: (() -> Void)? = nil
+    var canShare: Bool? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var detail: ArchivedDocumentDetail?
     @State private var pages: [String] = []
     @State private var read = ReadState()
     @State private var history = false
+    @State private var moving = false
+    @State private var standaloneCanShare = false
     @State private var confirmingDelete = false
     @State private var leadSHA: String?
     @State private var confirmingRelease = false
@@ -256,6 +366,19 @@ struct ArchivedDocumentView: View {
             guard opening else { return }
             defer { opening = false }
             await load(openLive: true)
+        }
+        .task {
+            if canShare == nil {
+                standaloneCanShare = (try? await client.archive())?.canShare == true
+            }
+        }
+        .sheet(isPresented: $moving) {
+            if let doc = detail?.document {
+                ArchiveMoveSheet(client: client, document: doc) {
+                    await load()
+                    await changed()
+                }
+            }
         }
         .sheet(isPresented: $history) { DocumentHistory(archiveID: id, client: client) }
         .sheet(item: $waiting) { selected in
@@ -369,6 +492,9 @@ struct ArchivedDocumentView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: Design.Space.s4) {
                             Text(text.at, format: .dateTime.day().month().year().hour().minute())
+                            if let by = text.by, !by.isEmpty {
+                                Text("Written by \(by)", tableName: "DocumentArchive")
+                            }
                             Text(waitingReason(text.reason, fallback: text.why)).foregroundStyle(Color.textSecondary)
                         }
                         Spacer()
@@ -394,6 +520,9 @@ struct ArchivedDocumentView: View {
             }
             Button { Task { await load() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
             Divider()
+            if canShare ?? standaloneCanShare {
+                Button { moving = true } label: { Text("Move to Section…", tableName: "DocumentArchive") }
+            }
             if doc.trashed == nil {
                 if detail.canLead && doc.file != "deleted" {
                     if doc.leads {
@@ -510,6 +639,9 @@ private struct ArchiveWaitingPreview: View {
             VStack(spacing: Design.Space.s8) {
                 LoadWarnings(read.failure) { await load() }
                 if let comparison {
+                    if let by = comparison.detail.by, !by.isEmpty {
+                        Text("Written by \(by)", tableName: "DocumentArchive")
+                    }
                     Text(waitingReason(comparison.detail.reason, fallback: comparison.detail.why))
                         .foregroundStyle(Color.textSecondary)
                         .padding(.horizontal, Design.Space.gutter)
@@ -621,6 +753,7 @@ private func waitingReason(_ reason: String, fallback: String) -> String {
     case "conflict": String(localized: "This text and another edit made in the meantime changed the same words.", table: "DocumentArchive")
     case "long": String(localized: "This text is larger than 256 KB.", table: "DocumentArchive")
     case "before": String(localized: "The scheduled job that wrote it may have read the document as it was before.", table: "DocumentArchive")
+    case "yours": String(localized: "It would remove a line you added, or bring back one you removed.", table: "DocumentArchive")
     case "costly": String(localized: "Comparing this text with the edits made in the meantime takes too long.", table: "DocumentArchive")
     case "long_together": String(localized: "Combining this text with the edits made in the meantime would exceed 256 KB.", table: "DocumentArchive")
     case "empty": String(localized: "This text is empty.", table: "DocumentArchive")
@@ -632,6 +765,8 @@ private func waitingReason(_ reason: String, fallback: String) -> String {
     case "deleted": String(localized: "You deleted the document in the meantime.", table: "DocumentArchive")
     case "restored": String(localized: "A backup was restored while this text was still waiting.", table: "DocumentArchive")
     case "unwritten": String(localized: "Restoring a backup failed to write the file. This was the last version of that file.", table: "DocumentArchive")
+    case "asks": String(localized: "Another instance proposed this change.", table: "DocumentArchive")
+    case "follows": String(localized: "This document follows its writer’s file. The change waits for you.", table: "DocumentArchive")
     case "first": String(localized: "A scheduled task wrote this text without the current document. What it wrote before is unknown.", table: "DocumentArchive")
     default: fallback
     }

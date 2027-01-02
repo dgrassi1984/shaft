@@ -1,6 +1,26 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ wrote this document and keeps its own file, including later changes to that file.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ha scritto questo documento e conserva il suo file, comprese le modifiche successive."
+          }
+        }
+      }
+    },
+    "%@: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: %2$@"
+          }
+        }
+      }
+    },
     "%lld open comments": {
       "localizations": {
         "it": {
@@ -81,6 +101,36 @@
         }
       }
     },
+    "Access stays the same.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’accesso resta invariato."
+          }
+        }
+      }
+    },
+    "Access will change": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’accesso cambierà"
+          }
+        }
+      }
+    },
+    "Actions for %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Azioni per %@"
+          }
+        }
+      }
+    },
     "Add to Archive": {
       "localizations": {
         "it": {
@@ -91,12 +141,42 @@
         }
       }
     },
+    "After restoring a backup or folder, give access again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dopo aver ripristinato un backup o una cartella, concedi di nuovo l’accesso."
+          }
+        }
+      }
+    },
+    "Another instance proposed this change.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un’altra istanza ha proposto questa modifica."
+          }
+        }
+      }
+    },
     "Archive": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Archivio"
+          }
+        }
+      }
+    },
+    "Archive access cannot be read now.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ora non è possibile leggere i permessi dell’archivio."
           }
         }
       }
@@ -141,6 +221,16 @@
         }
       }
     },
+    "Cancel": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Annulla"
+          }
+        }
+      }
+    },
     "Combining this text with the edits made in the meantime would exceed 256 KB.": {
       "localizations": {
         "it": {
@@ -171,12 +261,62 @@
         }
       }
     },
+    "Couldn’t change access": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile modificare l’accesso"
+          }
+        }
+      }
+    },
+    "Couldn’t change the section": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile modificare la sezione"
+          }
+        }
+      }
+    },
     "Delete All the Same": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Elimina comunque"
+          }
+        }
+      }
+    },
+    "Delete Section": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elimina sezione"
+          }
+        }
+      }
+    },
+    "Delete Section?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminare la sezione?"
+          }
+        }
+      }
+    },
+    "Delete Section…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elimina sezione…"
           }
         }
       }
@@ -241,6 +381,16 @@
         }
       }
     },
+    "Document archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archivio documenti"
+          }
+        }
+      }
+    },
     "Document moved to the trash.": {
       "localizations": {
         "it": {
@@ -267,6 +417,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Fine"
+          }
+        }
+      }
+    },
+    "Empty “%@” before deleting it, including documents in the trash.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prima di eliminare «%@», svuota la sezione anche dei documenti nel cestino."
           }
         }
       }
@@ -311,6 +471,36 @@
         }
       }
     },
+    "Give Access": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Concedi accesso"
+          }
+        }
+      }
+    },
+    "Give access to the whole archive?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Concedere accesso a tutto l’archivio?"
+          }
+        }
+      }
+    },
+    "Give access to this section?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dare accesso a questa sezione?"
+          }
+        }
+      }
+    },
     "In the Trash": {
       "localizations": {
         "it": {
@@ -327,6 +517,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "È stato spostato"
+          }
+        }
+      }
+    },
+    "It would remove a line you added, or bring back one you removed.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toglierebbe una riga che hai aggiunto, o ne riporterebbe una che hai tolto."
           }
         }
       }
@@ -371,6 +571,36 @@
         }
       }
     },
+    "Move": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sposta"
+          }
+        }
+      }
+    },
+    "Move to Section": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sposta in una sezione"
+          }
+        }
+      }
+    },
+    "Move to Section…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sposta in una sezione…"
+          }
+        }
+      }
+    },
     "Move to Trash": {
       "localizations": {
         "it": {
@@ -381,12 +611,92 @@
         }
       }
     },
+    "Move “%@” to “%@”?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spostare «%@» in «%@»?"
+          }
+        }
+      }
+    },
+    "New Section": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuova sezione"
+          }
+        }
+      }
+    },
+    "New Section…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuova sezione…"
+          }
+        }
+      }
+    },
+    "New documents enter this section by themselves, and are seen at once.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I nuovi documenti entrano automaticamente in questa sezione e sono visibili da subito."
+          }
+        }
+      }
+    },
+    "New documents written by each section’s instance in its kept folders will be seen at once.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I nuovi documenti che l’istanza di ogni sezione scrive nelle proprie cartelle conservate saranno visibili da subito."
+          }
+        }
+      }
+    },
+    "New documents in this folder will be seen at once by %@.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I nuovi documenti in questa cartella saranno visibili da subito a %@."
+          }
+        }
+      }
+    },
     "No documents in the archive yet.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Non ci sono ancora documenti nell’archivio."
+          }
+        }
+      }
+    },
+    "No documents in this section.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun documento in questa sezione."
+          }
+        }
+      }
+    },
+    "No instances.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna istanza."
           }
         }
       }
@@ -411,12 +721,42 @@
         }
       }
     },
+    "No other sections.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun’altra sezione."
+          }
+        }
+      }
+    },
     "No successful backup yet.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Nessun backup riuscito."
+          }
+        }
+      }
+    },
+    "Nothing": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun accesso"
+          }
+        }
+      }
+    },
+    "OK": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
           }
         }
       }
@@ -461,6 +801,56 @@
         }
       }
     },
+    "Proposed changes wait for you. Writes apply when the archive’s version counts and the changes can be combined. Other changes wait for you.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le proposte aspettano la tua approvazione. Le modifiche dirette si applicano se fa fede la versione dell’archivio e si possono unire. Le altre aspettano la tua approvazione."
+          }
+        }
+      }
+    },
+    "Proposes": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Propone"
+          }
+        }
+      }
+    },
+    "Reads": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Legge"
+          }
+        }
+      }
+    },
+    "Rename Section": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rinomina sezione"
+          }
+        }
+      }
+    },
+    "Rename Section…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rinomina sezione…"
+          }
+        }
+      }
+    },
     "Restoring a backup failed to write the file. This was the last version of that file.": {
       "localizations": {
         "it": {
@@ -481,12 +871,42 @@
         }
       }
     },
+    "Save": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salva"
+          }
+        }
+      }
+    },
     "Search title or path": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Cerca per titolo o percorso"
+          }
+        }
+      }
+    },
+    "Section Name": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nome della sezione"
+          }
+        }
+      }
+    },
+    "Section actions": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Azioni della sezione"
           }
         }
       }
@@ -537,6 +957,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Accettare questo testo?"
+          }
+        }
+      }
+    },
+    "Taking access away does not undo what an instance already read.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Togliere l’accesso non cancella ciò che un’istanza ha già letto."
           }
         }
       }
@@ -671,6 +1101,16 @@
         }
       }
     },
+    "This section is gone.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa sezione non esiste più."
+          }
+        }
+      }
+    },
     "This text and another edit made in the meantime changed the same words.": {
       "localizations": {
         "it": {
@@ -711,6 +1151,16 @@
         }
       }
     },
+    "The document or its access changed. Review the move again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il documento o i suoi permessi sono cambiati. Controlla di nuovo lo spostamento."
+          }
+        }
+      }
+    },
     "The document will become as the comparison shows.": {
       "localizations": {
         "it": {
@@ -741,6 +1191,26 @@
         }
       }
     },
+    "This document follows its writer’s file. The change waits for you.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo documento segue il file di chi l’ha scritto. La modifica aspetta la tua approvazione."
+          }
+        }
+      }
+    },
+    "This includes every section made later.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Include tutte le sezioni che creerai in futuro."
+          }
+        }
+      }
+    },
     "This is an older version of the document.": {
       "localizations": {
         "it": {
@@ -751,12 +1221,32 @@
         }
       }
     },
+    "Through the whole archive: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accesso tramite il permesso per tutto l’archivio: %@"
+          }
+        }
+      }
+    },
     "Trash": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Cestino"
+          }
+        }
+      }
+    },
+    "Try Again": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riprova"
           }
         }
       }
@@ -807,6 +1297,76 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hai scartato il testo in attesa."
+          }
+        }
+      }
+    },
+    "Who can see it": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chi può vederla"
+          }
+        }
+      }
+    },
+    "Who can see the whole archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chi può vedere tutto l’archivio"
+          }
+        }
+      }
+    },
+    "Whole archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tutto l’archivio"
+          }
+        }
+      }
+    },
+    "Will no longer see it": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chi non potrà più vederlo"
+          }
+        }
+      }
+    },
+    "Will see it": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chi potrà vederlo"
+          }
+        }
+      }
+    },
+    "Writes": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scrive"
+          }
+        }
+      }
+    },
+    "Written by %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scritto da %@"
           }
         }
       }

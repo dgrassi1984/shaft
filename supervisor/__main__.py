@@ -3128,16 +3128,19 @@ def _main(argv: list[str]) -> int:
                                        "documents there enter by themselves); show ID; versions ID [N]; trash, untrash or "
                                        "delete ID; moved ID PATH; lead INSTANCE PATH (the archive's version counts, the file is "
                                        "the instance's copy); release [INSTANCE [PATH]] (the way back; --yes for all); "
-                                       "proposals INSTANCE [ID]; accept or discard INSTANCE ID; backup; backups; "
+                                       "access INSTANCE [SECTION or all, read, propose, write or off] (what it may see); "
+                                       "sections; section NAME, or ID NAME to rename it, or ID --off; "
+                                       "move ID SECTION [--yes]; proposals INSTANCE [ID]; accept or discard INSTANCE ID; backup; backups; "
                                        "export FOLDER; check [FOLDER]; "
                                        "restore FOLDER or BACKUP [--dry-run | --yes]")
     p.add_argument("action", nargs="?", choices=["list", "add", "folder", "show", "versions", "trash", "untrash", "delete",
-                                                 "moved", "lead", "release", "proposals", "accept", "discard", "backup", "backups",
+                                                 "access", "sections", "section", "move", "moved", "lead", "release", "proposals", "accept", "discard", "backup", "backups",
                                                  "export", "check", "restore"])
     p.add_argument("args", nargs="*")
     p.add_argument("--off", action="store_true")
     p.add_argument("--yes", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="check a restore and show what it would do")
+    p.add_argument("--seen", default="", metavar="TOKEN", help="move: as the run without --yes showed it")
     p = sub.add_parser("cycle", help="start one cycle of an idle instance now, including one in a quiet conversation, "
                                      "detached (as shaft top's c and the web UI do); refused if it is paused or already awake")
     p.add_argument("name")
@@ -3806,7 +3809,7 @@ def _dispatch(args, parser) -> int:
         return docs.command(args.name, args.action, args.path, args.file, args.expect_sha, sync=args.sync)
     if args.cmd == "archive":
         from . import archive
-        return archive.command(args.action, args.args, off=args.off, yes=args.yes, dry_run=args.dry_run)
+        return archive.command(args.action, args.args, off=args.off, yes=args.yes, dry_run=args.dry_run, seen=args.seen)
     if args.cmd == "cycle":
         instance_root(args.name)
         try:

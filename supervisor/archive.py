@@ -679,14 +679,19 @@ def settle(name: str, agreed: str = "") -> set[str]:
 def retire(name: str, agreed: str = "") -> None:
     """The instance is being deleted, from its next step on: its documents are taken in as they are now, and from here
     they follow nothing. What goes missing piece by piece is then never taken for the operator's own deletions."""
-    from . import doc_history
+    from . import doc_lead
+    waited = _waiting(gen, bound(gen)) if (gen := generation(name)) else {}      # before the list that was agreed to
     given_up = settle(name, agreed)
     _attach(name)
-    if not (gen := generation(name)):
+    if not generation(name):
         return
+    with doc_lead._state(name) as (gen, _):                      # no text of another instance comes in until it is detached
+        _retire(name, gen, given_up, waited)
+
+
+def _retire(name: str, gen: str, given_up: set[str], waited: dict[str, list[str]]) -> None:
+    from . import doc_history, doc_lead
     if (core.INSTANCES / name).is_dir():
-        from . import doc_lead
-        waited = _waiting(gen, bound(gen))
         doc_lead.end_all(name)
         failed: dict[str, str] = {}
         _enrol(name, gen, 0, failed)
@@ -766,7 +771,7 @@ def add(name: str, path: str, _folder_of: str = "") -> str:
             section = db.execute("SELECT id FROM section WHERE generation=?", (gen,)).fetchone()
             if section is None:
                 section = (_id("sec"),)
-                db.execute("INSERT INTO section VALUES (?, ?, ?, ?)", (*section, name, name, gen))
+                db.execute("INSERT INTO section VALUES (?, ?, ?, ?)", (*section, _own_title(db, name), name, gen))
             doc = _id("doc")
             db.execute("INSERT INTO document VALUES (?, ?, ?, ?, NULL)", (doc, *section, title, _now()))
             db.execute("INSERT INTO binding VALUES (?, ?, ?, ?, ?, ?, ?)", (doc, name, gen, rel, epoch, rows[-1][0]["id"], problem))
@@ -777,6 +782,12 @@ def add(name: str, path: str, _folder_of: str = "") -> str:
     doc_lead.adopt(name, gen, rel, doc)
     _log(f"archive: {name}/{docs.DIR}/{rel} is in the archive ({len(rows)} version(s), {len(threads or {})} comment(s))")
     return doc
+
+
+def _own_title(db, name: str) -> str:
+    """A section's name is told by: never one that another has."""
+    taken = {t.casefold() for t, in db.execute("SELECT title FROM section")}
+    return next(t for n in range(1, len(taken) + 2) if (t := name if n == 1 else f"{name} {n}").casefold() not in taken)
 
 
 def keep_folder(name: str, path: str, on: bool) -> int:
@@ -894,7 +905,7 @@ def _erase(db, doc: str, gen: str, rel: str) -> None:
         db.execute(f"DELETE FROM {table} WHERE doc=?", (doc,))
     db.execute("DELETE FROM document WHERE id=?", (doc,))
     db.execute("DELETE FROM blob WHERE sha NOT IN (SELECT sha FROM revision WHERE sha IS NOT NULL)")
-    db.execute("DELETE FROM section WHERE id=? AND NOT EXISTS (SELECT 1 FROM document WHERE section=?)", (section, section))
+    db.execute("DELETE FROM section WHERE id=? AND instance<>'' AND NOT EXISTS (SELECT 1 FROM document WHERE section=?)", (section, section))
     db.execute("INSERT OR IGNORE INTO excluded VALUES (?, ?)", (gen, _path_sha(rel)))
 
 
@@ -991,7 +1002,8 @@ def listing() -> dict:
     """{"documents": the last changed first, the trash too, "sections", "folders": {instance: [...]}, "backup"}."""
     with _db() as db:
         found = sorted(_shown(db), key=lambda d: d["at"], reverse=True)
-        sections = [{"id": i, "title": t, "instance": n if generation(n) == g else None}
+        # instance: whose own it is, while that is there. own: the operator made it
+        sections = [{"id": i, "title": t, "instance": n if n and generation(n) == g else None, "own": not n}
                     for i, t, n, g in db.execute("SELECT id, title, instance, generation FROM section ORDER BY title, id")]
         kept: dict[str, list[str]] = {}
         for name in core.instance_names():
@@ -1395,7 +1407,8 @@ def _swap(part: Path) -> dict:
             _sync_folder(_root())
     journal.unlink(missing_ok=True)
     _sync_folder(_root())
-    from . import doc_lead
+    from . import archive_access, doc_lead
+    archive_access.forget_grants()                               # what comes back may be what the operator took away since
     doc_lead.forget()                                            # first: stopped in between, the files have it all
     os.replace(part, path)
     _sync_folder(_root())
@@ -1712,12 +1725,14 @@ def restore_folder(source: Path) -> dict:
                     followed = db.execute("SELECT generation, path FROM folder").fetchall()
                 # It was read, so what is left of a journal is none of its own: the new file takes its place at once
                 _path().with_name(_path().name + "-journal").unlink(missing_ok=True)
+            gone = set()                                         # an instance's section goes with its last document: _erase
             for doc in rows["documents"]:
                 if doc["id"] in ids:
+                    gone.add(doc["section"])
                     excluded.add((doc["binding"]["generation"], _path_sha(doc["binding"]["path"])))
             rows["documents"] = [d for d in rows["documents"] if d["id"] not in ids]
-            used = {d["section"] for d in rows["documents"]}
-            rows["sections"] = [s for s in rows["sections"] if s["id"] in used]
+            gone -= {d["section"] for d in rows["documents"]}
+            rows["sections"] = [s for s in rows["sections"] if s["id"] not in gone or not s["instance"]]
             part = _root() / f".part-{secrets.token_hex(6)}"
             try:
                 _new_part(part)
@@ -1801,22 +1816,23 @@ def tick(children: dict, start, now: datetime | None = None) -> None:
 
 
 # -- shaft archive ----------------------------------------------------------------------------------------------------
-def command(action: str | None, args: list[str], off: bool = False, yes: bool = False, dry_run: bool = False) -> int:
+def command(action: str | None, args: list[str], off: bool = False, yes: bool = False, dry_run: bool = False, seen: str = "") -> int:
     usage = {"add": (2, 2), "folder": (1, 2), "show": (1, 1), "versions": (1, 2), "trash": (1, 1), "untrash": (1, 1),
              "lead": (2, 2), "release": (0, 2), "proposals": (1, 2), "accept": (2, 2), "discard": (2, 2),
-             "delete": (1, 1), "moved": (2, 2), "export": (1, 1), "check": (0, 1), "restore": (1, 1)}
+             "access": (1, 3), "sections": (0, 0), "section": (1, 2), "move": (2, 2), "delete": (1, 1), "moved": (2, 2), "export": (1, 1), "check": (0, 1), "restore": (1, 1)}
     low, high = usage.get(action, (0, 0))
-    if not low <= len(args) <= high or dry_run and (action != "restore" or yes):
+    if not low <= len(args) <= high or dry_run and (action != "restore" or yes) \
+            or seen and action != "move":
         print("see `shaft archive --help`", file=sys.stderr)
         return 2
     try:
-        return _command(action or "list", args, off, yes, dry_run)
+        return _command(action or "list", args, off, yes, dry_run, seen)
     except (Refused, docs.Refused) as e:
         print(e, file=sys.stderr)
         return 1
 
 
-def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool) -> int:
+def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool, token: str) -> int:
     if action == "list":
         found = listing()
         for d in found["documents"]:
@@ -1834,6 +1850,9 @@ def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool) 
     elif action == "folder":
         n = keep_folder(args[0], args[1] if len(args) > 1 else "", not off)
         print("new documents there no longer enter by themselves" if off else f"{n} document(s) added; new ones enter by themselves")
+        from .archive_access import sees_new
+        if not off and (seen := sees_new(args[0])):
+            print("seen at once by: " + ", ".join(f"{r['instance']} ({r['level']})" for r in seen))
     elif action == "show":
         sys.stdout.write(read(args[0])["text"])
     elif action == "versions" and len(args) == 2:
@@ -1851,6 +1870,8 @@ def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool) 
             raise Refused("this deletes the document and all its versions for good: add --yes")
         purge(args[0])
         print("deleted for good; backups made before still have it until they expire, and putting one back does not bring it back")
+    elif action in ("access", "sections", "section", "move"):
+        _access_command(action, args, off, yes, token)
     elif action in ("lead", "release", "proposals", "accept", "discard"):
         _lead_command(action, args, yes)
     elif action == "moved":
@@ -1889,6 +1910,46 @@ def _command(action: str, args: list[str], off: bool, yes: bool, dry_run: bool) 
     return 0
 
 
+def _access_command(action: str, args: list[str], off: bool, yes: bool, token: str) -> None:
+    from . import archive_access as aa
+    if action == "sections":
+        held = aa.everyone()
+        for s in aa.sections():
+            print(f"{s['id']}  {s['title']}  {s['documents']} document(s)  " + (", ".join(
+                f"{r['instance']}: {r['level']}" for r in aa.readers(held, s["id"])) or "no other instance sees it"))
+    elif action == "section" and off:
+        aa.delete_section(args[0])
+        print("deleted")
+    elif action == "section" and len(args) == 2:
+        aa.rename_section(*args)
+        print("renamed")
+    elif action == "section":
+        print(aa.create_section(args[0]))
+    elif action == "move":
+        seen = aa.move_preview(*args)
+        for label, key in (("will see it", "gains"), ("will no longer see it", "loses"), ("will have another access", "changes")):
+            if seen[key]:
+                print(f"{label}: " + ", ".join(f"{r['instance']} ({r['level']})" for r in seen[key]))
+        if seen["keeps_file"]:
+            print(f"{seen['keeps_file']} wrote it and keeps its file, with what is changed in it later")
+        if not (yes and token == seen["token"]):
+            raise Refused(("this changed since you looked: " if token and token != seen["token"] else "") + f"to move {seen['title']!r} to {seen['to']} as said here: "
+                          f"shaft archive move {' '.join(args)} --yes --seen {seen['token']}")
+        aa.move(*args, token)
+        print("moved")
+    else:
+        name, *rest = args
+        if len(rest) == 1:
+            raise Refused("say what it may do: read, propose, write or off")
+        if rest:
+            aa.change_access(name, aa.ALL if rest[0] in ("all", aa.ALL) else rest[0], None if rest[1] == "off" else rest[1])
+        now = aa.access(name)
+        print(f"the whole archive, with the sections made later: {now['all'] or 'no'}")
+        for s in now["sections"]:
+            print(f"{s['id']}  {s['title']}: {s['level'] or 'no'}" + (
+                "; new documents enter it by themselves from " + ", ".join(f"{docs.DIR}/{p}".rstrip("/") for p in s["keeps"]) if s["keeps"] else ""))
+
+
 def _lead_command(action: str, args: list[str], everything: bool) -> None:
     from . import doc_lead
     if action == "lead":
@@ -1914,7 +1975,7 @@ def _lead_command(action: str, args: list[str], everything: bool) -> None:
         sys.stdout.write(doc_lead.proposal_text(*args).decode(errors="replace"))
     elif action == "proposals":
         for p in doc_lead.proposals(args[0]):
-            print(f"{p['id']}  {p['path']}  {p['at']}  {p['why']}")
+            print(f"{p['id']}  {p['path']}  {p['at']}  " + (f"{p['by']}: " if p["by"] else "") + p["why"])
     elif action == "accept":
         n = doc_lead.accept(*args)
         print("it is the document's last version now" + (f"; it replaced {n} piece(s) written since" if n else ""))

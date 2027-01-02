@@ -1837,7 +1837,7 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 | `dir` | str | `"notes/docs"` |
 | `max_bytes` | int | 262144: a larger document can only be downloaded (§10.3) |
 | `can_rename` | bool | true: the operator can name a document (§10.5.3); absent from an older server |
-| `archive` | object | `{"docs": {"<path>": "<document id>"}, "folders": [path]}`: which of these documents are in the archive (§10.15) and which folders are kept (`""` is all of `notes/docs/`); `null` when the archive cannot be read now; absent from an older server. Offer the archive only when it is there |
+| `archive` | object | `{"docs": {"<path>": "<document id>"}, "folders": [path], "readers": [{instance, level, via}]}`: which of these documents are in the archive (§10.15), which folders are kept (`""` is all of `notes/docs/`), and which other instances see at once what enters from a kept folder: name them before keeping one. `readers` is absent from older servers; `null` when the archive cannot be read now; absent from an older server. Offer the archive only when it is there |
 | `docs` | list | `{path, title, bytes, mtime, sha, too_big, open_comments, in_chat, comments_rev, favorite, pinned, changed}` |
 | `path` | str | |
 | `title` | str | the operator's name, else the file name with its extension; absent on an older server |
@@ -2119,15 +2119,19 @@ counts as one `skipped`. Older servers ignore the parameter.
 ### 10.15 The document archive
 
 The documents the operator keeps, with every version and comment, whatever later happens to their file or their
-instance. Only the operator sees it: no instance can. The file in `notes/docs/` decides and the archive follows it, until
-the operator makes the archive's version the one that counts (`lead`): the file is then the instance's copy. Either way a
+instance. The operator sees the whole archive and can grant instances access (§18.6). The file in `notes/docs/` decides
+and the archive follows it, until the operator makes the archive's version the one that counts (`lead`): the file is then the instance's copy. Either way a
 document is read here and edited where it always was (§10.2), which shows the version that counts. An older server
 answers `404 not_found`.
 Every route answers `503 archive_unavailable` when the archive cannot be opened or written, with what to do.
 
-**`GET /app/v1/archive`** → `{"documents": [document], "sections": [{id, title, instance}], "folders": {"<n>": [path]},
-"backup": {at, kept, bytes}, "can_lead": true}`, the last changed first. Offer `lead` and its companions only when
-`can_lead` is true; it is absent from an older server. `instance` in a section is null once its instance was deleted.
+**`GET /app/v1/archive`** → `{"documents": [document], "sections": [{id, title, instance, own, readers}], "folders": {"<n>": [path]},
+"backup": {at, kept, bytes}, "can_lead": true, "can_share": true, "readers": [{instance, level}]}`, with documents last changed first.
+Offer `lead` and its companions when `can_lead` is true, and section and access changes when `can_share` is true.
+An older server may omit these flags. A section's `own` is true when the operator made it. Its `instance` is null
+if it has no instance or that instance is gone. Its `readers` are `[{instance, level, via}]`, where `via` is `section`
+or `all` and `level` is the stronger grant if both apply. A tie shows `section`. The top-level `readers` have a grant
+for the whole archive, including sections made later. Levels are `read`, `propose` and `write`.
 `backup.at` is the last good backup's time or null, `kept` how many there are, `bytes` the archive's size.
 
 **`GET /app/v1/archive/export`** prepares the whole portable archive and streams it as an `application/zip` attachment
@@ -2140,17 +2144,17 @@ A `document`:
 | Field | Type | Notes |
 |---|---|---|
 | `id` | str | `doc_…`, its own for good |
-| `section` | str | the section it is in, one per instance |
+| `section` | str | the id of the one section it is in |
 | `title` | str | as shown in its instance's documents |
 | `instance`, `path` | str | the file it comes from. The instance may be gone, or be another one of the same name: use `file` |
 | `file` | str | `there`; `gone` (the file was deleted or moved); `deleted` (its instance was deleted) |
 | `moved_to` | str or null | with `gone`: a file with the same text that is not in the archive. Offer `moved` below |
 | `problem` | str or null | why its latest changes are not in, to show as it is |
 | `leads` | bool | the archive's version counts, and the file is the instance's copy |
-| `waiting` | list | `{id, at, why, reason}`: texts of the instance that did not become a version, for the operator to take or discard. `reason` is a key to say `why` in the app's own language: `conflict`, `costly`, `long`, `long_together`, `empty`, `not_text`, `older`, `alone`, `stopped`, `late`, `deleted`, `restored`, `unwritten`, `first`, `before`. They are in no backup and no export |
+| `waiting` | list | `{id, at, why, reason, by}`: texts for the operator to take or discard. `by` names the contributing instance, or is empty for the document's own instance. `why` is readable text. `reason` is a key to say it in the app's own language: `conflict`, `costly`, `long`, `long_together`, `empty`, `not_text`, `older`, `alone`, `stopped`, `late`, `deleted`, `restored`, `unwritten`, `first`, `before`, `asks`, `follows`. They are in no backup and no export |
 | `trashed` | str or null | since when it is in the trash. Show these apart |
 | `added`, `at` | str | when it entered; when its last version was made |
-| `by` | str | who made the last version: `operator` or the instance |
+| `by` | str | who made the last version: `operator` or an instance name |
 | `sha`, `bytes`, `versions`, `open_comments` | | of the last version; how many versions; how many open threads |
 
 **`GET /app/v1/archive/doc?id=<id>`** → the document with `text`, `threads` (as §10.2) and `can_lead`, to read only.
@@ -2165,6 +2169,20 @@ keeps its id, and comes out of the trash. `409 refused` for a file over 256 KB o
 every document in it enters now, and each new one by itself about two minutes after it was last written. Not kept: what
 is in stays in.
 
+**`POST /app/v1/archive/section`** with `{"title"}` makes a section and `{"id", "title"}` renames one. Both return
+`{"id"}`. With `{"id", "delete": true}` it deletes an empty section and returns `{"said": str}`. A section with any
+documents, including in the trash, gets `409 refused` with a `message`.
+
+**`GET /app/v1/archive/move?id=<id>&section=<section id>`** → `{title, section, to, gains, loses, changes, keeps_file, token}`.
+`title` is the document's name and `section` and `to` are the destination's id and name. Each of `gains`, `loses`
+and `changes` lists `{instance, level}`, with the old level in `loses` and the new level in the other two. Show who gains
+or loses access or changes level. When `keeps_file` names the instance that wrote it, say that it keeps its file with
+later changes. Otherwise `keeps_file` is null.
+
+**`POST /app/v1/archive/move`** with `{"id", "section", "token"}` moves the document and returns `{"said": str}`.
+Send the token from the preview the operator saw. If the preview no longer matches, the server answers `409 changed`.
+Fetch and show the preview again for the operator to confirm.
+
 **`POST /app/v1/archive/change`** `{"id", "action"}` → `{"said": str}`. `trash`: it stops following its file.
 `untrash`: it catches up. `delete`, only from the trash: for good, with every version; backups made before still have
 it until they expire, within four weeks when a backup succeeds every night. `moved`, with `"path"`: it follows that file of its instance from now on.
@@ -2175,7 +2193,7 @@ together with what was written since where the two do not meet, or delete it. `a
 `sha` in `lead` and `accept` is what the operator had before them (the document's version, or the `sha` of `waiting` below). When it
 is another by now the answer is `409 changed` and nothing was done: show the new one and let them decide again.
 
-**`GET /app/v1/archive/waiting?id=<id>&waiting=<waiting id>`** → `{id, at, why, reason, text, cut, can_accept, now,
+**`GET /app/v1/archive/waiting?id=<id>&waiting=<waiting id>`** → `{id, at, why, reason, by, text, cut, can_accept, now,
 sha, taken}`: the text that waits, and the document as it is now with its version. `taken`: the document as `accept` will
 make it, with edits made since kept where the two do not meet; compare `now` with this, not with `text`. `sha`
 stands for this comparison: `accept` takes the text only while it would still make this document. `cut`: only the first 256 KB of the text are
@@ -3229,7 +3247,7 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | POST | `/setup/telegram/pair/<n>` | (empty) | 200, the status with `code` and `minutes` (§18.5) |
 | POST | `/setup/telegram/service` | (empty) | 200, `{"said": <the verb's line>}` (§18.5) |
 | GET | `/access/<n>` | | 200, the access object (§18.6) |
-| POST | `/access/<n>` | `{grant, action, alias?, what?, all?, writable?, signed?, unfiled?}` | 200, the fresh access object, with `granted` after a folder grant (§18.6) |
+| POST | `/access/<n>` | `{grant, action, alias?, what?, all?, writable?, signed?, unfiled?, level?}` | 200, the fresh access object, with `granted` after a folder grant (§18.6) |
 | GET | `/keys/<n>` | | 200, `{"keys": [key]}` (§18.6.1) |
 | POST | `/keys/<n>` | `{name, value, hosts, header?, scheme?, replace?}` | 200, the fresh keys object (§18.6.1) |
 | POST | `/keys/<n>/login` | `{name, digest, username?, password?, cloud?, account?}` | 200, the fresh keys object, with `warning` when the service could not be reached (§18.6.1) |
@@ -3421,6 +3439,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `calendar` | [{`account`, `calendar`, `name`, `write`: bool}] | calendars by id, with their title when granted |
 | `drive` | [{`account`, `reach`}] | `reach` `own` or `all` |
 | `docs` | [{`account`, `file`, `name`}] | Google Docs the instance may read and propose changes to. `file` is the Google document ID. |
+| `archive` | {`all`, `sections`: [{`id`, `title`, `level`, `keeps`}]} or null | Document archive grants (§10.15). `keeps` lists the kept folders whose new documents enter that section by themselves (`""` is all of `notes/docs/`), so whoever gets access sees them at once: say so before giving it. `all` and each `level` give the grant made for that scope, or null if none. The whole field is null while access cannot be read and absent on older servers. |
 | `chat` | [{`account`, `send`: bool, `signed`: bool}] | Google Chat accounts; `send`: it may write drafts the operator sends as himself (`gchat_draft`); `signed`: posts open with the instance's signature |
 | `messengers` | [{`app`, `name`, `state`, `problem`: str or null, `all`: bool, `chats`: [{`id`, `name`}]}] | Signal and WhatsApp on the server's Mac. `app`: `signal` or `whatsapp`; `state`: `ready`, `absent` (not set up there), `needs-app`, `needs-disk-access`, `needs-keychain`, `timeout` or `failed`; `problem`: what to do, in words, null when ready; `all`: every conversation is granted; `chats`: the conversations granted one by one, as named then |
 | `meetings` | [{`account`}] (optional) | Accounts whose published meeting transcripts the instance may read. Omitted when there are no filed-account grants. |
@@ -3458,6 +3477,7 @@ object:
 | `calendar` | `alias`, `what` (`primary`, a title or an id), `writable` | `calendar <n> grant|revoke <alias> <what>`; a writable grant first resolves `what` to the calendar's id once (`calendar.grant_id`; unresolvable: `409 refused`, nothing granted), then runs `grant` and `grant-write` with that id, so a concurrent grant on the same account never receives this request's write; `writable` revoke: `revoke-write` |
 | `drive` | `alias`, `all` | `gdrive <n> grant <alias> [--all]` / `revoke <alias>` |
 | `docs` | `alias`, `what` (Google Docs link or ID) | `gdocs <n> grant|revoke <alias> <what>` |
+| `archive` | Either `what` (a section id) or `all: true`. For grant only, `level` (`read`, `propose` or `write`) | `archive access <n> <section id or all> <level>`. Revoke uses `off` for that scope. |
 | `chat` | `alias`, `writable`, `signed` | `gchat <n> grant|revoke <alias>`; `writable: true`: `grant-send|revoke-send` (drafts the operator sends; revoking them keeps reading); `signed: true`: `sign|unsign` (requires drafts to enable; cannot be combined with `writable`, 400) |
 | `messenger` | `app`, and either `what` (a conversation's id, §18.7) or `all` (`true`) | `messenger <n> grant|revoke <app> <what>|--all`; an archive that cannot be read: `409 refused` with what to do |
 | `meetings` | Either `alias` or `"unfiled": true` | `meetings grant` or `meetings revoke` uses the alias or `--unfiled`. |
@@ -3478,6 +3498,9 @@ object:
 | `browser_act` | None | `tabs <n> act on\|off` |
 | `browser_never` | `what` (a host name) | `tabs <n> never <what>` for grant and `tabs <n> allow <what>` for revoke |
 | `tailnet` | `what` (`host:port`; revoke: optional) | `tailnet <n> grant|revoke <what>`, edited in the settings file with compare-and-set on what the verb read; revoke without `what`: `tailnet <n> off`. A `what` that is not `host:port`: `400 bad_request` |
+
+When offering archive access, say that taking it back leaves what the instance has already read. Confirm a whole-archive
+grant separately and say that it includes sections made later.
 
 For a Google Docs grant change, send `{"grant":"docs","action":"grant","alias":"example","what":"<link-or-id>"}`.
 Use `action: "revoke"` to remove it. Granting by link or ID requires Google to have already authorized SHAFT to

@@ -298,8 +298,12 @@ SHAFT and key stores are refused. A note never wakes the instance. See
 
 ### Document archive
 
-The document archive (`.supervisor/archive/`, folder 0700, files 0600) is the operator's alone. No broker tool reads,
-lists or counts it, and the sandbox denies `.supervisor/` to every instance. Deleting a document for good removes its
+The sandbox denies `.supervisor/` to every instance. The broker checks the operator's document archive grants on every
+call. A grant covers one section or the whole archive, including later sections. There is no access by default.
+Taking a grant back leaves what the instance has already read. Restoring the archive drops grants.
+See [Who sees what](architecture.md#who-sees-what).
+
+The archive (`.supervisor/archive/`) has folder mode 0700 and file mode 0600. Deleting a document for good removes its
 text, versions, comments and name from the archive (`secure_delete`); the backups made before hold it until they expire
 (within four weeks; longer while new backups fail, since the last good ones stay). Restoring one of them leaves the
 document out. A copy that a restore left in `.supervisor/archive/before/` goes after four weeks too, with the next good

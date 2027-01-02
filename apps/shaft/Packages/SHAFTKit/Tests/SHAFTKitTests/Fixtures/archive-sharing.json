@@ -1,0 +1,45 @@
+{
+  "listing": {
+    "can_share": true,
+    "readers": [{"instance": "example", "level": "read"}],
+    "sections": [
+      {
+        "id": "sec_reference",
+        "title": "Reference",
+        "instance": "example-source",
+        "own": false,
+        "readers": [
+          {"instance": "example", "level": "read", "via": "all"},
+          {"instance": "example-writer", "level": "propose", "via": "section"}
+        ]
+      }
+    ],
+    "documents": [],
+    "folders": {"example-source": ["", "notes"]},
+    "backup": {"at": null, "kept": 0, "bytes": 0}
+  },
+  "access": {
+    "instance": "example-writer",
+    "browser": {"run": false},
+    "web_search": false,
+    "telegram": false,
+    "mail": [],
+    "calendar": [],
+    "drive": [],
+    "chat": [],
+    "google_accounts": [],
+    "archive": {
+      "all": null,
+      "sections": [{"id": "sec_reference", "title": "Reference", "level": "propose", "keeps": ["", "notes"]}]
+    }
+  },
+  "waiting": {
+    "id": "waiting_example",
+    "at": "2027-01-02T09:00:00Z",
+    "by": "example-writer",
+    "why": "This instance proposes changes.",
+    "text": "Add the date.",
+    "now": "Field notes",
+    "sha": "abc"
+  }
+}
