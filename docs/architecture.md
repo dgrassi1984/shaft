@@ -466,7 +466,8 @@ What is out stays out under another name (`known`). The texts of the documents t
 older text of it, a copy, a text that has half of its words in common, or a file moved from a folder left out is not
 certain: it waits for the operator (`doubt`). What is found is written down in `left_out`, so it holds when the text changes
 again and when a backup is put back. A document whose file the instance moves goes on with it, where the same text
-makes that certain. Nothing leads because it entered: the file still decides.
+makes that certain. Outside the instance's own section, where others may read it, the text must also be long and of that one
+file only: otherwise the new file waits as a `doubt` and the document stays as it was, so that nobody reads what follows. Nothing leads because it entered: the file still decides.
 
 Entering never widens who sees a document. Each instance has a private section for what enters by itself (`intake`), which no
 grant made before covers, not even one of the whole archive. One the operator
@@ -487,7 +488,8 @@ It is a child of the scheduler, a minute or so at a time. A first filling of man
 not use up what the instances think with: one call of up to eight documents every ten minutes for each provider
 (`PAUSE_S`), whichever instance it is for, which makes at most 144 a day. On a machine of the operator's it is two documents
 every two and a half minutes. It waits while a plan's allowance is more than half used and ahead of the time gone by, stops
-at a number of dollars a day for each instance (`SHAFT_ARCHIVE_SORT_USD`) and at the instance's own daily limit, and never
+at a number of dollars a day for each instance (`SHAFT_ARCHIVE_SORT_USD`, where a paid call of unknown cost counts as
+`GUESS_USD`) and at the instance's own daily limit, which what it spends here counts towards, and never
 takes a local or self-hosted model while an instance thinks on it. Its use is recorded as `<name>@archive`. A document that changed is sorted again after a week.
 
 The operator's hand wins. A kind of label they touched on a document is never written there again by itself, a topic they

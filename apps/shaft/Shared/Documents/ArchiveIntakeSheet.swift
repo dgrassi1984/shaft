@@ -197,9 +197,10 @@ struct ArchiveIntakeSheet: View {
             switch entry.of {
             case .deleted: Text("It may be a document you deleted, under a new name. Let it in?", tableName: "DocumentArchive")
             case .trash: Text("It may be a document in the trash, under a new name. Let it in?", tableName: "DocumentArchive")
+            case .moved: Text("It may be a document from a section you chose, moved here. Let it in as a new one?", tableName: "DocumentArchive")
             default: Text("It may be a document you left out, under a new name. Let it in?", tableName: "DocumentArchive")
             }
-        case .unknown: Text("Stays out", tableName: "DocumentArchive")
+        case .moved, .unknown: Text("Stays out", tableName: "DocumentArchive")
         }
     }
 

@@ -179,11 +179,13 @@ def prompt_size(r: dict) -> int:
 
 
 def spent_today(instance: str, until: datetime | None = None) -> float:
+    """With what sorting its documents in the archive cost: one limit holds for both."""
     if not USAGE.exists():
         return 0.0
     today = (until.date() if until else date.today()).isoformat()
     total = 0.0
-    for ts, usd in ledger.spend(USAGE, instance):     # what was appended since the last call, not the whole file
+    # what was appended since the last call, not the whole file
+    for ts, usd in ledger.spend(USAGE, instance) + ledger.spend(USAGE, f"{instance}@archive"):
         if ts.startswith(today) and (until is None or datetime.fromisoformat(ts) < until):
             total += usd or 0.0
     return total
