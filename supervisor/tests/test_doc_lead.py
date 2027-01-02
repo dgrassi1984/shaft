@@ -21,6 +21,7 @@ class LeadTest(Base):
     def setUp(self):
         super().setUp()
         self.enterContext(mock.patch.object(runner, "SUP_DIR", self.base / "sup"))
+        self.wrote = {}                                          # job: the digest of what stands where it writes
         self.doc(TEXT)
         self.id = archive.add("wisp", "plan.md")
         doc_lead.lead("wisp", "plan.md")
@@ -357,9 +358,16 @@ class LeadTest(Base):
                 doc_lead.accept("wisp", p["id"])
                 self.assertEqual(self.now(), (f"other {killed}\n\ntwo\n\nTHREE\n",) * 2)
 
-    def job(self, text, before="", job="report"):
+    def begins(self, job="report"):
+        return doc_lead.job_begins("wisp", "plan.md", job, self.wrote.get(job, ""))
+
+    def job(self, text, before="", job="report", run=None):
+        """A run that writes this text: one that begins now, or that began before."""
         data = text if isinstance(text, bytes) else text.encode()
-        self.assertTrue(doc_lead.publish("wisp", "plan.md", data, job, before))
+        run = self.begins(job) if run is None else run
+        self.wrote[job] = docs.sha(data)
+        self.assertTrue(doc_lead.publish("wisp", "plan.md", data, job, before, run))
+        doc_lead.job_over("wisp", "plan.md", job)
 
     def test_a_job_beside_a_reply_that_ends_first_does_not_undo_the_operator(self):
         reply = self.writer()
@@ -647,7 +655,9 @@ class LeadTest(Base):
         notes = "".join(f"[^{i}]\n\n[^{i}]: note {i}\n\n" for i in range(9000))
         marks = docs.REF * 80_000
         for base, theirs, mine in (("a\n", "a\n[^n]\n~~~" + " " * 200_000 + "`\n", "b\na\n"), ("a\n", "a\n[^n]\n" + "~" * 200_000 + "`\n", "b\na\n"),
-                                   (f"a {marks}\n", f"b {marks}\n", f"a {marks} c\n"), ("top\n", "top\n" + notes, "TOP\n")):
+                                   (f"a {marks}\n", f"b {marks}\n", f"a {marks} c\n"), ("top\n", "top\n" + notes, "TOP\n"),
+                                   *(("a\n", f"a\n[^n]\n{line}\n", "b\na\n") for line in
+                                     ("# a" + " " * 200_000 + "b", " " * 200_000 + "-x", "[a]:" + " " * 200_000 + "("))):
             with self.subTest(theirs[:12]):
                 began = time.monotonic()
                 with contextlib.suppress(docs.TooMuch):
@@ -759,14 +769,24 @@ class LeadTest(Base):
         w.end(True)
         self.assertEqual((self.now(), self.waiting()), (("One\n\ntwo\n\nTHREE\n",) * 2, []))
 
+    def test_a_job_that_goes_on_from_where_it_was_stopped_began_then(self):
+        """A long job is stopped and resumed, and may have read the document the first time; its text is as it was."""
+        self.job("SECRET\n\none\n")
+        self.job("one\n\ntwo\n", run="")
+        self.begins()
+        doc_lead.accept("wisp", doc_lead.proposals("wisp")[0]["id"])
+        self.job("SECRET\n\none\n\ntwo\n\nthree\n")
+        self.assertEqual((self.now()[0], [p["reason"] for p in doc_lead.proposals("wisp")]), ("one\n\ntwo\n", ["before"]))
+
     def test_what_a_job_added_and_the_operator_took_away_stays_away_even_after_a_kill(self):
         """Bug guarded: killed between the version and the note of its text, the job went on from the one before."""
         self.job(TEXT)
-        for step in ("_keep_job_text", "_forget_waiting", "_catch_up"):
+        for step in ("_keep_job", "_forget_waiting", "_catch_up"):
             with self.subTest(step=step):
                 added = f"one\n\ntwo\n\nthree\n\nadded {step}\n"
+                run = self.begins()
                 with mock.patch.object(doc_lead, step, side_effect=Killed), self.assertRaises(Killed):
-                    self.job(added)
+                    self.job(added, run=run)
                 self.assertEqual(self.now()[0], added)
                 self.save(TEXT)
                 self.job(added.replace("one", f"one {step}"))
@@ -835,7 +855,7 @@ class LeadTest(Base):
         self.job(TEXT)
         with mock.patch.object(doc_lead.os, "replace", side_effect=Killed), \
                 mock.patch.object(doc_lead.Path, "unlink"), self.assertRaises(Killed):
-            doc_lead._keep_job_text(archive.generation("wisp"), doc_lead.leading("wisp")["plan.md"], "report", "secret", 1, 1)
+            doc_lead._keep_job(archive.generation("wisp"), doc_lead.leading("wisp")["plan.md"], "report", {}, text="secret", n=1, since=1)
         gen = archive.generation("wisp")
         left = lambda: [p for p in doc_lead._folder("jobs", gen).iterdir() if "secret" in p.read_text()]
         self.assertEqual(len(left()), 1)
@@ -912,10 +932,11 @@ class LeadTest(Base):
     def test_a_job_killed_at_any_step_says_it_again_without_harm(self):
         self.job(TEXT)
         self.save("ONE\n\ntwo\n\nthree\n")
-        for n, step in enumerate(("_keep_job_text", "_forget_waiting", "_catch_up")):
+        for n, step in enumerate(("_keep_job", "_forget_waiting", "_catch_up")):
             text = f"one\n\ntwo\n\nthree {n}\n"
+            run = self.begins()
             with mock.patch.object(doc_lead, step, side_effect=Killed), self.assertRaises(Killed):
-                self.job(text)
+                self.job(text, run=run)
             self.job(text)
             self.writer().end(True)
             self.assertEqual((self.now(), self.waiting()), ((f"ONE\n\ntwo\n\nthree {n}\n",) * 2, []))

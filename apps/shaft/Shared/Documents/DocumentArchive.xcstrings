@@ -541,6 +541,16 @@
         }
       }
     },
+    "The scheduled job that wrote it may have read the document as it was before.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il lavoro programmato che l’ha scritto potrebbe aver letto il documento com’era prima."
+          }
+        }
+      }
+    },
     "The archive follows the instance’s file again.": {
       "localizations": {
         "it": {

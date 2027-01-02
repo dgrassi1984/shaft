@@ -462,6 +462,7 @@ def _run(name: str, root: Path, job: dict) -> int:
         resource.setrlimit(resource.RLIMIT_FSIZE, (100 * 1024 ** 2, 100 * 1024 ** 2))
 
     timed_out, since_ns = False, time.time_ns()
+    begun = _publishing(name, root, job)
     try:
         proc = subprocess.Popen(sandbox.wrap(prof, [python, "-E", "-s", "-m", "shaft.plugin_runner", plugin]),
                                 cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -490,7 +491,7 @@ def _run(name: str, root: Path, job: dict) -> int:
     check_intermittent = False
     if ok:
         message, wake, note, files = _outcome(out, job)
-        published = _publish(name, root, job)
+        published = _publish(name, root, job, begun)
         outcome = _deliver_job(name, plugin, message, note, files)
         duplicate = outcome == "duplicate"
         delivered = outcome is True
@@ -682,16 +683,40 @@ def _prune_files(root: Path, plugin: str) -> None:
         os.close(fd)
 
 
-def _publish(name: str, root: Path, job: dict) -> list[str]:
+def _leads(step, name: str, target: str, *args) -> str:
+    """A step of doc_lead for the document that a job publishes as `target`. What goes wrong there never costs the run: a
+    text whose start is not known waits."""
+    if rel := _document(target):
+        try:
+            return step(name, rel, *args) or ""
+        except (Exception, SystemExit) as e:                     # noqa: BLE001
+            log(f"{name}: when a job began is not noted for {target}: {type(e).__name__}: {e}")
+    return ""
+
+
+def _publishing(name: str, root: Path, job: dict) -> dict[str, str]:
+    """{target: what stands for this run, which is about to start} (doc_lead.job_begins)."""
+    from . import doc_lead
+    begun = {}
+    for target, source in (job["publishes"] or {}).items():
+        try:
+            now = hashlib.sha256(safe_read_bytes(root, f".jobs/{job['plugin']}/{source}", limit=MAX_FILE_BYTES)).hexdigest()
+        except (TooBig, OSError, UnsafePath):
+            now = ""
+        begun[target] = _leads(doc_lead.job_begins, name, target, job["plugin"], now)
+    return begun
+
+
+def _publish(name: str, root: Path, job: dict, begun: dict[str, str] = {}) -> list[str]:
     """After a successful run: each declared source that changed since it was last published, copied onto its notes/
     target atomically (never a half-written note for a cycle to read). The targets published; a problem reaches the
-    instance's inbox once (until it changes)."""
+    instance's inbox once (until it changes). `begun`: as _publishing gave it."""
     plugin = job["plugin"]
     if not job["publishes"]:
         return []
     e = entry(name, plugin)
     last = e.get("published") if isinstance(e.get("published"), dict) else {}
-    from . import archive, docs
+    from . import archive, doc_lead, docs
     now, done, problems = {}, [], []
     for target, source in job["publishes"].items():
         if target in last:
@@ -699,6 +724,7 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
         try:
             data = safe_read_bytes(root, f".jobs/{plugin}/{source}", limit=MAX_FILE_BYTES)
         except FileNotFoundError:
+            _leads(doc_lead.job_over, name, target, plugin)
             continue   # nothing to publish yet
         except TooBig:
             problems.append(f"{target}: its source .jobs/{plugin}/{source} is over {MAX_FILE_BYTES // 1024} KB")
@@ -708,12 +734,14 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
             continue
         digest = hashlib.sha256(data).hexdigest()
         if last.get(target) == digest:
+            _leads(doc_lead.job_over, name, target, plugin)
             continue
         try:
-            _put_document(name, root, target, data, plugin, last.get(target, ""))
+            _put_document(name, root, target, data, plugin, last.get(target, ""), begun.get(target, ""))
         except (OSError, UnsafePath, docs.Refused, archive.Refused) as err:
             problems.append(f"{target}: not written ({err})")
             continue
+        _leads(doc_lead.job_over, name, target, plugin)
         now[target], done = digest, done + [target]
     key = hashlib.sha256("\n".join(problems).encode()).hexdigest()[:16] if problems else None
     _update(name, plugin, published=now, publish_problem=key)
@@ -723,17 +751,22 @@ def _publish(name: str, root: Path, job: dict) -> list[str]:
     return done
 
 
-def _put_document(name: str, root: Path, target: str, data: bytes, plugin: str, before: str) -> None:
+def _document(target: str) -> str:
+    """The path in notes/docs/ of a document, "" for any other file."""
+    from . import docs
+    try:
+        return docs._rel(target) if target.startswith(docs.DIR + "/") else ""
+    except docs.Refused:
+        return ""
+
+
+def _put_document(name: str, root: Path, target: str, data: bytes, plugin: str, before: str, run: str = "") -> None:
     """The target's new text. One that the archive leads gets it there (doc_lead.publish). In any other document what
     stands there, perhaps a cycle's draft, is a version first."""
     from . import doc_history, doc_lead, docs
-    try:
-        rel = docs._rel(target) if target.startswith(docs.DIR + "/") else ""
-    except docs.Refused:                               # not a document: a file like any other
-        rel = ""
-    if rel:
+    if rel := _document(target):
         _pick_up(name, root, target, lambda sha: doc_history.holds(name, rel, sha))
-    if rel and doc_lead.publish(name, rel, data, plugin, before):
+    if rel and doc_lead.publish(name, rel, data, plugin, before, run):
         return
     if rel:
         with contextlib.suppress(docs.Refused):        # a link or a folder there: the replacement says what is wrong

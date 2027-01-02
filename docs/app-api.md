@@ -2147,7 +2147,7 @@ A `document`:
 | `moved_to` | str or null | with `gone`: a file with the same text that is not in the archive. Offer `moved` below |
 | `problem` | str or null | why its latest changes are not in, to show as it is |
 | `leads` | bool | the archive's version counts, and the file is the instance's copy |
-| `waiting` | list | `{id, at, why, reason}`: texts of the instance that did not become a version, for the operator to take or discard. `reason` is a key to say `why` in the app's own language: `conflict`, `costly`, `long`, `long_together`, `empty`, `not_text`, `older`, `alone`, `stopped`, `late`, `deleted`, `restored`, `unwritten`, `first`. They are in no backup and no export |
+| `waiting` | list | `{id, at, why, reason}`: texts of the instance that did not become a version, for the operator to take or discard. `reason` is a key to say `why` in the app's own language: `conflict`, `costly`, `long`, `long_together`, `empty`, `not_text`, `older`, `alone`, `stopped`, `late`, `deleted`, `restored`, `unwritten`, `first`, `before`. They are in no backup and no export |
 | `trashed` | str or null | since when it is in the trash. Show these apart |
 | `added`, `at` | str | when it entered; when its last version was made |
 | `by` | str | who made the last version: `operator` or the instance |

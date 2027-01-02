@@ -52,6 +52,38 @@ class JobTest(Led, JobCase):
             self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
             self.assertEqual((self.now(), self.waiting()), ((f"ONE\n\ntwo\n\nthree{done}\n",) * 2, []))
 
+    def test_a_job_that_was_running_when_the_operator_answered_waits(self):
+        """Bug guarded: a line that the operator kept from a waiting text went away with the run that was going on."""
+        self.plugin("report", """
+            import os
+            def run():
+                open(".jobs/report/plan.md", "w").write(open(".jobs/report/next").read())
+                return ""
+            """, schedule={"every_minutes": 60, "publishes": {"notes/docs/plan.md": "plan.md"}})
+        later = self.root / ".jobs/report/next"
+        later.parent.mkdir(parents=True, exist_ok=True)
+        later.write_text(TEXT)
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        self.lead()
+        self.save("ONE\n\ntwo\n\nthree\n")
+        later.write_text(risk := "uno\n\ntwo\n\nRisk: supplier delay\n\nthree\n")
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        self.assertEqual(self.waiting(), [risk])
+        later.write_text(late := "one\n\ntwo\n\nthree, late\n")
+        publish = jobs._publish
+
+        def answered(*a):
+            self.save(kept := "ONE\n\ntwo\n\nRisk: supplier delay\n\nthree\n")
+            doc_lead.discard("wisp", doc_lead.proposals("wisp")[0]["id"])
+            done = publish(*a)
+            self.assertEqual((self.now(), self.waiting()), ((kept, kept), [late]))
+            return done
+        with mock.patch.object(jobs, "_publish", answered):
+            self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        later.write_text("uno\n\ntwo\n\nRisk: supplier delay\n\nthree, later\n")
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())       # one that began after goes on
+        self.assertEqual((self.now()[0], self.waiting()), ("ONE\n\ntwo\n\nRisk: supplier delay\n\nthree, later\n", []))
+
     def test_what_stands_where_a_job_publishes_is_a_version_first(self):
         """Bug guarded: a job's text took the place of a cycle's draft, which was then nowhere. Also of a document that
         does not lead."""

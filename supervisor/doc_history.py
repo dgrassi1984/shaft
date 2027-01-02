@@ -85,7 +85,7 @@ def record(name: str, rel: str, text: str | bytes | None, sha: str, by: str) -> 
 def record_all(name: str, rel: str, new: list[tuple[str | bytes | None, str, str]], marks: tuple[dict, ...] = ({},)) -> None:
     """Add these versions, (text, sha, by), in one write of the index: all of them or none. `marks`, of each: what doc_lead
     keeps with a version of a leading document. "apart": it did not come from the instance's copy; "alone": it is a text as
-    it was written, and the next version is what the document became; "job": the job that published it; "took": the
+    it was written, and the next version is what the document became; "job" and "run": the job that published it, and in which run; "took": the
     suggestions whose acceptance it is, and those of versions dropped before it."""
     folder = _folder(name, rel)
     if len(new) == 1 and _last_sha(folder) == new[0][1]:
