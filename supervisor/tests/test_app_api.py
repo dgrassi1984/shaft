@@ -2697,6 +2697,50 @@ class DocsTest(AppTest):
         self.error(self.api("/app/v1/archive"), 503, "archive_unavailable")
         self.assertIsNone(self.get("/app/v1/docs/wisp")["archive"])
 
+    def test_labels_links_and_citations_of_the_archive(self):
+        from supervisor import archive, archive_about
+        archive._taken.clear()
+        archive_about._followed.clear()
+        post = lambda path, data, status=200, code="": (
+            self.error(self.api(f"/app/v1/archive/{path}", "POST", data), status, code) if code else
+            self.get(f"/app/v1/archive/{path}", method="POST", data=data))
+        for name, text in (("plan.md", "one\n"), ("house.md", "the roof is red\n")):
+            path = self.inst / "wisp/notes/docs" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        a, b = (post("add", {"instance": "wisp", "path": p})["id"] for p in ("plan.md", "house.md"))
+        self.assertTrue(self.get("/app/v1/archive")["can_label"])
+        tag = {"kind": "tag", "name": "Home"}
+        self.assertEqual(post("label", {"id": a, "add": [tag]}), {"labels": [{**tag, "by": "operator"}]})
+        self.assertEqual({d["id"]: d["labels"] for d in self.get("/app/v1/archive")["documents"]}, {a: [{**tag, "by": "operator"}], b: []})
+        self.assertEqual(post("label/rename", {**tag, "to": "House"}), {"changed": 1})
+        post("label/rename", tag, 400, "bad_request")
+        self.assertEqual(post("label/rename", {"kind": "tag", "name": "house", "to": None}), {"changed": 1})
+        post("label", {"id": a, "add": [{"kind": "x", "name": "y"}]}, 409, "refused")
+        post("label", {"id": a, "add": [{"kind": "tag"}]}, 400, "bad_request")
+        post("label", {"id": "doc_x", "add": [tag]}, 404, "not_found")
+        sha = self.get(f"/app/v1/archive/doc?id={b}")["sha"]
+        quote = {"exact": "roof is red", "prefix": "the ", "suffix": "", "start": 4}
+        cite = {"id": a, "to": b, "kind": "cites", "anchor": quote}
+        post("link", cite, 400, "bad_request")
+        post("link", {**cite, "sha": "0" * 64}, 409, "changed")
+        post("link", {**cite, "sha": sha, "anchor": {"exact": "blue"}}, 409, "refused")
+        link = post("link", {**cite, "sha": sha})["id"]
+        [row] = self.get(f"/app/v1/archive/doc?id={a}")["links"]
+        self.assertEqual({k: row[k] for k in ("id", "kind", "way", "document", "deleted", "trashed", "by", "version", "words")},
+                         {"id": link, "kind": "cites", "way": "out", "document": b, "deleted": False, "trashed": False, "by": "operator",
+                          "version": 1, "words": "roof is red"})
+        seen = self.get(f"/app/v1/archive/citation?link={link}")
+        self.assertEqual((seen["text"], seen["anchor"]["exact"], seen["changed"], seen["now"]),
+                         ("the roof is red\n", "roof is red", False, {"how": "same", "exact": "roof is red"}))
+        self.assertEqual([r["id"] for r in self.get("/app/v1/archive/find?q=ROOF")["results"]], [b])
+        self.error(self.api("/app/v1/archive/find?q="), 400, "bad_request")
+        post("link/remove", {"link": link})
+        post("link/remove", {"link": link}, 404, "not_found")
+        self.error(self.api(f"/app/v1/archive/citation?link={link}"), 404, "not_found")
+        archive._path().write_bytes(b"broken" * 999)
+        post("label", {"id": a, "add": [tag]}, 503, "archive_unavailable")
+
     def test_who_sees_which_section_of_the_archive(self):
         """§10.15 and §18.6: sections, who sees them, a move only as it was shown, a text another instance proposes."""
         from supervisor import archive, archive_access

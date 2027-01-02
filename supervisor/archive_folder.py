@@ -10,13 +10,13 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from . import core, docs
 
 FORMAT = "shaft-document-archive"
-VERSION = 1
+VERSION = 2                        # written as 1 while there are no labels and links: an older SHAFT reads that
 MAX_TEXT = 64 * 1024 ** 2             # over all that one document's history may hold
 MAX_MANIFEST = 1024 ** 3
 MANIFEST = "manifest.json"
@@ -37,12 +37,21 @@ SCALARS = {
     "folder": dict(generation="gen", path="folder"),
     "excluded": dict(generation="gen", path_sha="sha"),
     "tombstone": dict(id="doc", at="time"),
+    "label": dict(doc="doc", kind="label", fold="str", name="str", by="str", at="time", off="flag"),
+    "link": dict(id="lnk", doc="doc", target="doc", kind="link", rev="?rev", exact="str", prefix="str", suffix="str",
+                 start="int", by="str", at="time", off="flag"),
 }
+LABELS = ("collection", "tag", "person", "date")
+LINKS = ("related", "revises", "cites")
+DATE = re.compile(r"[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?")
+MAX_NAME = 80
+MAX_WORDS = 2000                   # as a comment's passage
 README = """# SHAFT document archive
 
 Open the Markdown files in documents and trash in a text editor. Each shows
 the last version that had text, even if the original file was later deleted.
 The history folder has every version with text and any saved comments.
+There, about.md has a document's labels and its links to others, if any.
 Open excluded.json in a text editor to see which documents have changes
 the archive could not take in.
 
@@ -124,6 +133,40 @@ def _comments(doc: dict) -> bytes:
     return "\n".join(lines).encode(errors="backslashreplace")
 
 
+def labelled(kind: str, fold: str, name: str) -> bool:
+    """Whether this is a label as archive_about keeps them."""
+    if kind not in LABELS or not 0 < len(name) <= MAX_NAME or not name.isprintable() or " ".join(name.split()) != name \
+            or fold != _key(name):
+        return False
+    if kind != "date":
+        return True
+    try:
+        return bool(DATE.fullmatch(name) and date.fromisoformat((name + "-01-01")[:10]))
+    except ValueError:
+        return False
+
+
+def linked(kind: str, rev: str | None, exact: str, there: bool) -> bool:
+    """Whether a link says what one of its kind does: only a citation has words, and none of a document that is gone."""
+    return (kind in LINKS and bool(exact.strip()) == (rev is not None) == (kind == "cites" and there)
+            and len(exact) <= MAX_WORDS)
+
+
+def _about(doc: dict, titles: dict[str, str]) -> bytes:
+    lines = ["# Labels and links\n"]
+    lines += [f"- {row['kind']}: {row['name']}" for row in doc["labels"] if not row["off"]]
+    for row in doc["links"]:
+        if not row["off"]:
+            lines.append(f"- {row['kind']}: {titles.get(row['target'], 'a document deleted for good')} ({row['target']})")
+            if row["exact"]:
+                lines += [f"  > {line}" for line in row["exact"].splitlines()]
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _has_about(doc: dict) -> bool:
+    return bool(doc.get("labels") or doc.get("links"))
+
+
 def _mkdir(path: Path) -> None:
     path.mkdir(mode=0o700)
     try:
@@ -157,12 +200,15 @@ def write(folder: Path, rows: dict, text: Callable[[str], bytes]) -> None:
 
     put("README.md", README.encode())
     put("excluded.json", _json(excluded(rows)))
+    titles = {doc["id"]: doc["title"] for doc in rows["documents"]}
     for doc in rows["documents"]:
         for revision in doc["revisions"]:
             if (name := _history(revision)) is not None:
                 put(name, text(revision["sha"]))
         if doc["comments"]:
             put(f"history/{doc['id']}/comments.md", _comments(doc))
+        if _has_about(doc):
+            put(f"history/{doc['id']}/about.md", _about(doc, titles))
     for name, head in _latest(rows):
         put(name, text(head["sha"]))
     put(MANIFEST, _json(rows))
@@ -274,6 +320,8 @@ def _valid(value, kind: str) -> bool:
         return value is None or _valid(value, kind[1:])
     if kind == "int":
         return type(value) is int and 0 <= value <= 2 ** 63 - 1
+    if kind == "flag":
+        return type(value) is int and value in (0, 1)
     if not isinstance(value, str):
         return False
     try:
@@ -294,6 +342,8 @@ def _valid(value, kind: str) -> bool:
         return True
     if kind in ("name", "owner"):
         return bool(core.NAME_RE.fullmatch(value))
+    if kind in ("label", "link"):
+        return value in (LABELS if kind == "label" else LINKS)
     if kind == "tid":
         return bool(re.fullmatch(r"c[1-9][0-9]{0,8}", value))
     if kind == "sha":
@@ -328,13 +378,14 @@ def _manifest(data: bytes) -> dict:
         raise Invalid(f"{MANIFEST} was made by a newer SHAFT.")
     _shape(rows, dict(format="str", version="int", exported="time", sections="list", documents="list",
                       folders="list", excluded_paths="list", deleted="list"), "archive")
-    if (rows["format"], rows["version"]) != (FORMAT, VERSION):
+    if rows["format"] != FORMAT or not 1 <= rows["version"] <= VERSION:
         _bad("format or version")
     _list(rows["sections"], "section")
     _list(rows["folders"], "folder")
     _list(rows["excluded_paths"], "excluded")
     _list(rows["deleted"], "tombstone")
-    _list(rows["documents"], "document", binding="dict", comments="list", revisions="list")
+    _list(rows["documents"], "document", binding="dict", comments="list", revisions="list",
+          **(dict(labels="list", links="list") if rows["version"] > 1 else {}))
     return rows
 
 
@@ -387,6 +438,22 @@ def _references(rows: dict) -> None:
                     _bad("deleted revision size")
             elif size is None or size > MAX_TEXT or sizes.setdefault(sha, size) != size:
                 _bad(f"size of {rev['file']!r}")
+    texts = {d["id"]: {r["id"] for r in d["revisions"] if r["sha"] is not None} for d in rows["documents"]}
+    deleted, links = {d["id"] for d in rows["deleted"]}, set()
+    for doc in rows["documents"] if rows["version"] > 1 else []:
+        _list(doc["labels"], "label")
+        _list(doc["links"], "link")
+        if any(r["doc"] != doc["id"] for r in (*doc["labels"], *doc["links"])):
+            _bad("label or link document")
+        if not all(labelled(r["kind"], r["fold"], r["name"]) for r in doc["labels"]):
+            _bad("label")
+        for row in doc["links"]:
+            there = row["target"] in texts
+            if row["id"] in links or row["target"] == doc["id"] or not there and row["target"] not in deleted \
+                    or not linked(row["kind"], row["rev"], row["exact"], there) \
+                    or row["rev"] is not None and row["rev"] not in texts[row["target"]]:
+                _bad("link")
+            links.add(row["id"])
 
 
 def _expect(rows: dict) -> dict:
@@ -394,6 +461,8 @@ def _expect(rows: dict) -> dict:
     for doc in rows["documents"]:
         if doc["comments"]:
             expected[f"history/{doc['id']}/comments.md"] = None
+        if _has_about(doc):
+            expected[f"history/{doc['id']}/about.md"] = None
         for rev in doc["revisions"]:
             if (name := _history(rev)) is not None:
                 expected[name] = rev

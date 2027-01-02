@@ -35,7 +35,7 @@ TOOL_SOURCES = {
     **{t: ("maps",) for t in ("map_search", "map_route", "map_along", "map_show", "map_usual")},
     "web_search": ("web",), "fetch_page": ("web",), "http_request": ("web",), "browse": ("web",),
     "drive_search": ("drive",), "drive_read": ("drive",), "drive_download": ("drive",),
-    **{t: ("archive",) for t in ("archive_find", "archive_read", "archive_save")},
+    **{t: ("archive",) for t in ("archive_find", "archive_read", "archive_save", "archive_label", "archive_link")},
     "ask_marks": ("operator",),
     "ask_photo": ("operator",),
     "gdoc_list": ("drive",), "gdoc_read": ("drive",), "gdoc_edit": ("drive",),

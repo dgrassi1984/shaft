@@ -2510,7 +2510,7 @@ def _archive(req: Request) -> Response:
     for section in found["sections"]:
         section["readers"] = archive_access.readers(held, section["id"])
     at, plain = found["backup"]["at"], {"leads": False, "waiting": []}
-    return _json(200, {**found, "can_lead": True, "can_share": True,
+    return _json(200, {**found, "can_lead": True, "can_share": True, "can_label": True,
                        # those that see all of it, and every section made later
                        "readers": [{"instance": n, "level": mine["*"]} for n, mine in held.items() if "*" in mine],
                        "documents": [{**_archived(d), **_led(led.get(d["id"], plain))} for d in found["documents"]],
@@ -2578,7 +2578,8 @@ def _archive_doc(req: Request) -> Response:
     with _archive_refusals():
         d = archive.read(req.query.get("id", ""))
         led = doc_lead.states().get(d["id"], {"leads": False, "waiting": []})
-    return _json(200, {**_archived(d), **_led(led), "can_lead": True, "threads": [_thread(t, d["sha"], d["text"]) for t in d["threads"]]})
+    links = [{**one, "at": stamp(one["at"])} for one in d["links"]]
+    return _json(200, {**_archived(d), **_led(led), "links": links, "can_lead": True, "can_label": True, "threads": [_thread(t, d["sha"], d["text"]) for t in d["threads"]]})
 
 
 def _archive_versions(req: Request) -> Response:
@@ -2645,6 +2646,67 @@ def _archive_move(req: Request) -> Response:
         data = _body(req)
         archive_access.move(_str(data, "id", ""), _str(data, "section", ""), _str(data, "token", ""))
         return _said("Moved.")
+
+
+def _archive_find(req: Request) -> Response:
+    from . import archive_about
+    q = req.query.get("q", "").strip()
+    if not q or len(q) > 200:
+        raise Refusal(400, "bad_request", "q has 1 to 200 characters.")
+    with _archive_refusals():
+        return _json(200, {"q": q, "results": archive_about.find(q)})
+
+
+def _archive_label(req: Request) -> Response:
+    """POST: labels to put on a document and to take off it."""
+    from . import archive_about
+    data = _body(req)
+    asked = {}
+    for key in ("add", "remove"):
+        rows = data.get(key) or []
+        if not isinstance(rows, list) or len(rows) > 200 or not all(
+                isinstance(r, dict) and isinstance(r.get("kind"), str) and isinstance(r.get("name"), str) for r in rows):
+            raise Refusal(400, "bad_request", f"{key} is a list of {{kind, name}}.")
+        asked[key] = [(r["kind"], r["name"]) for r in rows]
+    with _archive_refusals():
+        return _json(200, {"labels": archive_about.change_labels(_str(data, "id", ""), **asked)})
+
+
+def _archive_label_rename(req: Request) -> Response:
+    """POST: another name for a label on every document that has it; `to` null takes it off them all."""
+    from . import archive_about
+    data = _body(req)
+    if "to" not in data:
+        raise Refusal(400, "bad_request", "to is the new name, or null to take the label off every document.")
+    to = None if data["to"] is None else _str(data, "to", "")
+    with _archive_refusals():
+        return _json(200, {"changed": archive_about.rename(_str(data, "kind", ""), _str(data, "name", ""), to)})
+
+
+def _archive_link(req: Request) -> Response:
+    """POST: a link from a document (id) to another (to). A citation has the words (anchor) and the version they are in (sha)."""
+    from . import archive_about
+    data = _body(req)
+    kind, given = _str(data, "kind", ""), data.get("anchor")
+    if given is not None and not isinstance(given, dict) or (kind == "cites") != (given is not None):
+        raise Refusal(400, "bad_request", "A citation has an anchor, and only a citation.")
+    with _archive_refusals():
+        return _json(200, {"id": archive_about.link(_str(data, "id", ""), _str(data, "to", ""), kind,
+                                                    _seen_sha(data) if given is not None else "", given)})
+
+
+def _archive_unlink(req: Request) -> Response:
+    from . import archive_about
+    with _archive_refusals():
+        archive_about.unlink(_str(_body(req), "link", ""))
+        return _said("The link is gone.")
+
+
+def _archive_citation(req: Request) -> Response:
+    from . import archive_about
+    with _archive_refusals():
+        one = archive_about.cited(req.query.get("link", ""))
+    return _json(200, {**one, "version": {**one["version"], "at": stamp(one["version"]["at"])}})
 
 
 def _seen_sha(data: dict) -> str:
@@ -5809,6 +5871,12 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/archive/folder", {"POST": _archive_folder}),
     (r"/archive/waiting", {"GET": _archive_waiting}),
     (r"/archive/section", {"POST": _archive_section}),
+    (r"/archive/find", {"GET": _archive_find}),
+    (r"/archive/label", {"POST": _archive_label}),
+    (r"/archive/label/rename", {"POST": _archive_label_rename}),
+    (r"/archive/link", {"POST": _archive_link}),
+    (r"/archive/link/remove", {"POST": _archive_unlink}),
+    (r"/archive/citation", {"GET": _archive_citation}),
     (r"/archive/move", {"GET": _archive_move, "POST": _archive_move}),
     (r"/archive/change", {"POST": _archive_change}),
     (r"/search/docs", {"GET": _search_docs}),
