@@ -36,6 +36,15 @@ class LeadTest(Base):
         """(what the operator sees, what the instance's file holds)"""
         return docs.read("wisp", "plan.md")[0], self.file().read_text() if self.file().exists() else None
 
+    def mine(self, text):
+        """The document as the instance wrote it, no line of it the operator's."""
+        self.save("-\n")
+        record = doc_history.record_all                          # said so here: a text it had before is not taken from its copy
+        with mock.patch.object(doc_history, "record_all", lambda name, rel, new, marks: record(
+                name, rel, [(text, sha, name) for text, sha, _ in new], marks)):
+            self.save(text)
+        self.assertEqual(self.now(), (text, text))
+
     def waiting(self):
         return [(doc_lead.proposal_text("wisp", p["id"]).decode(), p["why"]) for p in doc_lead.proposals("wisp")]
 
@@ -410,7 +419,7 @@ class LeadTest(Base):
         for take in (False, True):
             with self.subTest(take=take):
                 job = f"report {take}"
-                self.save("his\n\ntwo\n\nthree\n")
+                self.mine("his\n\ntwo\n\nthree\n")
                 for n in range(12):
                     self.job(f"hers\n\ntwo\n\nthree {n}\n", job=job)
                 [p] = doc_lead.proposals("wisp")
@@ -426,9 +435,9 @@ class LeadTest(Base):
                     [p] = doc_lead.proposals("wisp")
                     self.assertEqual(p["reason"], "conflict")
                     doc_lead.discard("wisp", p["id"])
-                self.job("hers\n\nTWO\n\nthree 12\n", job=job)
+                self.job(f"hers\n\nTWO {take}\n\nthree 12\n", job=job)
                 self.assertEqual((self.now(), self.waiting()),
-                                 ((("hers\n\nTWO\n\nthree 12\n" if take else "his\n\nTWO\n\nthree\n"),) * 2, []))
+                                 (((f"hers\n\nTWO {take}\n\nthree 12\n" if take else f"his\n\nTWO {take}\n\nthree\n"),) * 2, []))
 
     def test_a_job_publishes_after_the_operators_answer_and_never_within_it(self):
         """Bug guarded: a text of the job that came between the save and its noting was taken for older than the one the
@@ -564,10 +573,10 @@ class LeadTest(Base):
         """Bug guarded: the base was looked for by its words, and the newest version with them was the operator's own."""
         for by in ("operator", "job"):
             with self.subTest(by=by):
-                self.save(TEXT)
+                self.mine(TEXT)
                 w = self.writer()
                 if by == "operator":
-                    self.save("SECRET\n\ntwo\n\nthree\n")
+                    self.save("SECRET, his\n\ntwo\n\nthree\n")
                 else:
                     self.job(TEXT, job="other")
                     self.job("SECRET\n\ntwo\n\nthree\n", job="other")
@@ -734,15 +743,15 @@ class LeadTest(Base):
     def test_a_job_that_was_silent_for_longer_than_history_lasts_brings_nothing_back(self):
         for bound in (4, 100):                                   # with history's own versions gone, and with all of them
             with self.subTest(bound=bound), mock.patch.object(doc_history, "MAX_VERSIONS", bound):
-                self.save(TEXT)
+                self.mine(TEXT)
                 self.job(TEXT, job=f"job {bound}")
                 self.save("SECRET\n\ntwo\n\nthree\n")
                 read = self.now()[0]
                 for n in range(8):
                     self.save(f"one\n\ntwo\n\nthree\n\nend {n} {bound}\n")
-                self.job(read.replace("two", "TWO"), job=f"job {bound}")
+                self.job(read.replace("two", f"TWO {bound}"), job=f"job {bound}")
                 self.assertEqual((self.now(), self.waiting()),
-                                 ((f"one\n\nTWO\n\nthree\n\nend 7 {bound}\n",) * 2, []))
+                                 ((f"one\n\nTWO {bound}\n\nthree\n\nend 7 {bound}\n",) * 2, []))
 
     def test_a_waiting_text_from_before_a_release_outlives_the_jobs_next(self):
         self.save("his\n")
@@ -791,15 +800,14 @@ class LeadTest(Base):
                 self.save(TEXT)
                 self.job(added.replace("one", f"one {step}"))
                 self.assertEqual((self.now(), self.waiting()), ((f"one {step}\n\ntwo\n\nthree\n",) * 2, []))
-                self.save(TEXT)
+                self.mine(TEXT)
                 self.job(TEXT)
-                self.save(TEXT)
 
     def test_an_answer_to_a_text_from_before_a_release_says_nothing_of_what_the_job_wrote_since(self):
         """Bug guarded: discarding it put an old text back as the job's last, and its next one undid an edit."""
         for answer in (doc_lead.discard, doc_lead.accept):
             with self.subTest(answer=answer.__name__):
-                self.save("his\n\ntwo\n\nthree\n")
+                self.mine("his\n\ntwo\n\nthree\n")
                 self.job("hers\n\ntwo\n\nthree\n")
                 [old] = doc_lead.proposals("wisp")
                 doc_lead.release("wisp", "plan.md")
@@ -809,8 +817,8 @@ class LeadTest(Base):
                 self.save("hers\n\ntwo\n\nthree\n")
                 doc_lead.lead("wisp", "plan.md")
                 answer("wisp", old["id"])
-                self.job(wrote.replace("two", "TWO"), docs.sha(wrote.encode()))
-                self.assertEqual((self.now(), self.waiting()), (("hers\n\nTWO\n\nthree\n",) * 2, []))
+                self.job(wrote.replace("two", two := f"TWO {answer.__name__}"), docs.sha(wrote.encode()))
+                self.assertEqual((self.now(), self.waiting()), ((f"hers\n\n{two}\n\nthree\n",) * 2, []))
                 doc_lead.release("wisp", "plan.md")
                 doc_lead.lead("wisp", "plan.md")
 

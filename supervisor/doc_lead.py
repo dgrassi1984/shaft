@@ -62,6 +62,7 @@ WHY = {
     "deleted": "the operator deleted the document meanwhile",
     "restored": "a backup was put back before it was settled",
     "unwritten": "a backup was put back, and its file could not be written: this was its last version",
+    "yours": "it would take away a line of the operator's, or bring back one they took away",
     "before": "the scheduled job that wrote it may have read the document as it was before",
     "first": "a scheduled job wrote it without the document as it is: what it wrote before is not known",
 }
@@ -604,14 +605,14 @@ def _apart(row: dict) -> bool:
 
 
 def _together(name: str, rel: str, doc: str, rows: list[dict], base: str | None, n: int, data: bytes,
-              since: int | None = None) -> tuple[bytes, str]:
+              since: int | None = None, until: float | None = None) -> tuple[bytes, str]:
     """(a text written from `base` brought together with the document as it is, why it cannot be or ""). `n`: the version
     that counted then. Its writer may have read any version since. So every change since is made in the text, one after the
     other, and the text is also brought together from the version it is nearest to. Only where the two agree, and no words
     that were taken away beside it are back and none that were added are gone, is it known what its writer wrote.
     `since`: `base` was answered by the operator at `n` but had waited since then (0: nobody knows since when). The versions
     between count only when the text is as near to one of them as to any other."""
-    until, first = time.monotonic() + MERGE_S, n if since is None else since
+    until, first = until or time.monotonic() + MERGE_S, n if since is None else since
     written = _since(doc, rows, first)
     ids = [r["id"] for r in written]
     if base is None or not ids or len(ids) > MERGE_VERSIONS or ids != list(range(first or 1, ids[-1] + 1)):
@@ -691,6 +692,82 @@ def _against(base: str, chain: list[tuple[str, bool]], theirs: str, merged: str,
                 or not whole and any(now[x] and not new[x] for x in added):
             return True
     return False
+
+
+def _key(part: str) -> str:
+    return hashlib.sha256(part.encode()).hexdigest()[:16]
+
+
+def _lines(text: str) -> Counter:
+    """How many times each line that says something is there, however it is spaced."""
+    return Counter(_key(" ".join(x.split())) for x in text.splitlines() if re.search(r"\w", x))
+
+
+def _words(text: str) -> dict[str, set[str]]:
+    """{line: its words}, as _lines has the lines."""
+    return {_key(" ".join(x.split())): {_key(w) for w in words} for x in text.splitlines() if (words := re.findall(r"\w+", x))}
+
+
+def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str, new: str, until: float) -> str:
+    """Why a job's text asks the operator first, whatever it was written from, or "": a line they added that is there would
+    go, or one they took away that is not there would be back, perhaps with more in it. Who added and who took away is read
+    from all the versions, once: what came out is kept, as digests, with the number of the last one looked at. Lines of a
+    job's text that they took (_accept) stay the job's."""
+    path = _folder("jobs", gen) / f"yours-{_key(one['doc'] + one['era'])}.json"
+    try:
+        kept = json.loads(path.read_text())
+    except (FileNotFoundError, ValueError):
+        kept = {}
+    first, n = rows[0]["id"] if rows else 1, kept.get("n", 0)
+
+    def since(n: int) -> list[dict]:
+        return [*(archive.numbered(one["doc"], n, first) if first > max(n, 1) else []), *(r for r in rows if r["id"] >= n)]
+    todo = since(n)
+    if n and (not todo or (todo[0]["id"], todo[0]["sha"]) != (n, kept["sha"])):        # not the history it was read from
+        kept, n = {}, 0
+        todo = since(0)
+    added, gone = set(kept.get("added", [])), {x: set(words) for x, words in kept.get("gone", {}).items()}
+    # Of versions that are missing nobody knows who wrote them
+    before, last, lost = "", None, bool(todo) and todo[0]["id"] > 1
+    try:
+        for row in todo:
+            docs.in_time(until)
+            if row["id"] == n:
+                before, last = _base_text(name, rel, row["sha"]), row
+                before, lost = before or "", before is None
+                continue
+            if row.get("alone") or row["sha"] in (None, "none"):          # only a draft, or a file that was away for a while
+                continue
+            text = _base_text(name, rel, row["sha"])
+            if text is None:                                     # what it changed is found in the next one
+                lost = True
+                continue
+            a, b = _lines(before), _lines(text)
+            come, went = {x for x in b if b[x] > a[x]}, {x for x in a if a[x] > b[x]}
+            added -= {x for x in went if not b[x]}
+            theirs = lost or row["by"] == "operator" or bool(row.get("took"))
+            if theirs:
+                added |= come if "accepted" not in row else come & set(row["accepted"])
+            if come and gone:
+                back = [words for x, words in _words(text).items() if x in come]
+                gone = {x: words for x, words in gone.items() if not any(words <= k for k in back)}
+            if theirs and "accepted" not in row:
+                gone |= {x: words for x, words in _words(before).items() if x in went}
+            before, last, lost = text, row, False
+        a, b = _lines(now), _lines(new)
+        if any(b[x] < a[x] for x in added & a.keys()):
+            return "yours"
+        for x, its in _words(new).items():
+            docs.in_time(until)
+            if b[x] > a[x] and any(words <= its for words in gone.values()):
+                return "yours"
+        return ""
+    except docs.TooMuch:
+        return "costly"                                          # the next time goes on from here
+    finally:
+        if last is not None and last["id"] != n:
+            _save_json(path, {"doc": one["doc"], "n": last["id"], "sha": last["sha"], "added": sorted(added),
+                              "gone": {x: sorted(words) for x, words in gone.items()}})
 
 
 def _far(one: str, other: str, until: float) -> int:
@@ -779,8 +856,9 @@ def _job_last(name: str, gen: str, rel: str, one: dict, job: str) -> tuple[str, 
 def job_begins(name: str, rel: str, job: str, source: str | None, resumed: bool = False) -> str:
     """A run of a job that publishes into this document is about to start: what stands for it, for publish. `source`: the
     digest of what the job would publish now, "" when there is nothing, None when that is not known. One that failed may
-    have written its text all the same, and the next publishes it: the first of them is the one that counts, until one is
-    over (job_over). `resumed`: it goes on from where one was stopped, which may have begun before the document led."""
+    have written its text all the same, and the next publishes it: the earliest that any of them may have read is what
+    counts, until one is over (job_over). `resumed`: the last did not reach its end, and this one may go on from what it
+    left, which may be from before the document led."""
     run = secrets.token_hex(8)
     if rel in leading(name):
         with _state(name) as (gen, state):
@@ -790,15 +868,16 @@ def job_begins(name: str, rel: str, job: str, source: str | None, resumed: bool 
                 start = kept.get("start")
                 if start and any(r.get("run") in start["runs"] for r in doc_history.rows(name, rel)):
                     start = None                                 # killed once its text was a version, before it said so
-                if start and source is None:
-                    start.update(n=UNKNOWN, copy=None)
-                if start is None:
-                    others, file = [*live, *_read(dead)], _file_id(name, rel)        # before it is read
-                    clean = _sha(name, rel) in ("none", one["base"])
-                    known = source is not None and not resumed
-                    told = clean or "starts" in one or any(rel in o for o in others)
-                    start = {"n": _oldest(rel, one, others)["n"] if known and told else UNKNOWN, "runs": [], "source": source,
-                             "copy": [one["n"], file] if known and clean and file else None, "answers": kept.get("answers", 0)}
+                others, file = [*live, *_read(dead)], _file_id(name, rel)            # before it is read
+                clean = _sha(name, rel) in ("none", one["base"])
+                known = source is not None and (start is not None or not resumed)
+                told = clean or "starts" in one or any(rel in o for o in others)
+                n = _oldest(rel, one, others)["n"] if known and told else UNKNOWN
+                copy = [one["n"], file] if known and clean and file else None
+                if start:                                        # one that failed read what was there then, this one what is now
+                    start.update(n=min(start["n"], n), copy=copy if copy == start.get("copy") else None)
+                else:
+                    start = {"n": n, "copy": copy, "runs": [], "source": source, "answers": kept.get("answers", 0)}
                 _keep_job(gen, one, job, kept, start={**start, "runs": [*start["runs"], run][-50:]})
     return run
 
@@ -863,9 +942,11 @@ def publish(name: str, rel: str, data: bytes, job: str, before: str = "", run: s
                 return True
             text, why, least = data, _unfit(data), _job_from(name, rel, kept, run, docs.sha(data))
             if not why and data != current:
+                until = time.monotonic() + MERGE_S
                 why = "first" if last is None else "before" if least < n else ""
                 if not why:
-                    text, why = _together(name, rel, one["doc"], rows, last, n, data, since)
+                    text, why = _together(name, rel, one["doc"], rows, last, n, data, since, until)
+                why = why or _yours(name, gen, rel, one, rows, current.decode(errors="replace"), text.decode(), until)
             if why:
                 _keep_job(gen, one, job, kept, **{"from": least})                  # first: killed after it, it only waits more
                 pid = propose(name, gen, rel, one["doc"], data, docs.sha((last or "").encode()), sha, why, job, one["era"],
@@ -1080,7 +1161,9 @@ def _accept(name: str, pid: str, expect: str | None) -> int:
             raise Changed(f"{docs.DIR}/{one['path']} changed since you looked")
         try:
             if merged != text:
-                docs.write(name, one["path"], merged, sha)
+                its = _lines(data.decode())                      # of a job's text only what it does not say is the operator's
+                docs.write(name, one["path"], merged, sha,
+                           {"accepted": [x for x in _lines(merged) if not its[x]]} if one["job"] else None)
             break
         except docs.Refused:
             if docs.read(name, one["path"])[1] == sha:
@@ -1208,9 +1291,9 @@ def _level(name: str, rel: str) -> None:
         raise Unsettled(f"{docs.DIR}/{rel} could not be made its last version: try again")
 
 
-def write(name: str, rel: str, data: bytes, expect: str) -> bytes | None:
-    """The operator's save of a leading document, as docs.write checks it: what it held before. A copy the instance has
-    changed stays as it is, and the two are brought together when it is settled."""
+def write(name: str, rel: str, data: bytes, expect: str, mark: dict | None = None) -> bytes | None:
+    """The operator's save of a leading document, as docs.write checks it: what it held before. `mark`: kept with it.
+    A copy the instance has changed stays as it is, and the two are brought together when it is settled."""
     with _state(name) as (gen, state):
         if rel not in state:
             raise docs.Refused(f"{docs.DIR}/{rel} changed since you looked")
@@ -1221,7 +1304,7 @@ def write(name: str, rel: str, data: bytes, expect: str) -> bytes | None:
             if sha != expect:
                 raise docs.Refused(f"{docs.DIR}/{rel} changed since you looked" if expect != "none" else
                                    f"{docs.DIR}/{rel} exists already")
-            doc_history.record(name, rel, data, docs.sha(data), "operator")
+            doc_history.record_all(name, rel, [(data, docs.sha(data), "operator")], (mark or {},))
             _catch_up(name, gen, state, rel)
         if not archive.take(name, rel):
             core.log(f"archive: the last version of {name}/{docs.DIR}/{rel} is in its history, not in the archive yet")

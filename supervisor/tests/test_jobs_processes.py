@@ -1,0 +1,173 @@
+"""One run of a job at a time, whatever was killed, and what a run leaves behind (jobs.py)."""
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import time
+import unittest
+from unittest import mock
+
+from supervisor import jobs
+from supervisor.tests.test_jobs import JobCase
+
+
+class JobProcessesTest(JobCase):
+    def test_a_job_runs_once_at_a_time(self):
+        """Bug guarded: two runs of a job wrote one file, and the text of the earlier passed for the later's."""
+        self.plugin("report", "def run():\n    return ''\n", schedule={"every_minutes": 60})
+        with jobs._slot("run", "wisp", "report"):
+            self.assertEqual(jobs.run("wisp", "report"), 3)
+        self.assertEqual(self.rows()[-1]["skipped"], "it is running already")
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+
+    def test_what_a_killed_run_left_at_work_ends_before_the_next(self):
+        """Bug guarded: the plugin outlived its supervisor, and the next run published what it wrote as its own."""
+        self.plugin("report", """
+            import os, time
+            def run():
+                if os.path.exists(".jobs/report/go"):
+                    return ""
+                open(".jobs/report/pid", "w").write(str(os.getpid()))
+                time.sleep(60)
+            """, schedule={"every_minutes": 60})
+        said = self.root / ".jobs/report/pid"
+        supervisor = os.fork()
+        if not supervisor:
+            try:
+                jobs.run("wisp", "report")
+            finally:
+                os._exit(0)
+        try:
+            for _ in range(200):
+                if said.exists() and said.read_text():
+                    break
+                time.sleep(0.1)
+            left = int(said.read_text())
+        finally:
+            os.kill(supervisor, signal.SIGKILL)
+            os.waitpid(supervisor, 0)
+        os.kill(left, 0)                                         # it goes on
+        with jobs._slot("run", "wisp", "report") as free:
+            self.assertIsNone(free)
+        (self.root / ".jobs/report/go").write_text("")
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        for _ in range(50):
+            try:
+                os.kill(left, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the plugin of the killed run is still at work")
+
+    def test_only_the_jobs_own_plugin_is_ended(self):
+        """Bug guarded: the number of a run long over was another process's by then."""
+        other = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+        try:
+            with jobs._slot("run", "wisp", "report") as mine:
+                mine.write(str(other.pid))
+                mine.flush()
+                jobs._end_left_over("wisp", "report")
+                self.assertIsNone(other.poll())
+            with jobs._slot("run", "wisp", "report"):                  # and the number goes with the next
+                self.assertEqual(jobs._slot_file("run", "wisp", "report").read_text(), "")
+        finally:
+            other.kill()
+            other.wait()
+
+    def test_what_a_job_starts_ends_with_it(self):
+        """Bug guarded: a process that the plugin left behind wrote its file for the next run to publish."""
+        self.plugin("report", """
+            import subprocess
+            def run():
+                left = subprocess.Popen(["/bin/sleep", "60"], stdin=-3, stdout=-3, stderr=-3)
+                open(".jobs/report/pid", "w").write(str(left.pid))
+                return ""
+            """, schedule={"every_minutes": 60})
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        left = int((self.root / ".jobs/report/pid").read_text())
+        for _ in range(50):
+            try:
+                os.kill(left, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        self.fail("it is still at work")
+
+    def test_a_run_that_began_while_the_last_was_being_looked_for_is_not_ended(self):
+        """Bug guarded: of three started together one found the slot taken, and ended the run that had it by then."""
+        healthy = subprocess.Popen(["/bin/sh", "-c", "sleep 60 # -m shaft.plugin_runner report"], start_new_session=True)
+        said = []
+
+        def looked(*a, **k):
+            jobs._update("wisp", "report", running="now", pid=os.getpid())         # it said so before it wrote its number
+            said.append(1)
+            return mock.Mock(stdout="python -m shaft.plugin_runner report\n")
+        try:
+            with jobs._slot("run", "wisp", "report") as mine:
+                mine.write(str(healthy.pid))
+                mine.flush()
+                with mock.patch.object(subprocess, "run", looked):
+                    jobs._end_left_over("wisp", "report")
+                self.assertTrue(said)
+                self.assertIsNone(healthy.poll())
+        finally:
+            healthy.kill()
+            healthy.wait()
+
+    def test_two_jobs_never_share_a_slot(self):
+        """Bug guarded: `a-b` with `c` and `a` with `b-c` had one file."""
+        with jobs._slot("run", "a-b", "c") as one, jobs._slot("run", "a", "b-c") as other, jobs._slot("long", "a") as long:
+            self.assertTrue(one and other and long)
+
+
+class PublishedTest(JobCase):
+    def setUp(self):
+        super().setUp()
+        self.plugin("report", """
+            def run():
+                open(".jobs/report/out.md", "w").write(open(".jobs/report/next").read())
+                return ""
+            """, schedule={"every_minutes": 60, "publishes": {"notes/report.md": "out.md"}})
+        self.next, self.file = self.root / ".jobs/report/next", self.root / "notes/report.md"
+        self.next.parent.mkdir(parents=True, exist_ok=True)
+
+    def run_with(self, text):
+        self.next.write_text(text)
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+
+    def test_a_write_that_failed_does_not_cost_an_edit_by_hand(self):
+        """Bug guarded: after it the text from before was published again, over the edit."""
+        self.run_with("A")
+        self.file.write_text("A, by hand")
+        with mock.patch.object(jobs, "_replace_beneath", side_effect=OSError("disk")):
+            self.run_with("B")
+        self.run_with("A")
+        self.assertEqual(self.file.read_text(), "A, by hand")
+        self.run_with("C")
+        self.assertEqual(self.file.read_text(), "C")
+
+    def test_a_kill_before_it_said_what_it_had_published(self):
+        """Bug guarded: B stayed for good, since A passed for published."""
+        for edited in (False, True):
+            with self.subTest(edited=edited):
+                self.run_with("A")
+                update = jobs._update
+
+                def killed(*a, **k):
+                    if k.get("published"):
+                        raise KeyboardInterrupt
+                    return update(*a, **k)
+                self.next.write_text(f"B{edited}")
+                with mock.patch.object(jobs, "_update", killed), self.assertRaises(KeyboardInterrupt):
+                    jobs.run("wisp", "report")
+                self.assertEqual(self.file.read_text(), f"B{edited}")
+                if edited:
+                    self.file.write_text("by hand")
+                self.run_with("A")
+                self.assertEqual(self.file.read_text(), "by hand" if edited else "A")
+
+
+if __name__ == "__main__":
+    unittest.main()

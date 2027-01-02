@@ -1081,10 +1081,10 @@ def had(doc: str, sha: str) -> bool:
 
 
 def numbered(doc: str, first: int, end: int) -> list[dict]:
-    """The versions that doc_history numbered from `first` up to `end`, for when it has them no more: [{id, sha}]."""
+    """The versions that doc_history numbered from `first` up to `end`, for when it has them no more: [{id, sha, by}]."""
     with _db() as db:
-        return [{"id": i, "sha": sha} for i, sha in db.execute(
-            "SELECT r.legacy, r.sha FROM revision r JOIN binding b ON b.doc=r.doc AND b.epoch=r.epoch "
+        return [{"id": i, "sha": sha, "by": by} for i, sha, by in db.execute(
+            "SELECT r.legacy, r.sha, r.author FROM revision r JOIN binding b ON b.doc=r.doc AND b.epoch=r.epoch "
             "WHERE r.doc=? AND r.legacy>=? AND r.legacy<? ORDER BY r.n", (doc, first, end))]
 
 

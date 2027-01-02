@@ -89,88 +89,6 @@ class JobTest(Led, JobCase):
             self.assertEqual((self.waiting(), doc_lead.proposals("wisp")[0]["reason"]), ([text], reason))
             doc_lead.discard("wisp", doc_lead.proposals("wisp")[0]["id"])
 
-    def test_a_job_runs_once_at_a_time(self):
-        """Bug guarded: two runs of a job wrote one file, and the text of the earlier passed for the later's."""
-        self.plugin("report", "def run():\n    return ''\n", schedule={"every_minutes": 60})
-        with jobs._slot("run-wisp-report"):
-            self.assertEqual(jobs.run("wisp", "report"), 3)
-        self.assertEqual(self.rows()[-1]["skipped"], "it is running already")
-        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
-
-    def test_what_a_killed_run_left_at_work_ends_before_the_next(self):
-        """Bug guarded: the plugin outlived its supervisor, and the next run published what it wrote as its own."""
-        self.plugin("report", """
-            import os, time
-            def run():
-                if os.path.exists(".jobs/report/go"):
-                    return ""
-                open(".jobs/report/pid", "w").write(str(os.getpid()))
-                time.sleep(60)
-            """, schedule={"every_minutes": 60})
-        said = self.root / ".jobs/report/pid"
-        supervisor = os.fork()
-        if not supervisor:
-            try:
-                jobs.run("wisp", "report")
-            finally:
-                os._exit(0)
-        try:
-            for _ in range(200):
-                if said.exists() and said.read_text():
-                    break
-                time.sleep(0.1)
-            left = int(said.read_text())
-        finally:
-            os.kill(supervisor, signal.SIGKILL)
-            os.waitpid(supervisor, 0)
-        os.kill(left, 0)                                         # it goes on
-        with jobs._slot("run-wisp-report") as free:
-            self.assertIsNone(free)
-        (self.root / ".jobs/report/go").write_text("")
-        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
-        for _ in range(50):
-            try:
-                os.kill(left, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.1)
-        else:
-            self.fail("the plugin of the killed run is still at work")
-
-    def test_only_the_jobs_own_plugin_is_ended(self):
-        """Bug guarded: the number of a run long over was another process's by then."""
-        other = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
-        try:
-            with jobs._slot("run-wisp-report") as mine:
-                mine.write(str(other.pid))
-                mine.flush()
-                jobs._end_left_over("wisp", "report")
-                self.assertIsNone(other.poll())
-            with jobs._slot("run-wisp-report"):                  # and the number goes with the next
-                self.assertEqual((jobs._dir() / "run-wisp-report.lock").read_text(), "")
-        finally:
-            other.kill()
-            other.wait()
-
-    def test_what_a_job_starts_ends_with_it(self):
-        """Bug guarded: a process that the plugin left behind wrote its file for the next run to publish."""
-        self.plugin("report", """
-            import subprocess
-            def run():
-                left = subprocess.Popen(["/bin/sleep", "60"], stdin=-3, stdout=-3, stderr=-3)
-                open(".jobs/report/pid", "w").write(str(left.pid))
-                return ""
-            """, schedule={"every_minutes": 60})
-        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
-        left = int((self.root / ".jobs/report/pid").read_text())
-        for _ in range(50):
-            try:
-                os.kill(left, 0)
-            except ProcessLookupError:
-                return
-            time.sleep(0.1)
-        self.fail("it is still at work")
-
     def test_a_kill_between_two_documents_forgets_neither(self):
         """Bug guarded: the second one's mark replaced the first's, which then passed for published as before."""
         self.plugin("report", """
@@ -197,7 +115,31 @@ class JobTest(Led, JobCase):
         self.assertIn("FOUR", self.now()[0])
         later.write_text(TEXT)
         self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
-        self.assertEqual((self.now(), self.waiting()), ((TEXT, TEXT), []))
+        # Not taken for published; it waits, as it may go on from what the killed run had read
+        self.assertEqual(self.waiting(), [TEXT])
+
+    def test_what_a_failed_run_left_from_before_the_document_led_again_waits(self):
+        """Bug guarded: the next run went on from it and passed for one that had just begun."""
+        self.plugin("report", """
+            import os
+            def run():
+                left = ".jobs/report/left"
+                if not os.path.exists(left):
+                    open(left, "w").write(open("notes/docs/plan.md").read())
+                    raise SystemExit(1)
+                open(".jobs/report/plan.md", "w").write(open(left).read() + "\\nmore\\n")
+                return ""
+            """, schedule={"every_minutes": 60, "publishes": {"notes/docs/plan.md": "plan.md"}})
+        self.save("SECRET\n\none\n")
+        self.lead()
+        self.assertEqual(jobs.run("wisp", "report"), 1, self.rows())
+        self.save("one\n\nRisk: supplier delay\n")
+        doc_lead.release("wisp", "plan.md")
+        self.lead()
+        jobs.mark_fixed("wisp", "report", "it is well now")
+        self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
+        self.assertEqual((self.now()[0], self.waiting()),
+                         ("one\n\nRisk: supplier delay\n", ["SECRET\n\none\n\nmore\n"]))
 
     def test_a_job_killed_before_it_said_what_it_had_published_publishes_the_same_again(self):
         """Bug guarded: it went back to its text from before the kill, which passed for published already."""
@@ -223,7 +165,8 @@ class JobTest(Led, JobCase):
         self.assertIn("FOUR", self.now()[0])
         later.write_text(TEXT)
         self.assertEqual(jobs.run("wisp", "report"), 0, self.rows())
-        self.assertEqual((self.now(), self.waiting()), ((TEXT, TEXT), []))
+        # Not taken for published; it waits, as it may go on from what the killed run had read
+        self.assertEqual(self.waiting(), [TEXT])
 
     def test_what_goes_wrong_while_the_start_is_noted_never_stops_a_job(self):
         self.plugin("report", "def run():\n    return 'done'\n",
