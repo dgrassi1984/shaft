@@ -123,6 +123,17 @@ class PageDrawTest(unittest.TestCase):
         self.assertEqual(found["text"], "refused")
         self.assertEqual([p.name for p in self.folder.iterdir()], ["index.html"])
 
+    def test_a_list_that_comes_late_is_waited_for(self):
+        self.assert_items(self.draw("""<title>Shopping</title><h1>Shopping</h1><ul id="l"><li>Loading…</li></ul><script>
+            setTimeout(() => { l.innerHTML = '<li><input type="checkbox">Milk</li>'; }, 1500);
+            setTimeout(() => l.insertAdjacentHTML('beforeend', '<li><input type="checkbox" checked>Bread</li>'), 1600);
+            </script>"""))
+
+    def test_a_page_that_only_loads_is_not_read(self):
+        for text in ("Loading…", "Un attimo...", "Caricamento in corso"):
+            with self.subTest(text=text), self.assertRaisesRegex(page_draw.NotDrawn, "still loading"):
+                self.draw(f"<title>Shopping</title><h1>Shopping</h1><p>{text}</p>")
+
     def test_select_all_and_an_old_price_are_not_items(self):
         self.assert_items(self.draw("""<table><thead><tr><th><input type="checkbox" aria-label="All"></th><th>What</th></tr>
             </thead><tr><td><input type="checkbox"></td><td>Milk</td></tr>

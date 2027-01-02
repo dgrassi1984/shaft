@@ -55,12 +55,26 @@ HOST_JS = """(text => {
 # After it: wait until the page stops changing, then read it. Only what is on show counts. A checkbox is a list's when it
 # is in a list or a table, or has others like it above or below: one alone, or some in a line, are the page's filters.
 READ_JS = """(async () => {
-    await new Promise(done => {
-        let quiet = setTimeout(done, 300);
-        setTimeout(done, 2500);
-        new MutationObserver(() => { clearTimeout(quiet); quiet = setTimeout(done, 300); })
-            .observe(document, {childList: true, characterData: true, attributes: true, subtree: true});
+    const quiet = most => new Promise(done => {
+        const end = () => { watch.disconnect(); done(); };
+        const watch = new MutationObserver(() => { clearTimeout(still); still = setTimeout(end, 300); });
+        let still = setTimeout(end, 300);
+        setTimeout(end, most);
+        watch.observe(document, {childList: true, characterData: true, attributes: true, subtree: true});
     });
+    const began = performance.now(), left = () => 3500 - (performance.now() - began);
+    // Little more than one short line that says the rest is coming, in any language ("Loading…", "Un attimo...")
+    const loading = () => {
+        const all = (document.body ? document.body.innerText : '').split('\\n').map(l => l.trim()).filter(Boolean);
+        return window.shaftSaid.widget == null && all.length <= 3 && !document.querySelector('input[type=checkbox]')
+            && all.some(l => l.length <= 40 && /(…|\\.\\.\\.)$|^(loading|please wait|caricamento|attendere)\\b/i.test(l));
+    };
+    await quiet(2500);
+    while (loading() && left() > 0) {
+        await new Promise(next => setTimeout(next, 100));
+        if (!loading()) await quiet(Math.max(300, left()));
+    }
+    if (loading()) return JSON.stringify({loading: true});
     const BOX = 'input[type=checkbox],[role=checkbox]';
     const ROW = 'li,tr,[role=listitem],[role=row],[role=option]';
     const CONTROLS = 'button,select,textarea,input,[role=button],[role=tab],nav,script,style,noscript,template';
@@ -173,6 +187,8 @@ def _read(folder: Path, chromium: Path, document: str, state: str, ends: float) 
         for pipe in (proc.stdin, proc.stdout):
             with contextlib.suppress(OSError):
                 pipe.close()
+    if isinstance(found, dict) and found.get("loading") is True:
+        raise NotDrawn("the page was still loading")
     if not (isinstance(found, dict) and isinstance(found.get("items"), list) and isinstance(found.get("text"), str)
             and isinstance(found.get("published"), str | None)):
         raise NotDrawn("the page answered something else")
