@@ -822,6 +822,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   already dictating, where the browser can dictate), or use 💬 in the title bar to comment on the
   whole document. In the drawer's **Artifacts** view (and the apps' artifact page), **💬 Comment** above the preview
   comments on the whole artifact; select text in the page and **💬 Comment on the selection** comments on that text.
+  In the native apps, artifact pages and rich documents in **Viewing** mode show a **Copy code** button on code blocks.
+  The button copies the code to the clipboard and shows a checkmark for 1.5 seconds.
   The page cannot be read from outside its sandbox, so the supervisor's own script in it (`artifacts.SELECTION_JS`)
   reports the selection and nothing else; the instance is told it is text the page showed (its data may have put it
   there), with what was around it. The instance reads the copies in `notes/artifact-comments/<slug>.md`. A comment chip on a chat turn opens its thread in the drawer.

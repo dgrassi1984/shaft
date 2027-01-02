@@ -142,8 +142,9 @@ or Tailscale Funnel.
   download link, such as an Excel export, saves a file when you click it; one naming a web address is fetched by the
   browser, as a link the frame follows already is) and `default-src
   'none'` (nothing loaded), served only as a frame of the web UI (opened on its own it is refused); the apps load it
-  as a string in a web view with no persistent storage, a rule list that blocks every load and two script handlers,
-  one that only takes the text you selected and one that keeps the page's own state (below), never with the bearer, and open a link it follows only after you confirm the address. A page can still follow a
+  as a string in a web view with no persistent storage, a rule list that blocks every load and handlers for selection
+  and page state (below). The web view has no bearer, and the apps open a link only after you confirm the address.
+  A page can still follow a
   link inside its own frame, so it can show you another site there; what it holds is its instance's, which the
   instance could send anywhere itself.
 
@@ -156,6 +157,9 @@ or Tailscale Funnel.
   one of its artifact frames, and both check only its shape (three strings within a comment anchor's limits). The
   page's own code can send the same report, so at most it can propose a quote, which you see in the comment before
   sending it.
+
+  The apps add a Copy code button in an isolated WebKit content world. Only that world's main frame can call the
+  clipboard handler. The button requires a trusted click and consumes it before the artifact's gesture handler.
 
   It also adds `artifacts.STATE_JS`, `SHAFT.state`: a page asks the web UI's frame parent or the apps' `shaftState`
   handler to read or keep one JSON object (at most 256 keys, 256 KB). The page never names which artifact it is: the
