@@ -271,7 +271,7 @@ def sendable(draft: dict, talk: str | None, turn: str, began: str = "") -> str:
     if not talk:
         return ("a draft is sent only when the operator asks, in a conversation with you: they press Send on its card, "
                 "or ask you in a later message")
-    if draft.get("turn") and draft["turn"] == turn or began and draft.get("talk") == talk and draft["created"] >= began:
+    if draft.get("turn") and draft["turn"] == turn or began and draft["created"] >= began:
         return ("you wrote this draft in this same reply: the operator has not seen it yet. Show it and let them ask "
                 "(or press Send on its card)")
     return ""

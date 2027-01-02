@@ -3758,7 +3758,7 @@ class Broker:
         now = [t for i, t in enumerate(turns) if i >= clear and (i > last or (i in answered and t.get("after") == last))]
         # A reply to what a page proposed rests on no words of his, even ones that reached it (page_message.py).
         own = [] if self.page_reply or any(t.get("page") for t in now) else [
-            t for t in now if superseded.is_his(t) and superseded.lines(t["shown"], False)]
+            web_chat.whole(t) for t in now if superseded.is_his(t) and superseded.lines(t["shown"], False)]
         if require_words and not own:
             raise PermissionError("the operator has written no words of his own in this reply")
         return cid, chat, own
@@ -3790,7 +3790,7 @@ class Broker:
         quoted = "\n".join(q for t in since if (q := superseded.lines(t["shown"], True)))
         context = [{"role": "operator" if t["role"] == "user" else "instance",
                     "text": ((t.get("shown") if t["role"] == "user" else t.get("content")) or "")[:1500]}
-                   for t in turns[clear:] if not any(t is x for x in since)
+                   for t in turns[clear:] if not any(t is x.get("turn", x) for x in since)
                    and (superseded.is_his(t) or t["role"] == "assistant" and not t.get("retried"))][-8:]
         return asked, quoted, context
 

@@ -337,8 +337,8 @@ class PositionTest(AppTest):
         at, chat = datetime.fromisoformat(TS), self.chat([])
         for k, words in enumerate(said):
             piece = turn("user", at.isoformat(), words, shown=words, via="voice", surface=surface or self.CAR, mid=f"m{k}")
-            if web_chat._goes_on(chat, piece):
-                piece["went_on"] = True
+            if went_on := web_chat._goes_on(chat, piece):
+                piece["went_on"] = went_on
             chat["turns"].append(piece)
             if k < len(said) - 1:
                 at += timedelta(seconds=resumed)
@@ -383,12 +383,12 @@ class PositionTest(AppTest):
         chat = self.paused("Book the table", "")
         chat["turns"].pop()
         web_chat.save(chat)
-        self.assertEqual(web_chat._may_go_on(chat)[0], "Book the table")
+        self.assertEqual(web_chat._may_go_on(chat)["said"], "Book the table")
         with mock.patch.object(web_chat, "_run_voice_warm"):
             web_chat.schedule_voice_warm(chat, "", True)
-        self.assertEqual(web_chat._may_go_on(chat), ("", ""))
+        self.assertEqual(web_chat._may_go_on(chat), {})
         web_chat._talked_over(CID, {"why": "speech", "reply": "r0"}, web_chat._warm_requests[CID])   # reported after it
-        self.assertEqual(web_chat._may_go_on(chat), ("", ""))
+        self.assertEqual(web_chat._may_go_on(chat), {})
 
     def test_what_was_queued_while_the_reply_stopped_goes_on_too_unless_a_piece_stands_alone(self):
         for pieces, want in ((("for four", "on Friday"), True), (("for four", "no"), False)):
@@ -399,6 +399,7 @@ class PositionTest(AppTest):
                 chat["queued"] = [turn("user", at, w, shown=w, via="voice", surface=self.CAR, mid=w) for w in pieces]
                 self.assertTrue(web_chat._flush_queue(chat))
                 self.assertEqual(bool(chat["turns"][-1].get("went_on")), want)
+                self.assertEqual(web_chat._said_in_car(chat["turns"][-1]), want)       # nor does it begin a longer one
 
     def test_the_rest_of_a_message_is_joined_as_it_arrives(self):
         """The whole way: the app's report of the cut, then the message it sends."""
@@ -412,6 +413,42 @@ class PositionTest(AppTest):
                 now.return_value = (datetime.fromisoformat(TS) + timedelta(seconds=6)).isoformat()
                 web_chat._send("wisp", "ann@example.com", words, [], voice=True, cid=CID, surface=self.CAR)
                 self.assertEqual(self.said(web_chat.load(CID))[-1]["content"].split("\n")[0], want)
+
+    def test_a_permission_rests_on_the_whole_message_from_when_it_began(self):
+        """Bug guarded (Codex review): "under no circumstances" and then "press Buy" was judged as "press Buy" alone; an
+        order or a correction made between the two counted as older than his words."""
+        from supervisor import superseded
+        chat = self.paused("Under no circumstances", "press Buy")
+        chat.update(state="replying", reply={"started": TS, "asked": [2]})
+        web_chat.save(chat)
+        b = broker.Broker.__new__(broker.Broker)
+        b.name, b.talk_id, b.page_reply, b.as_of = "wisp", "api-1", False, None
+        with mock.patch.object(broker.Broker, "_own_thread", return_value=CID):
+            _, chat, own = b._request_turns("browser_act")
+        asked, _, context = b._request_context(chat, own)
+        self.assertEqual((asked, own[0]["sent_at"]), ("Under no circumstances press Buy", TS))
+        self.assertNotIn("press Buy", [c["text"] for c in context])
+        entries = [e for e in superseded._entries("wisp", None) if e["his"]]
+        self.assertEqual([(e["text"], f"{e['at']:%H:%M:%S}") for e in entries],
+                         [("Under no circumstances", TS[-8:]), ("Under no circumstances press Buy", TS[-8:])])
+
+    def test_retry_sends_the_whole_message_and_joins_no_other(self):
+        """Bug guarded (Codex review): an older failure retried later was joined to whatever message came before it."""
+        chat = self.paused("Book the table", "for four")
+        self.assertEqual(web_chat._retry_request(chat["turns"], {"asked": [2]}, 3)[0], "Book the table for four")
+        other = [turn("user", TS, "Order pizzas", shown="Order pizzas"), turn("assistant", TS, "Done.")]
+        again = {**turn("user", TS, "Book the table for four", shown="Book the table for four"),
+                 "went_on": {"said": "", "began": TS}}
+        chat["turns"] = [*other, again]
+        self.assertEqual(self.said(chat)[-1]["content"], "Book the table for four")
+        self.assertEqual(web_chat._went_on(chat), (set(), {}))
+        self.assertEqual(web_chat.message_began(chat), TS)
+
+    def test_only_what_is_prepared_says_the_operator_went_on_before_they_did(self):
+        chat = self.paused("Book the table", "")
+        chat["turns"].pop()
+        self.assertNotIn("had not finished", web_chat.dialogue(chat)[-1][2])        # read_thread
+        self.assertIn("had not finished", self.said(chat, voiced=True)[-1]["content"])
 
     def test_a_draft_made_since_the_first_piece_is_of_the_same_message(self):
         """Bug guarded (pre-gate review): "write hi to Ann", then "in Italian", let the draft go that nobody had seen."""
@@ -439,7 +476,8 @@ class PositionTest(AppTest):
         # The answer may have ended just before the operator spoke: written, its work done, and not a word of it heard.
         cut = self.said(self.paused("Write to Ann", "and to Bo", activity=calls, content="Sent.", note="",
                                     note_kind=None))[1]["content"]
-        self.assertIn("Done in it: send_message (returned)", cut)
+        self.assertIn("Called in it: send_message (returned); remind (no result seen). A call that only put a card before the "
+                      "operator has done nothing yet.", cut)
         self.assertIn(web_chat.WENT_ON_WORK, cut)
 
     def test_only_an_unheard_answer_talked_over_in_the_car_joins_what_was_said(self):
@@ -502,11 +540,12 @@ class PositionTest(AppTest):
         body = post.call_args.args[2]
         self.assertEqual(body["text"], "Book the table for four")
         cleared = {**chat, "clears": [{"turn": len(chat["turns"])}]}         # cleared, and these are its first words
-        self.assertEqual(web_chat._may_go_on(cleared), ("", ""))
+        self.assertEqual(web_chat._may_go_on(cleared), {})
         with mock.patch.object(web_chat, "_post", return_value=(200, {})) as post:
             web_chat.warm_voice(chat, "no")
         self.assertEqual(post.call_args.args[2]["text"], "no")
-        chat["turns"].append({**turn("user", TS, "for four", shown="for four", via="voice", surface=self.CAR), "went_on": True})
+        chat["turns"].append({**turn("user", TS, "for four", shown="for four", via="voice", surface=self.CAR),
+                              "went_on": {"said": "Book the table", "began": TS}})
         said = self.said(chat)
         self.assertEqual(said[-1]["content"], body["text"])
         self.assertEqual(said[:-1], body["history"])               # the prepared session can go on
