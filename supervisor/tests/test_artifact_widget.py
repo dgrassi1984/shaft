@@ -155,6 +155,11 @@ class WidgetTest(test_app_api.AppTest):
         self.assertEqual(json.loads(read.call_args.args[1]), {"checked": True})
         self.assertEqual((state.read_bytes(), state.stat().st_mtime_ns), before)
 
+    def test_an_empty_publication_does_not_hide_the_list(self):
+        found = {"published": "{}", "items": [{"text": "Milk", "done": False}], "text": ""}
+        with mock.patch("supervisor.page_draw.read", return_value=found):
+            self.assertEqual(self.get(self.endpoint + "?slug=wish")["items"], ["Milk"])
+
     def test_a_long_drawn_list_is_not_held_to_the_size_of_a_file(self):
         rows = [{"text": "x" * 200, "done": False}] * 500
         with mock.patch("supervisor.page_draw.read", return_value={"published": None, "items": rows, "text": ""}):

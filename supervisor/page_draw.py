@@ -22,7 +22,8 @@ from pathlib import Path
 from . import browser, sandbox
 from .core import HOME
 
-DEADLINE_S = 7.0        # with the wait for another page's turn: the app gives its request 10 seconds
+DEADLINE_S = 6.0        # with the wait for another page's turn: the app gives its request 10 seconds
+MAX_ANSWER = 1 << 20     # of the browser: what READ_JS gives is far less, but the page could make it anything
 _turn = threading.Lock()                  # one browser at a time
 
 
@@ -76,14 +77,15 @@ READ_JS = """(async () => {
         for (const [c, was] of hidden) c.style.display = was;
         return text;
     };
-    const struck = el => [el, ...el.querySelectorAll('*')].some(e => line(e.textContent)
-        && getComputedStyle(e).textDecorationLine.includes('line-through'));
+    const struck = el => [el, ...el.querySelectorAll('*')].some(e => shown(e)       // most of it, not an old price
+        && getComputedStyle(e).textDecorationLine.includes('line-through') && words(e).length * 2 > words(el).length);
     const stacked = el => [...(el.parentElement ? el.parentElement.children : [])].some(c => c !== el
         && c.tagName === el.tagName && (c.matches(BOX) || c.querySelectorAll(BOX).length === 1)
         && Math.abs(c.getBoundingClientRect().top - el.getBoundingClientRect().top) > 4);
 
     let rows = [];
     for (const box of document.querySelectorAll(BOX)) {
+        if (box.closest('nav,thead,th')) continue;              // "select all"
         const row = box.closest(ROW), alone = row && row.querySelectorAll(BOX).length === 1;
         const label = box.labels && [...box.labels].find(l => words(l));
         let around = label || (alone ? row : box);
@@ -96,7 +98,8 @@ READ_JS = """(async () => {
     }
     if (!rows.length) {                                     // a list whose finished items are struck through
         const all = [...document.querySelectorAll('li,[role=listitem]')].filter(e => shown(e) && words(e));
-        if (all.some(struck)) rows = all.map(e => ({text: words(e), done: struck(e)}));
+        const lists = new Set(all.filter(struck).map(e => e.parentElement));
+        rows = all.filter(e => lists.has(e.parentElement)).map(e => ({text: words(e), done: struck(e)}));
     }
 
     const title = line(document.title).toLowerCase();
@@ -165,10 +168,14 @@ def _read(folder: Path, chromium: Path, document: str, state: str, ends: float) 
     finally:
         timer.cancel()
         stop()
+        timer.join()            # before the process id is given back: it must not stop another
         proc.wait()
         for pipe in (proc.stdin, proc.stdout):
             with contextlib.suppress(OSError):
                 pipe.close()
+    if not (isinstance(found, dict) and isinstance(found.get("items"), list) and isinstance(found.get("text"), str)
+            and isinstance(found.get("published"), str | None)):
+        raise NotDrawn("the page answered something else")
     return found
 
 
@@ -198,9 +205,12 @@ class _Pipe:
                 return answer["result"]
 
     def _next(self) -> bytes:
-        parts = []
+        parts, size = [], 0
         while b"\0" not in self.rest:
             parts.append(self.rest)
+            size += len(self.rest)
+            if size > MAX_ANSWER:
+                raise OSError("the answer is too long")
             self.rest = os.read(self.proc.stdout.fileno(), 1 << 16)
             if not self.rest:
                 raise OSError("the browser stopped")

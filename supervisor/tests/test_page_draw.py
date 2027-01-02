@@ -123,6 +123,26 @@ class PageDrawTest(unittest.TestCase):
         self.assertEqual(found["text"], "refused")
         self.assertEqual([p.name for p in self.folder.iterdir()], ["index.html"])
 
+    def test_select_all_and_an_old_price_are_not_items(self):
+        self.assert_items(self.draw("""<table><thead><tr><th><input type="checkbox" aria-label="All"></th><th>What</th></tr>
+            </thead><tr><td><input type="checkbox"></td><td>Milk</td></tr>
+            <tr><td><input type="checkbox" checked></td><td>Bread</td></tr></table>"""))
+        self.assertEqual(self.draw("<ul><li>Milk from the farm <s>2</s> 1</li><li>Bread</li></ul>")["items"], [])
+
+    def test_a_page_cannot_answer_in_the_readers_place(self):
+        for answer in ("'[]'", "'{\"published\":{\"text\":\"hi\"}}'", "'\"' + 'A'.repeat(3e6) + '\"'"):
+            with self.subTest(answer=answer[:20]), self.assertRaises(page_draw.NotDrawn):
+                self.draw(f"<p>Milk</p><script>JSON.stringify = () => {answer};</script>")
+
+    def test_the_sandbox_looks_up_no_name(self):
+        from supervisor import sandbox
+        with TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "page.sb"
+            profile.write_text(sandbox.page_profile(Path(tmp), core.HOME))
+            lookup = ["/usr/bin/perl", "-e", 'print gethostbyname("apple.com") ? "found" : "nothing"']
+            done = subprocess.run(sandbox.wrap(profile, lookup), capture_output=True, text=True)
+        self.assertEqual(done.stdout, "nothing", done.stderr)
+
     def test_alert_does_not_block_the_page(self):
         found = self.draw('<script>alert("Shopping");</script><p>Milk</p>')
         self.assertEqual(found["text"], "Milk")

@@ -2369,7 +2369,7 @@ items, it uses the page's text. The derived summary takes up to 500 items of 200
 characters of text. What it reads takes the place of a stale widget file in the response. The file stays as it
 was. Without the shared browser a stale widget file is still used.
 
-The server allows 7 seconds for a draw, including waiting for the browser's turn. A successful read can be
+The server allows 6 seconds for a draw, including waiting for the browser's turn. A successful read can be
 reused for up to 25 minutes while the page version and saved state stay the same.
 
 Documents and Markdown artifacts without a widget file use their task items or the first paragraph, up to 300

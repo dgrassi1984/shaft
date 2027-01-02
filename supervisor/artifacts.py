@@ -1446,7 +1446,8 @@ def _draw_widget(name: str, s: str, version: str) -> dict:
     kept = state(name, s)
     rev = state_digest(kept)
     with _drawn_lock:
-        hit = _drawn.get((name, s))
+        if hit := _drawn.get((name, s)):
+            _drawn.move_to_end((name, s))
     if hit and hit[:2] == (version, rev) and time.monotonic() - hit[2] < DRAWN_S:
         return hit[3]
     shown = page(name, s)
@@ -1455,7 +1456,7 @@ def _draw_widget(name: str, s: str, version: str) -> dict:
     if found.get("published") is not None:
         with contextlib.suppress(Invalid):
             summary = _widget_summary(found["published"])
-    if summary is None:
+    if not summary:                       # nothing, or {} from a page that had not its list yet
         summary = _checked_summary({"items": found["items"]} if found.get("items") else {"text": found.get("text", "")})
     with _drawn_lock:
         _drawn[(name, s)] = (shown["version"], rev, time.monotonic(), summary)

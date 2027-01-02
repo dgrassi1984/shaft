@@ -256,7 +256,12 @@ def page_profile(folder: Path, home: Path) -> str:
     """For the browser that reads one artifact page (page_draw.py): its own temp folder and the shared Chromium, nothing
     else of the operator's or of any instance, and no network at all."""
     folder = Path(folder).resolve()
-    return _command_profile(folder, home, f"(subpath {_q(folder)})", None, [], None)
+    own = f"(subpath {_q(folder)})"
+    return _command_profile(folder, home, own, None, [], None) + "\n".join([
+        f"(deny file-read* file-write* (subpath {_q(user_folder())}))",       # also the image tools' temp names
+        f"(allow file-read* file-write* {own})",
+        _ancestors_metadata(folder, user_folder()),
+        '(deny mach-lookup (global-name "com.apple.mDNSResponder"))']) + "\n"
 
 
 def _job_writes(root: Path, state_dir: Path) -> str:
