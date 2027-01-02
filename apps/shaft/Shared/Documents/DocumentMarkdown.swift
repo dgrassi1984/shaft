@@ -168,7 +168,7 @@ extension UIView {
 extension Theme {
     /// The chat's theme, reading a document's marks. `CommentHighlight` marks a passage as a strikethrough in a link of
     /// its own, the one place a text style can see which link it is in; a real strikethrough stays one.
-    @MainActor fileprivate static let document: Theme = {
+    @MainActor static let document: Theme = {
         var theme = Theme.shaft
         theme.strikethrough = CommentMark(unmarked: theme.strikethrough)
         theme.code = CommentMark(unmarked: theme.code, keepsStyle: true)

@@ -452,6 +452,21 @@ A folder restore checks the files and the store constraints before replacing an 
 the same verified swap as a backup restore. IDs and generations survive, so a restored document keeps following
 its file on the same Mac. On a Mac without that instance generation, the document shows its instance as deleted.
 
+#### Labels, links and citations
+
+`archive_about.py` keeps what describes a document (collections, tags, people, dates) and what joins two: related,
+revises, cites. A collection is the documents with its label, so an empty one does not exist. None of it gives access.
+A citation has the words and the very revision they were in. Where they are today is worked out when asked, from one
+version to the next as for a comment (`comment_place.py`), and never written over the citation.
+
+The operator's hand wins: a label or link they removed stays in the database as `off`, and no instance puts it back; one
+they made, no instance removes. An instance sees a link only when it may read both documents. It changes labels and the
+links from a document only where it has `write`, never in a job or a trial.
+
+The two tables are made with the first label or link, and the archive is then of version 2. Until then an older SHAFT
+still writes it. The exported folder follows the same rule. A document deleted for good takes its labels and links along,
+and leaves a citation of it without its words.
+
 #### Who sees what
 
 Each document is in one section. The operator can give an instance a section or the whole archive, including sections

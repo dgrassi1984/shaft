@@ -65,6 +65,8 @@ struct DocumentArchiveTests {
             """)
         let doc = try #require(archive.documents.first)
         #expect(!archive.canLead)
+        #expect(!archive.canLabel)
+        #expect(doc.labels.isEmpty)
         #expect(!doc.leads)
         #expect(doc.waiting.isEmpty)
         #expect(doc.file == "future")
@@ -81,6 +83,9 @@ struct DocumentArchiveTests {
         #expect(minimum.document.trashed == nil)
         #expect(minimum.threads.isEmpty)
         #expect(!minimum.canLead)
+        #expect(!minimum.canLabel)
+        #expect(minimum.document.labels.isEmpty)
+        #expect(minimum.links.isEmpty)
         #expect(!minimum.document.leads)
         #expect(minimum.document.waiting.isEmpty)
     }
@@ -167,6 +172,141 @@ struct DocumentArchiveTests {
         #expect(filtered.trash.map(\.id) == ["trash-new", "trash-old"])
         #expect(archive.grouped(matching: "absent").sections.isEmpty)
         #expect(archive.grouped(matching: "absent").trash.isEmpty)
+    }
+
+    @Test func decodesLabelsAndLinksWithFutureKinds() throws {
+        let doc = labelRow("doc_example", labels: [("collection", "Fieldwork"), ("future", "Example")])
+        let archive = try decode(DocumentArchive.self, """
+            {"documents":[\(doc)], "sections":[], "folders":{}, "backup":{"kept":0,"bytes":0}, "can_label":true}
+            """)
+        let detail = try decode(ArchivedDocumentDetail.self, """
+            \(doc.dropLast()), "text":"Example", "threads":[], "can_label":true, "links":[
+              {"id":"lnk_example","kind":"cites","way":"in","document":"doc_other","title":"Other notes",
+               "by":"operator","at":"2026-12-01T10:00:00Z","deleted":false,"trashed":false,"words":"Example"},
+              {"id":"lnk_future","kind":"future","way":"sideways","document":"doc_gone","title":null,
+               "by":"operator","at":"2026-12-01T10:00:00Z","deleted":true,"trashed":false,"words":null}
+            ]}
+            """)
+        #expect(archive.canLabel)
+        #expect(detail.canLabel)
+        #expect(archive.documents == [detail.document])
+        #expect(detail.document.labels.first?.knownKind == .collection)
+        #expect(detail.document.labels.first?.by == "operator")
+        #expect(detail.document.labels.last?.kind == "future")
+        #expect(detail.document.labels.last?.knownKind == nil)
+        #expect(detail.links.first?.words == "Example")
+        #expect(detail.links.last?.kind == "future")
+        #expect(detail.links.last?.title == nil)
+    }
+
+    @Test func filtersUseCaseInsensitiveEqualityAndCombineKinds() throws {
+        let doc = try decode(ArchivedDocument.self, labelRow("doc_example", labels: [
+            ("collection", "Fieldwork"), ("tag", "Birds"), ("person", "Ada"), ("future", "Extra")
+        ]))
+        #expect(ArchiveFilters(collection: "FIELDWORK", tag: "birds", person: "aDA").includes(doc))
+        #expect(!ArchiveFilters(tag: "Bird").includes(doc))
+        #expect(!ArchiveFilters(collection: "Birds").includes(doc))
+        #expect(!ArchiveFilters(tag: "Extra").includes(doc))
+        #expect(!ArchiveFilters(collection: "Fieldwork", person: "Grace").includes(doc))
+    }
+
+    @Test func periodUsesIntervalOverlapOrTheDocumentDate() throws {
+        let labelled = try decode(ArchivedDocument.self, labelRow("doc_example", labels: [
+            ("date", "2024"), ("date", "2026-04"), ("date", "2026-05-01")
+        ]))
+        let fallback = try decode(ArchivedDocument.self, labelRow("doc_other", labels: []))
+        for name in ["2024-02-29", "2026-04-30", "2026-05", "2026"] {
+            let period = try #require(ArchivePeriod(name))
+            #expect(ArchiveFilters(period: period).includes(labelled))
+        }
+        for name in ["2025", "2026-03-31", "2026-05-02", "2026-12"] {
+            let period = try #require(ArchivePeriod(name))
+            #expect(!ArchiveFilters(period: period).includes(labelled))
+        }
+        let day = try #require(ArchivePeriod("2026-12-02"))
+        let nextDay = try #require(ArchivePeriod("2026-12-03"))
+        #expect(ArchiveFilters(period: day).includes(fallback))
+        #expect(!ArchiveFilters(period: nextDay).includes(fallback))
+        #expect(ArchivePeriod("2026-02-29") == nil)
+        #expect(ArchivePeriod("2026-4") == nil)
+    }
+
+    @Test func timelineUsesTheNewestLabelThenFallsBackToTheDocumentDate() throws {
+        let documents = try [
+            labelRow("multiple", labels: [("date", "2026-03"), ("date", "2026-05-10"), ("date", "2026")]),
+            labelRow("year", labels: [("date", "2026")]),
+            labelRow("fallback", labels: []),
+            labelRow("same-month", labels: [("date", "2026-05-01")]),
+            row("trash", "s1", title: "Discarded", path: "discarded.md", day: 5, trashed: true)
+        ].map { try decode(ArchivedDocument.self, $0) }
+        let groups = DocumentArchive.timeline(documents)
+        #expect(groups.map { $0.documents.map(\.id) } == [["fallback"], ["multiple", "same-month"], ["year"]])
+        #expect(groups.map { $0.month.yearOnly } == [false, false, true])
+        #expect(groups.map { $0.month.start } == ["2026-12", "2026-05", "2026"].compactMap { ArchivePeriod($0)?.start })
+    }
+
+    @Test func sendsLabelFindAndCitationRoutes() async throws {
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", "/app/v1/archive/find"):
+                .json(200, #"{"q":"a & b","results":[{"id":"doc_example","passages":[{"before":"Read ","match":"a","after":" here"}]}]}"#)
+            case ("POST", "/app/v1/archive/label"):
+                .json(200, #"{"labels":[{"kind":"tag","name":"Birds","by":"operator"}]}"#)
+            case ("POST", "/app/v1/archive/label/rename"):
+                .json(200, #"{"changed":2}"#)
+            case ("POST", "/app/v1/archive/link"):
+                .json(200, #"{"id":"lnk_example"}"#)
+            case ("POST", "/app/v1/archive/link/remove"):
+                .json(200, #"{"said":"Done."}"#)
+            case ("GET", "/app/v1/archive/citation"):
+                .json(200, """
+                    {"link":"lnk_example","from":{"id":"doc_other","title":"Other notes"},
+                     "document":{"id":"doc_example","title":"Field notes","trashed":false},
+                     "version":{"id":7,"at":"2026-12-02T10:00:00Z","by":"operator"},
+                     "text":"Read a here","anchor":{"exact":"a","prefix":"Read ","suffix":" here","start":5},
+                     "changed":true,"now":{"how":"rewritten","exact":"b"}}
+                    """)
+            default: .json(404, "{}")
+            }
+        }
+        let client = server.client
+        let label = ArchiveLabelName(kind: .tag, name: "Birds")
+        #expect(try await client.findArchive("a & b").results.first?.passages.first?.match == "a")
+        #expect(try await client.labelArchiveDoc("doc_example", add: [label], remove: []).first?.name == "Birds")
+        #expect(try await client.renameArchiveLabel(label, to: nil) == 2)
+        #expect(try await client.linkArchiveDoc("doc_example", to: "doc_other", kind: .revises).id == "lnk_example")
+        let anchor = CommentAnchor(exact: "a", prefix: "Read ", suffix: " here", start: 5)
+        #expect(try await client.citeArchiveDoc("doc_other", to: "doc_example", sha: "abc", anchor: anchor).id == "lnk_example")
+        #expect(try await client.removeArchiveLink("lnk_example").said == "Done.")
+        let citation = try await client.archiveCitation("lnk_example")
+        #expect(citation.anchor == anchor)
+        #expect(citation.version.id == 7)
+        #expect(citation.now.exact == "b")
+        let requests = server.requests
+        try #require(requests.count == 7)
+        #expect(requests[0].query("q") == "a & b")
+        #expect(requests[1].json?["add"] as? [[String: String]] == [["kind": "tag", "name": "Birds"]])
+        #expect(requests[1].json?["remove"] as? [[String: String]] == [])
+        #expect(requests[2].json?["to"] is NSNull)
+        #expect(requests[3].json as? [String: String] == ["id": "doc_example", "to": "doc_other", "kind": "revises"])
+        #expect(requests[4].json?["id"] as? String == "doc_other")
+        #expect(requests[4].json?["to"] as? String == "doc_example")
+        #expect(requests[4].json?["kind"] as? String == "cites")
+        #expect(requests[4].json?["sha"] as? String == "abc")
+        #expect((requests[4].json?["anchor"] as? [String: Any])?["start"] as? Int == 5)
+        #expect((requests[4].json?["anchor"] as? [String: Any])?.count == 4)
+        #expect(requests[5].json as? [String: String] == ["link": "lnk_example"])
+        #expect(requests[6].query("link") == "lnk_example")
+    }
+
+    private func labelRow(_ id: String, labels: [(String, String)]) -> String {
+        let json = labels.map { kind, name in
+            #"{"kind":"\#(kind)","name":"\#(name)","by":"operator"}"#
+        }.joined(separator: ",")
+        return """
+            {\(rowFields(id, "s1", title: "Field notes", path: "notes.md", day: 2)),
+             "labels":[\(json)]}
+            """
     }
 
     @Test func sendsAllArchiveRoutes() async throws {

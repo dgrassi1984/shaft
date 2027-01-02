@@ -1121,7 +1121,7 @@ _LABELS = {"type": "array", "items": {"type": "object", "properties": {
     "kind": {"type": "string", "enum": ["collection", "tag", "person", "date"]}, "name": S}, "required": ["kind", "name"]}}
 SPECS["archive_label"] = _spec(
     "archive_label", "Put labels on an archived document you may write, or take yours off. A date says what it is about: YYYY, "
-    "YYYY-MM or YYYY-MM-DD. What the operator put or took off stays as he left it.",
+    "YYYY-MM or YYYY-MM-DD. What the operator put on or took off stays that way.",
     {"id": {"type": "string", "description": "document id"}, "add": _LABELS, "remove": _LABELS}, ["id"])
 SPECS["archive_link"] = _spec(
     "archive_link", "Link an archived document you may write to another you may read. cites: with words of the other one, in "

@@ -301,6 +301,7 @@ SHAFT and key stores are refused. A note never wakes the instance. See
 The sandbox denies `.supervisor/` to every instance. The broker checks the operator's document archive grants on every
 call. A grant covers one section or the whole archive, including later sections. There is no access by default.
 Taking a grant back leaves what the instance has already read. Restoring the archive drops grants.
+Labels and links give no access, and an instance is told nothing of a link to a document it may not read.
 See [Who sees what](architecture.md#who-sees-what).
 
 The archive (`.supervisor/archive/`) has folder mode 0700 and file mode 0600. Deleting a document for good removes its

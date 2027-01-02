@@ -2126,9 +2126,9 @@ answers `404 not_found`.
 Every route answers `503 archive_unavailable` when the archive cannot be opened or written, with what to do.
 
 **`GET /app/v1/archive`** → `{"documents": [document], "sections": [{id, title, instance, own, readers}], "folders": {"<n>": [path]},
-"backup": {at, kept, bytes}, "can_lead": true, "can_share": true, "readers": [{instance, level}]}`, with documents last changed first.
+"backup": {at, kept, bytes}, "can_lead": true, "can_share": true, "can_label": true, "readers": [{instance, level}]}`, with documents last changed first.
 Offer `lead` and its companions when `can_lead` is true, and section and access changes when `can_share` is true.
-An older server may omit these flags. A section's `own` is true when the operator made it. Its `instance` is null
+Offer labels, links, citations and the search in the text when `can_label` is true. An older server may omit these flags. A section's `own` is true when the operator made it. Its `instance` is null
 if it has no instance or that instance is gone. Its `readers` are `[{instance, level, via}]`, where `via` is `section`
 or `all` and `level` is the stronger grant if both apply. A tie shows `section`. The top-level `readers` have a grant
 for the whole archive, including sections made later. Levels are `read`, `propose` and `write`.
@@ -2153,11 +2153,16 @@ A `document`:
 | `leads` | bool | the archive's version counts, and the file is the instance's copy |
 | `waiting` | list | `{id, at, why, reason, by}`: texts for the operator to take or discard. `by` names the contributing instance, or is empty for the document's own instance. `why` is readable text. `reason` is a key to say it in the app's own language: `conflict`, `costly`, `long`, `long_together`, `empty`, `not_text`, `older`, `alone`, `stopped`, `late`, `deleted`, `restored`, `unwritten`, `first`, `before`, `asks`, `follows`. They are in no backup and no export |
 | `trashed` | str or null | since when it is in the trash. Show these apart |
+| `labels` | list | `{kind, name, by}`: `kind` is `collection`, `tag`, `person` or `date` (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`). Two names that differ only in upper and lower case are one label. `by` is `operator` or an instance |
 | `added`, `at` | str | when it entered; when its last version was made |
 | `by` | str | who made the last version: `operator` or an instance name |
 | `sha`, `bytes`, `versions`, `open_comments` | | of the last version; how many versions; how many open threads |
 
-**`GET /app/v1/archive/doc?id=<id>`** → the document with `text`, `threads` (as §10.2) and `can_lead`, to read only.
+**`GET /app/v1/archive/doc?id=<id>`** → the document with `text`, `threads` (as §10.2), `can_lead`, `can_label` and `links`, to read only.
+Each link is `{id, kind, way, document, title, deleted, trashed, by, at, version, words}`, the last made first. `kind` is
+`related` (the same from both sides), `revises` or `cites`. `way` is `out` from this document and `in` to it, and `document`
+is the other one. `title` is null and `deleted` true when that one was deleted for good. A citation has its `words` and
+the number of the `version` they are in, both null for the other kinds.
 
 **`GET /app/v1/archive/versions?id=<id>`** and **`GET /app/v1/archive/version?id=<id>&n=<version id>`** → as the two
 routes of §10.7 Versions, with every version there ever was since it entered.
@@ -2199,7 +2204,29 @@ make it, with edits made since kept where the two do not meet; compare `now` wit
 stands for this comparison: `accept` takes the text only while it would still make this document. `cut`: only the first 256 KB of the text are
 here. `can_accept` false: it can never be a version, only be read and discarded, and `taken` is null.
 
-`404 not_found` for an unknown id, version, document or instance.
+**`GET /app/v1/archive/find?q=<words>`** → `{"q", "results": [{id, passages: [{before, match, after}]}]}`: the documents
+out of the trash with every word in the title or the text, the last changed first, at most 100, each with up to three
+passages (none when only the title has the words). `q` has 1 to 200 characters.
+
+**`POST /app/v1/archive/label`** `{"id", "add": [{kind, name}], "remove": [{kind, name}]}` → `{"labels"}`, the document's
+labels afterwards. All or nothing. A document has at most 50 of a kind, and a name 1 to 80 characters on one line.
+**`POST /app/v1/archive/label/rename`** `{"kind", "name", "to"}` → `{"changed": int}`, on every document that has it. An
+existing name joins the two. `"to": null` takes it off them all. A date is changed on each document (`409 refused`).
+What the operator takes off a document no instance puts back.
+
+**`POST /app/v1/archive/link`** `{"id", "to", "kind"}` → `{"id"}`: a link from document `id` to `to`. One that is there
+already is answered with its own id. With `"kind": "cites"` also `"sha"`, the version the operator had before them, and
+`"anchor"` (`{exact, prefix, suffix, start}` as a comment's, §10.2): `409 changed` when `to` has another version by now,
+`409 refused` when the words are not in it or it is not clear which ones they are.
+**`POST /app/v1/archive/link/remove`** `{"link"}` → `{"said"}`.
+
+**`GET /app/v1/archive/citation?link=<id>`** → `{link, from: {id, title}, document: {id, title, trashed}, version: {id, at,
+by}, text, anchor, changed, now: {how, exact}}`. `text` is the whole version cited and `anchor` the words in it: they never
+change. `changed`: the document has another text by now. `now` says where the words are in it today: `same`, `rewritten`
+(`exact` is what stands there), `removed`, `near` (only the place, approximately) or `unknown`. After many versions it may
+be `unknown` the first time and known when asked again.
+
+`404 not_found` for an unknown id, version, document, link or instance.
 
 ### 10.7 `GET /app/v1/artifacts/<n>`
 

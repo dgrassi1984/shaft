@@ -113,6 +113,14 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         self.mode = mode
     }
 
+    #if os(iOS)
+    func documentHeight() async -> CGFloat? {
+        guard let webView else { return nil }
+        let result = try? await webView.evaluateJavaScript("document.querySelector('.shaft-editor')?.getBoundingClientRect().height")
+        return (result as? NSNumber).map { CGFloat($0.doubleValue.rounded(.up)) }
+    }
+    #endif
+
     func setZoom(_ zoom: Double) {
         self.zoom = zoom
         guard ready else { return }
@@ -371,6 +379,11 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
     var comment: (() -> Void)? = nil
     var dictateComment: (() -> Void)? = nil
 
+    #if os(iOS)
+    var selectionActionTitle: String? = nil
+    var embedsInPage = false
+    #endif
+
     func make() -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.add(WeakHandler(bridge), name: "shaftEditor")
@@ -431,9 +444,11 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
     #else
     func makeUIView(context: Context) -> WKWebView { make() }
     func updateUIView(_ view: WKWebView, context: Context) {
+        view.scrollView.isScrollEnabled = !embedsInPage
         if let menu = view as? CommentMenuWebView {
             menu.comment = comment
             menu.dictateComment = dictateComment
+            menu.selectionActionTitle = selectionActionTitle
         }
     }
     #endif

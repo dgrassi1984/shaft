@@ -7,9 +7,22 @@ struct DocumentArchiveScreen: View {
     let unavailable: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var path: [String]
+    @State private var path: [ArchiveRoute]
     @State private var archive: DocumentArchive?
     @State private var query = ""
+    @State private var filters = ArchiveFilters()
+    @State private var timeline = false
+    @State private var found: (term: String, result: ArchiveFind)?
+    @State private var failedFind: String?
+    @State private var editingPeriod = false
+    @State private var periodName = ""
+    @State private var renamingLabel = false
+    @State private var labelToRename: ArchiveLabelName?
+    @State private var labelName = ""
+    @State private var labelToDelete: ArchiveLabelName?
+    @State private var changingLabel = false
+    @State private var labelProblem: String?
+
     @State private var read = ReadState()
     @State private var generation = 0
     @State private var preparingExport = false
@@ -22,12 +35,18 @@ struct DocumentArchiveScreen: View {
     @State private var savingSection = false
     @State private var sectionProblem: String?
 
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var passages: [String: [ArchiveFind.Passage]] {
+        guard archive?.canLabel == true, found?.term == term else { return [:] }
+        return Dictionary(found?.result.results.map { ($0.id, $0.passages) } ?? [], uniquingKeysWith: { first, _ in first })
+    }
+
     init(client: APIClient, initialDocumentID: String? = nil, open: @escaping (SidebarPin) -> Void,
          unavailable: @escaping () -> Void) {
         self.client = client
         self.open = open
         self.unavailable = unavailable
-        _path = State(initialValue: initialDocumentID.map { [$0] } ?? [])
+        _path = State(initialValue: initialDocumentID.map { [ArchiveRoute.document($0)] } ?? [])
     }
 
     var body: some View {
@@ -36,54 +55,16 @@ struct DocumentArchiveScreen: View {
                 LoadWarnings(read.failure, retry: refresh)
                     .padding(.horizontal, Design.Space.gutter)
                 if let archive {
-                    let groups = archive.grouped(matching: query)
-                    let emptySections = archive.canShare == true && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? archive.sections.filter { section in !groups.sections.contains { $0.id == section.id } }
-                        : []
-                    List {
-                        ForEach(groups.sections) { group in
-                            Section {
-                                rows(group.documents)
-                            } header: {
-                                if archive.canShare == true, let section = archive.sections.first(where: { $0.id == group.id }) {
-                                    sectionHeader(section)
-                                } else {
-                                    Text(group.title)
+                    archiveList(archive)
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            VStack(spacing: 0) {
+                                if preparingExport {
+                                    DocumentStatus(text: String(localized: "Preparing the archive…", table: "DocumentArchive"),
+                                                   color: Color.textSecondary)
                                 }
+                                backupFooter(archive.backup)
                             }
                         }
-                        ForEach(emptySections) { section in
-                            Section {
-                                Text("No documents in this section.", tableName: "DocumentArchive")
-                                    .foregroundStyle(Color.textSecondary)
-                            } header: {
-                                sectionHeader(section)
-                            }
-                        }
-                        if !groups.trash.isEmpty {
-                            Section {
-                                rows(groups.trash)
-                            } header: {
-                                Text("Trash", tableName: "DocumentArchive")
-                            }
-                        }
-                        if groups.sections.isEmpty && groups.trash.isEmpty && emptySections.isEmpty {
-                            if archive.documents.isEmpty {
-                                Text("No documents in the archive yet.", tableName: "DocumentArchive")
-                            } else {
-                                Text("No matching documents.", tableName: "DocumentArchive")
-                            }
-                        }
-                    }
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        VStack(spacing: 0) {
-                            if preparingExport {
-                                DocumentStatus(text: String(localized: "Preparing the archive…", table: "DocumentArchive"),
-                                               color: Color.textSecondary)
-                            }
-                            backupFooter(archive.backup)
-                        }
-                    }
                 } else if read.isPending(hasRows: false) {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -92,7 +73,12 @@ struct DocumentArchiveScreen: View {
             }
             .background(Color.canvas)
             .navigationTitle(Text("Document Archive", tableName: "DocumentArchive"))
-            .uxSearchable(text: $query, prompt: Text("Search title or path", tableName: "DocumentArchive"))
+            .uxSearchable(text: $query, prompt: archive?.canLabel == true
+                          ? Text("Search title, path or text", tableName: "DocumentArchive")
+                          : Text("Search title or path", tableName: "DocumentArchive"))
+            .task(id: archive?.canLabel == true ? term : "") {
+                await find(archive?.canLabel == true ? term : "")
+            }
             .refreshable { await refresh() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
@@ -103,10 +89,8 @@ struct DocumentArchiveScreen: View {
                 ToolbarItemGroup(placement: .primaryAction) { actions }
                 #endif
             }
-            .navigationDestination(for: String.self) { id in
-                ArchivedDocumentView(id: id, client: client, open: open, changed: refresh,
-                                     closeArchive: { dismiss() }, canShare: archive.map { $0.canShare == true })
-            }
+            .archiveDestinations(client: client, open: open, changed: refresh,
+                                 closeArchive: { dismiss() }, canShare: archive.map { $0.canShare == true })
         }
         .sheetFrame(minWidth: 620, minHeight: 640)
         .task { await refresh() }
@@ -143,6 +127,232 @@ struct DocumentArchiveScreen: View {
             Button(role: .cancel) {} label: { Text("OK", tableName: "DocumentArchive") }
         } message: {
             Text(sectionProblem ?? "")
+        }
+    }
+
+    private func archiveList(_ archive: DocumentArchive) -> some View {
+        let filters = archive.canLabel ? self.filters : ArchiveFilters()
+        let hits = passages
+        let matching = archive.documents.filter { doc in
+            filters.includes(doc) && (doc.matchesArchiveQuery(term) || (doc.trashed == nil && hits[doc.id] != nil))
+        }
+        let byTime = archive.canLabel && timeline
+        let groups = archive.grouped(matching)
+        let months = byTime ? DocumentArchive.timeline(matching) : []
+        let emptySections = archive.canShare == true && term.isEmpty && filters == ArchiveFilters()
+            ? archive.sections.filter { section in !groups.sections.contains { $0.id == section.id } }
+            : []
+        let empty = byTime ? months.isEmpty : groups.sections.isEmpty && groups.trash.isEmpty && emptySections.isEmpty
+        return VStack(spacing: 0) {
+            if archive.canLabel {
+                HStack {
+                    filterMenu(archive)
+                    Spacer()
+                    Picker(selection: $timeline) {
+                        Text("By section", tableName: "DocumentArchive").tag(false)
+                        Text("Timeline", tableName: "DocumentArchive").tag(true)
+                    } label: { Text("Archive layout", tableName: "DocumentArchive") }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
+                .padding(.horizontal, Design.Space.gutter)
+                .padding(.vertical, Design.Space.s8)
+                if !term.isEmpty, failedFind == term {
+                    Text("Couldn’t search document text.", tableName: "DocumentArchive")
+                        .font(.footnote)
+                        .foregroundStyle(Color.warning)
+                }
+            }
+            List {
+                if byTime {
+                    ForEach(months) { group in
+                        Section {
+                            rows(group.documents, hits: hits, showsLabels: true)
+                        } header: {
+                            Text(group.month.start, format: monthFormat(yearOnly: group.month.yearOnly))
+                        }
+                    }
+                } else {
+                    ForEach(groups.sections) { group in
+                        Section {
+                            rows(group.documents, hits: hits, showsLabels: archive.canLabel)
+                        } header: {
+                            if archive.canShare == true, let section = archive.sections.first(where: { $0.id == group.id }) {
+                                sectionHeader(section)
+                            } else {
+                                Text(group.title)
+                            }
+                        }
+                    }
+                    ForEach(emptySections) { section in
+                        Section {
+                            Text("No documents in this section.", tableName: "DocumentArchive")
+                                .foregroundStyle(Color.textSecondary)
+                        } header: {
+                            sectionHeader(section)
+                        }
+                    }
+                    if !groups.trash.isEmpty {
+                        Section {
+                            rows(groups.trash, hits: [:], showsLabels: archive.canLabel)
+                        } header: { Text("Trash", tableName: "DocumentArchive") }
+                    }
+                }
+                if empty {
+                    if archive.documents.isEmpty {
+                        Text("No documents in the archive yet.", tableName: "DocumentArchive")
+                    } else {
+                        Text("No matching documents.", tableName: "DocumentArchive")
+                    }
+                }
+            }
+        }
+        .alert(Text("Filter by Period", tableName: "DocumentArchive"), isPresented: $editingPeriod) {
+            TextField(text: $periodName) { Text("YYYY, YYYY-MM or YYYY-MM-DD", tableName: "DocumentArchive") }
+            Button(role: .cancel) {} label: { Text("Cancel", tableName: "DocumentArchive") }
+            Button {
+                filters.period = enteredPeriod
+            } label: { Text("Apply", tableName: "DocumentArchive") }
+            .disabled(enteredPeriod == nil)
+        } message: {
+            Text("Enter a year, month or day.", tableName: "DocumentArchive")
+        }
+        .alert(Text("Rename Label", tableName: "DocumentArchive"), isPresented: $renamingLabel) {
+            TextField(text: $labelName) { Text("Label Name", tableName: "DocumentArchive") }
+            Button(role: .cancel) {} label: { Text("Cancel", tableName: "DocumentArchive") }
+            Button {
+                if let label = labelToRename { changeLabel(label, to: labelName.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            } label: { Text("Save", tableName: "DocumentArchive") }
+            .disabled(labelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .confirmationDialog(Text("Delete Label?", tableName: "DocumentArchive"),
+                            isPresented: Binding(get: { labelToDelete != nil }, set: { if !$0 { labelToDelete = nil } }),
+                            titleVisibility: .visible, presenting: labelToDelete) { label in
+            Button(role: .destructive) { changeLabel(label, to: nil) } label: { Text("Delete Label", tableName: "DocumentArchive") }
+        } message: { label in
+            Text("“\(label.name)” will be removed from all documents. The documents will not be deleted.", tableName: "DocumentArchive")
+        }
+        .alert(Text("Couldn’t change the label", tableName: "DocumentArchive"),
+               isPresented: Binding(get: { labelProblem != nil }, set: { if !$0 { labelProblem = nil } })) {
+            Button(role: .cancel) {} label: { Text("OK", tableName: "DocumentArchive") }
+        } message: { Text(labelProblem ?? "") }
+    }
+
+    private var enteredPeriod: ArchivePeriod? { ArchivePeriod(periodName.trimmingCharacters(in: .whitespacesAndNewlines)) }
+
+    private func monthFormat(yearOnly: Bool) -> Date.FormatStyle {
+        let format = Date.FormatStyle(timeZone: TimeZone(secondsFromGMT: 0)!).year()
+        return yearOnly ? format : format.month(.wide)
+    }
+
+    private func filterMenu(_ archive: DocumentArchive) -> some View {
+        let active = [filters.collection, filters.tag, filters.person, filters.period?.name].compactMap { $0 }
+        return Menu {
+            labelFilter(.collection, selection: $filters.collection, archive: archive)
+            labelFilter(.tag, selection: $filters.tag, archive: archive)
+            labelFilter(.person, selection: $filters.person, archive: archive)
+            Menu {
+                Button {
+                    periodName = filters.period?.name ?? ""
+                    editingPeriod = true
+                } label: {
+                    Text("Choose Period…", tableName: "DocumentArchive")
+                }
+                if filters.period != nil {
+                    Button { filters.period = nil } label: { Text("Any Period", tableName: "DocumentArchive") }
+                }
+            } label: {
+                if let period = filters.period {
+                    Text("Period: \(period.name)", tableName: "DocumentArchive")
+                } else {
+                    Text("Period", tableName: "DocumentArchive")
+                }
+            }
+            Divider()
+            Button { filters = ArchiveFilters() } label: { Text("Clear Filters", tableName: "DocumentArchive") }
+                .disabled(active.isEmpty)
+        } label: {
+            Label {
+                if active.isEmpty {
+                    Text("Filters", tableName: "DocumentArchive")
+                } else {
+                    Text(active.joined(separator: " · ")).lineLimit(1)
+                }
+            } icon: { Image(systemName: "line.3.horizontal.decrease") }
+        }
+        .accessibilityLabel(Text("Filters", tableName: "DocumentArchive"))
+        .accessibilityValue(Text(active.joined(separator: " · ")))
+        .disabled(changingLabel)
+    }
+
+    private func labelFilter(_ kind: ArchiveLabelKind, selection: Binding<String?>, archive: DocumentArchive) -> some View {
+        let names = archiveLabelNames(kind, in: archive.documents)
+        return Menu {
+            Picker(selection: selection) {
+                Text("Any", tableName: "DocumentArchive").tag(nil as String?)
+                ForEach(names, id: \.self) { name in Text(name).tag(Optional(name)) }
+            } label: { Text(archiveLabelTitle(kind)) }
+            if !names.isEmpty {
+                Menu {
+                    ForEach(names, id: \.self) { name in
+                        Menu(name) {
+                            Button {
+                                labelToRename = ArchiveLabelName(kind: kind, name: name)
+                                labelName = name
+                                renamingLabel = true
+                            } label: { Text("Rename…", tableName: "DocumentArchive") }
+                            Button(role: .destructive) {
+                                labelToDelete = ArchiveLabelName(kind: kind, name: name)
+                            } label: { Text("Delete…", tableName: "DocumentArchive") }
+                        }
+                    }
+                } label: { Text("Manage Labels", tableName: "DocumentArchive") }
+            }
+        } label: {
+            if let name = selection.wrappedValue {
+                Text("\(archiveLabelTitle(kind)): \(name)", tableName: "DocumentArchive")
+            } else {
+                Text(archiveLabelTitle(kind))
+            }
+        }
+    }
+
+    private func changeLabel(_ label: ArchiveLabelName, to name: String?) {
+        guard !changingLabel else { return }
+        changingLabel = true
+        Task {
+            defer { changingLabel = false }
+            do {
+                _ = try await client.renameArchiveLabel(label, to: name)
+                switch label.kind {
+                case .collection where filters.collection?.caseInsensitiveCompare(label.name) == .orderedSame:
+                    filters.collection = name
+                case .tag where filters.tag?.caseInsensitiveCompare(label.name) == .orderedSame:
+                    filters.tag = name
+                case .person where filters.person?.caseInsensitiveCompare(label.name) == .orderedSame:
+                    filters.person = name
+                default: break
+                }
+                await refresh()
+            } catch {
+                labelProblem = APIError.from(error)?.message
+            }
+        }
+    }
+
+    private func find(_ term: String) async {
+        guard !Task.isCancelled else { return }
+        found = nil
+        failedFind = nil
+        guard !term.isEmpty else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(300))
+            let result = try await client.findArchive(term)
+            guard !Task.isCancelled else { return }
+            found = (term, result)
+        } catch {
+            if !Task.isCancelled { failedFind = term }
         }
     }
 
@@ -231,12 +441,23 @@ struct DocumentArchiveScreen: View {
         }
     }
 
-    private func rows(_ documents: [ArchivedDocument]) -> some View {
+    private func rows(_ documents: [ArchivedDocument], hits: [String: [ArchiveFind.Passage]], showsLabels: Bool) -> some View {
         ForEach(documents) { doc in
-            NavigationLink(value: doc.id) {
+            NavigationLink(value: ArchiveRoute.document(doc.id)) {
                 VStack(alignment: .leading, spacing: Design.Space.s4) {
                     Text(doc.title).font(.headline).foregroundStyle(Color.textPrimary)
                     Text(verbatim: "\(doc.instance) · \(doc.path)")
+                    if showsLabels {
+                        let names = doc.labels.filter { $0.knownKind != nil }.map(\.name)
+                        if !names.isEmpty { Text(names.joined(separator: " · ")).lineLimit(1) }
+                        if let passages = hits[doc.id] {
+                            ForEach(passages.indices, id: \.self) { index in
+                                let passage = passages[index]
+                                Text(archivePassage(passage))
+                                    .font(.footnote)
+                            }
+                        }
+                    }
                     Text(doc.at, format: .dateTime.day().month().year().hour().minute())
                     if doc.versions == 1 {
                         Text("1 version", tableName: "DocumentArchive")
@@ -320,6 +541,8 @@ struct ArchivedDocumentView: View {
     @State private var pages: [String] = []
     @State private var read = ReadState()
     @State private var history = false
+    @State private var editingLabels = false
+    @State private var linking: ArchiveLinkRequest?
     @State private var moving = false
     @State private var standaloneCanShare = false
     @State private var confirmingDelete = false
@@ -380,6 +603,23 @@ struct ArchivedDocumentView: View {
             }
         }
         .sheet(isPresented: $history) { DocumentHistory(archiveID: id, client: client) }
+        .sheet(isPresented: $editingLabels) {
+            if let doc = detail?.document {
+                ArchiveLabelsSheet(client: client, document: doc) { labels in
+                    generation += 1
+                    detail?.document.labels = labels
+                    await changed()
+                }
+            }
+        }
+        .sheet(item: $linking) { request in
+            ArchiveLinkPicker(client: client, source: id, request: request, changed: {
+                await load()
+            }, stale: {
+                writeProblem = String(localized: "The document changed in the meantime. Look at it again.", table: "DocumentArchive")
+                await load()
+            })
+        }
         .sheet(item: $waiting) { selected in
             ArchiveWaitingPreview(
                 id: id, waiting: selected.id, client: client, writing: $writing, writeProblem: $writeProblem,
@@ -454,14 +694,20 @@ struct ArchivedDocumentView: View {
                         .disabled(writing || opening)
                     }
                 }
+                if detail.canLabel {
+                    Divider()
+                    ArchiveLabelsBlock(labels: doc.labels) { editingLabels = true }
+                        .disabled(writing)
+                    ArchiveLinksBlock(links: detail.links, remove: removeLink)
+                        .disabled(writing)
+                }
                 if detail.canLead && !doc.waiting.isEmpty {
                     Divider()
                     waitingTexts(doc.waiting)
                 }
                 Divider()
-                DocumentVersionView(pages: pages, marked: false)
+                archiveText(detail)
                     .environment(\.openURL, ChatLink.action(instance: nil, open: nil))
-                    .textSelection(.enabled)
                 if !detail.threads.isEmpty {
                     Divider()
                     Text("Comments", tableName: "DocumentArchive").font(.headline)
@@ -475,6 +721,34 @@ struct ArchivedDocumentView: View {
             .padding(.vertical, Design.Space.s12)
         }
         .readingTextSize()
+    }
+
+    @ViewBuilder
+    private func archiveText(_ detail: ArchivedDocumentDetail) -> some View {
+        if detail.canLabel {
+            ArchiveSelectionPage(text: detail.text, sha: detail.document.sha, pages: pages) { anchor, sha in
+                guard !writing else { return }
+                writeProblem = nil
+                linking = .citation(anchor: anchor, sha: sha)
+            }
+        } else {
+            DocumentVersionView(pages: pages, marked: false).textSelection(.enabled)
+        }
+    }
+
+    private func removeLink(_ link: String) {
+        guard !writing else { return }
+        writing = true
+        writeProblem = nil
+        Task {
+            defer { writing = false }
+            do {
+                _ = try await client.removeArchiveLink(link)
+                await load()
+            } catch {
+                writeProblem = APIError.from(error)?.message
+            }
+        }
     }
 
     private func waitingTexts(_ texts: [ArchivedWaitingText]) -> some View {
@@ -521,6 +795,12 @@ struct ArchivedDocumentView: View {
             Divider()
             if canShare ?? standaloneCanShare {
                 Button { moving = true } label: { Text("Move to Section…", tableName: "DocumentArchive") }
+            }
+            if detail.canLabel {
+                Button {
+                    writeProblem = nil
+                    linking = .document
+                } label: { Text("Link to Document…", tableName: "DocumentArchive") }
             }
             if doc.trashed == nil {
                 if detail.canLead && doc.file != "deleted" {
