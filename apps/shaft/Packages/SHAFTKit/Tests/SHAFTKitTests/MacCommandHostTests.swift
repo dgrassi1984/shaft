@@ -15,16 +15,27 @@ struct MacCommandHostTests {
         confirm: @escaping @MainActor (String) async throws -> Void = { _ in },
         _ test: @MainActor (MacCommandHost) async throws -> Void
     ) async throws {
+        try await withHost(store: store, runner: runner, serverHere: serverHere, confirm: confirm) {
+            host, _ in try await test(host)
+        }
+    }
+
+    private func withHost(
+        store: MemoryMacCommandStore, runner: any MacCommandRunning, serverHere: Bool = false,
+        confirm: @escaping @MainActor (String) async throws -> Void = { _ in },
+        _ test: @MainActor (MacCommandHost, MacCommandHistory) async throws -> Void
+    ) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString,
                                                                       directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: folder) }
+        let kept = MacCommandHistory(file: folder.appending(path: "mac-commands.json"))
         let host = MacCommandHost(configuration: .init(
-            store: store, historyFile: folder.appending(path: "mac-commands.json"), runner: runner,
+            store: store, historyFile: kept.file, runner: runner,
             isServerHere: { _ in serverHere }, machineHash: { String(repeating: "1", count: 64) },
             macName: { "Example Mac" }, confirm: confirm, sleep: { try await Task.sleep(for: $0) }
         ))
         defer { host.shutDown() }
-        try await test(host)
+        try await test(host, kept)
     }
 
     @Test func offByDefaultAndConfirmationRefusalChangesNothing() async throws {
@@ -162,12 +173,78 @@ struct MacCommandHostTests {
         }
     }
 
+    /// Bug: a command that started and could not be followed to its end was answered as `failed`, which tells the
+    /// instance that nothing ran. Only a start that failed is.
+    @Test(arguments: [(true, "unknown"), (false, "failed")])
+    func onlyAFailedStartSaysThatNothingRan(starts: Bool, error: String) async throws {
+        let script = Replay()
+        let server = StubServer { try script.answer($0) }
+        let runner = Runner {
+            guard starts else { throw Declined.no }
+            return Task<MacCommandResult, any Error> { throw Declined.no }
+        }
+        try await withHost(store: MemoryMacCommandStore(Fixture.record(server.client)), runner: runner) { host in
+            host.observe(server.client)
+            try #require(await eventually(within: .seconds(3)) {
+                server.requests.contains { $0.path.hasSuffix("/answer") }
+            })
+            let sent = try #require(server.requests.first { $0.path.hasSuffix("/answer") }?.json)
+            #expect(sent["ok"] as? Bool == false)
+            #expect(sent["error"] as? String == error)
+            #expect(host.runs.first?.state == (starts ? .interrupted : .failed))
+        }
+    }
+
+    /// Bugs: Clear List saved a running command without its process, and newer commands pushed out one that still ran:
+    /// after a crash neither was ended.
+    @Test func aRunningCommandKeepsItsProcessInTheList() async throws {
+        let script = Replay()
+        let server = StubServer { try script.answer($0) }
+        let runner = MacCommandRunner()
+        try await withHost(store: MemoryMacCommandStore(Fixture.record(server.client)), runner: runner) { host, history in
+            host.observe(server.client)
+            try #require(await eventually(within: .seconds(3)) { host.running.count == 1 })
+            host.clearHistory()
+            let kept = try history.load()
+            #expect(kept.map(\.id) == [Fixture.id])
+            let process = try #require(kept.first?.process)
+            #expect(process == runner.process(of: Fixture.id))
+            #expect(process.isCurrent)
+        }
+        let many = (0..<250).map {
+            MacCommandHost.Run(id: "\($0)", instance: "example", command: "true", input: "", mode: .ask,
+                               started: .distantPast, state: $0 == 240 ? .running : .done)
+        }
+        #expect(MacCommandHost.recent(many).map(\.id) == many.prefix(200).map(\.id) + ["240"])
+    }
+
+    /// Bug: unpaired on the server, the Mac stayed on, asked every 30 s and let what ran go on.
+    @Test func anUnpairedMacTurnsOffAndEndsWhatRuns() async throws {
+        let script = Replay(thenStatus: 401)
+        let server = StubServer { try script.answer($0) }
+        let store = MemoryMacCommandStore(Fixture.record(server.client))
+        try await withHost(store: store, runner: MacCommandRunner()) { host in
+            host.observe(server.client)
+            try #require(await eventually(within: .seconds(3)) { !host.runs.isEmpty && !host.isOn })
+            #expect(try store.load() == nil)
+            try #require(await eventually(within: .seconds(3)) { host.running.isEmpty })
+            #expect(host.runs.map(\.state) == [.stopped])
+            let polls = server.requests.filter { $0.path.hasSuffix("/work") }.count
+            try await Task.sleep(for: .milliseconds(1500))
+            #expect(server.requests.filter { $0.path.hasSuffix("/work") }.count == polls)
+        }
+    }
+
     @MainActor
     private final class Runner: MacCommandRunning {
-        func start(_ request: MacCommandGate.Run) throws -> Task<MacCommandResult, any Error> {
+        private let started: () throws -> Task<MacCommandResult, any Error>
+
+        init(_ started: @escaping () throws -> Task<MacCommandResult, any Error> = {
             Issue.record("Unexpected command start.")
             throw Declined.no
-        }
+        }) { self.started = started }
+
+        func start(_ request: MacCommandGate.Run) throws -> Task<MacCommandResult, any Error> { try started() }
 
         func stop(_ id: String) {}
         func stop(instance: String) {}
@@ -187,10 +264,15 @@ struct MacCommandHostTests {
     private final class Replay: @unchecked Sendable {
         private let lock = NSLock()
         private var envelope: MacCommandWork.Envelope?
+        private let thenStatus: Int?
+
+        /// The same request again on each poll, or that status once it was sent.
+        init(thenStatus: Int? = nil) { self.thenStatus = thenStatus }
 
         func answer(_ request: StubServer.Request) throws -> StubServer.Response {
             guard request.path.hasSuffix("/work") else { return .json(200, #"{"ok":true}"#) }
             return try lock.withLock {
+                if envelope != nil, let thenStatus { return .json(thenStatus, "{}") }
                 if envelope == nil {
                     let nonce = try #require(request.query("nonce"))
                     envelope = try Fixture.run(nonce: nonce, changes: ["command": "exec /bin/sleep 20", "timeout": 15])

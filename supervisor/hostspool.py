@@ -132,9 +132,16 @@ class Spool:
             self.sweep(path, now)
             return self.live_in(path, now)
 
-    def work(self, host: str, wait: int, note: dict | None = None, *, on_linked=None) -> dict | None:
+    def supersede(self, host: str) -> None:
+        """No call of this host that waits now takes anything more (calls with `turn`)."""
+        with self.locked() as path:
+            if row := self.read(file := self.host_path(path, host)):
+                self.write(file, {**row, "turn": ""})
+
+    def work(self, host: str, wait: int, note: dict | None = None, *, on_linked=None, turn: str = "") -> dict | None:
         """The next request for this host, waiting up to `wait` seconds. `note` is stored on its row (what it says of
-        itself on each call)."""
+        itself on each call). `turn`: this call's own name. Only the host's latest call then takes a request: one it gave
+        up still waits here, and would take it for nobody."""
         host = self.check_host(host)
         deadline = time.monotonic() + wait
         with self.locked() as path:
@@ -144,16 +151,18 @@ class Spool:
             row = self.read(file)
             if not row:   # swept while the Mac slept or the server was down: an empty answer would leave it unlinked for good
                 raise Conflict(f"This {self.noun} is not linked. Send its link again.")
-            self.write(file, {**row, **(note or {}), "seen": now})
+            self.write(file, {**row, **(note or {}), "seen": now} | ({"turn": turn} if turn else {}))
             if on_linked is not None:
                 on_linked(host)
         while True:
             with self.watch() as changed:
                 with self.locked() as path:
                     now = time.time()
+                    if turn and self.read(self.host_path(path, host)).get("turn") != turn:
+                        return None
                     for file in sorted(path.glob("request-*.json")):
                         row = self.read(file)
-                        if row["host"] == host and now < row["expires"]:
+                        if row["host"] == host and now < row.get("take_by", row["expires"]):
                             request = row["request"]
                             file.rename(path / f"work-{request['id']}.json")
                             # It now works on this, and calls again only after.
@@ -195,7 +204,8 @@ class Spool:
                     id = secrets.token_hex(16)
                     pending[host] = id
                     self.write(path / f"request-{id}.json",
-                               {"host": host, "expires": time.time() + left, "request": {"id": id, "op": op, "args": args}})
+                               {"host": host, "expires": time.time() + left, "request": {"id": id, "op": op, "args": args}}
+                               | ({} if take_by is None else {"take_by": take_by}))
             waiting = dict(pending)
             while waiting:
                 with self.watch() as changed:

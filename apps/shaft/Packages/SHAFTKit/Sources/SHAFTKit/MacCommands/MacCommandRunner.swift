@@ -35,7 +35,8 @@ final class MacCommandRunner: MacCommandRunning {
 
     func shutDown() {
         for child in children.values { child.stop() }
-        ending = Array(children.values)
+        // Turned off a moment before quitting: those of then are still waited for.
+        ending = ending.filter { !$0.isCleanedUp } + children.values
         children.removeAll()
     }
 
@@ -126,6 +127,8 @@ private final class MacCommandChild: @unchecked Sendable {
             if let result { continuation.resume(with: result) }
         }
     }
+
+    var isCleanedUp: Bool { cleanedUp.wait(timeout: .now()) == .success }
 
     func waitForCleanup(until end: DispatchTime) { _ = cleanedUp.wait(timeout: end) }
 
@@ -390,6 +393,8 @@ private struct ProcessTree {
 
     /// `leaderIsOurs`: the shell was not waited for yet, so nothing else can have its number. Later its session counts
     /// only while a process known to be of it lives: macOS gives no process the number of a session still in use.
+    /// A child that ends by itself between the last look and `kill` leaves an instant in which its number could be
+    /// another's: macOS has no call that signals a process by more than its number.
     mutating func sample(leaderIsOurs: Bool) {
         let processes = ProcessIdentity.snapshot()
         known = known.filter { $0.isCurrent }

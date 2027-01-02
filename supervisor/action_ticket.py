@@ -13,8 +13,10 @@ from . import allowances, outbox
 CARD_HOURS, TICKET_HOURS = 24, 6
 _GAP = re.compile(r"\S[^\S\n]{20,}\S")      # any kind of space: a no-break one pushes as far
 # Letters, marks and symbols that draw nothing: Hangul fillers, the blank Braille cell, joiners, variation selectors (but
-# the one emoji carry, U+FE0F).
+# the one emoji carry, U+FE0F, right after a symbol that has an emoji drawing).
 _BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0e\uffa0\U000e0100-\U000e01ef]")
+# The bases of emoji that are not "other symbols"; a digit, # and * only as a keycap.
+_EMOJI_BASE = "\u203c\u2049\u2139\u2194\u25fb\u25fc\u25fd\u25fe\u2934\u2935\u3030\u303d"
 _FLAGS = re.compile("\U0001f3f4(?:" + "|".join(
     "".join(chr(0xE0000 + ord(c)) for c in flag) for flag in ("gbeng", "gbsct", "gbwls")) + ")\U000e007f")
 
@@ -22,6 +24,13 @@ _FLAGS = re.compile("\U0001f3f4(?:" + "|".join(
 def _hidden_positions(text: str):
     flags = {i for m in _FLAGS.finditer(text) for i in range(m.start() + 1, m.end())}
     for i, c in enumerate(text):
+        if c == "\ufe0f":
+            before = text[i - 1] if i else ""
+            if before and (before in _EMOJI_BASE or unicodedata.category(before) == "So"
+                           or before in "0123456789#*" and text[i + 1:i + 2] == "\u20e3"):
+                continue
+            yield i
+            continue
         if c in "\n\t" or (unicodedata.category(c) not in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp")
                            and not _BLANK.match(c)):
             continue

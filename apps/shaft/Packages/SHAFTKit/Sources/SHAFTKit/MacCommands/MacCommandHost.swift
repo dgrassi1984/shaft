@@ -123,7 +123,7 @@ public final class MacCommandHost {
         macName = configuration.macName()
         history = MacCommandHistory(file: configuration.historyFile)
         do {
-            runs = try Array(history.load().prefix(200))
+            runs = try Self.recent(history.load())
             let interrupted = runs.contains { $0.state == .running }
             configuration.runner.endLeftovers(runs.filter { $0.state == .running }.compactMap(\.process))
             for index in runs.indices where runs[index].state == .running {
@@ -385,7 +385,7 @@ public final class MacCommandHost {
             } catch {
                 guard self.pairing == pairing, !Task.isCancelled, !closed else { return }
                 let failure = APIError.from(error)
-                if failure?.status == 409, record?.pendingOff == nil {
+                if failure?.status == 401 || failure?.status == 409 && record?.pendingOff == nil {
                     turnOffHere(tellServer: false)
                     return
                 }
@@ -431,9 +431,9 @@ public final class MacCommandHost {
         }
         // The current grant, durable history and synchronous spawn share one main actor turn.
         guard request.allowed(by: grants) else { refuse(.notAllowed, "This grant was removed."); return }
-        let run = Run(id: request.id, instance: request.instance, command: request.command,
+        var run = Run(id: request.id, instance: request.instance, command: request.command,
                       input: Self.listed(request.input), mode: request.mode, started: Date(), state: .running)
-        let next = Array(([run] + runs).prefix(200))
+        let next = Self.recent([run] + runs)
         do {
             try history.save(next)
             runs = next
@@ -446,22 +446,24 @@ public final class MacCommandHost {
             let task = try configuration.runner.start(request)
             let job = UUID()
             jobs[request.id] = job
+            run.process = configuration.runner.process(of: request.id)
             activeRuns.insert(run, at: 0)
-            runs[0].process = configuration.runner.process(of: request.id)
+            runs[0] = run
             do { try history.save(runs) } catch { problem = error.localizedDescription }
             Task { [weak self] in
                 let result = await task.result
                 guard let self, self.jobs[request.id] == job else { return }
                 self.jobs.removeValue(forKey: request.id)
-                let answer = self.finish(request.id, result: result)
+                let answer = self.finish(request.id, result: result, started: true)
                 self.send(answer, client: client, pairing: pairing)
             }
         } catch {
-            send(finish(request.id, result: .failure(error)), client: client, pairing: pairing)
+            send(finish(request.id, result: .failure(error), started: false), client: client, pairing: pairing)
         }
     }
 
-    private func finish(_ id: String, result: Result<MacCommandResult, any Error>) -> MacCommandAnswer {
+    private func finish(_ id: String, result: Result<MacCommandResult, any Error>,
+                        started: Bool) -> MacCommandAnswer {
         activeRuns.removeAll { $0.id == id }
         let answer: MacCommandAnswer
         if let index = runs.firstIndex(where: { $0.id == id }) {
@@ -475,7 +477,7 @@ public final class MacCommandHost {
                 }
                 runs[index].exit = result.exit
                 runs[index].seconds = result.seconds
-            case .failure: runs[index].state = .failed
+            case .failure: runs[index].state = started ? .interrupted : .failed
             }
             do { try history.save(runs) } catch { problem = error.localizedDescription }
         }
@@ -483,7 +485,8 @@ public final class MacCommandHost {
         case .success(let result): answer = .init(id: id, result: result)
         case .failure(let error):
             problem = error.localizedDescription
-            answer = .init(id: id, error: .failed, message: error.localizedDescription)
+            // `failed` tells the instance that nothing ran, and it may run it again.
+            answer = .init(id: id, error: started ? .unknown : .failed, message: error.localizedDescription)
         }
         return answer
     }
@@ -620,7 +623,12 @@ public final class MacCommandHost {
                 guard self.pairing == pairing, !Task.isCancelled, self.record?.pendingOff == id else { return }
                 self.deleteRecord()
             } catch {
-                if self.pairing == pairing, !Task.isCancelled { self.problem = error.localizedDescription }
+                guard self.pairing == pairing, !Task.isCancelled else { return }
+                if APIError.from(error)?.status == 401 {    // unpaired: nothing is kept for this Mac there
+                    self.deleteRecord()
+                } else {
+                    self.problem = error.localizedDescription
+                }
             }
         }
         offDelivery = delivery
@@ -654,6 +662,8 @@ public final class MacCommandHost {
         switch failure?.status {
         case 404:
             if let client { serverIsOld(client) }
+        case 401:       // unpaired
+            turnOffHere(tellServer: false)
         case 409:       // `off`: turned off from another device meanwhile
             if failure?.code == "this_mac" { availability = .serverIsHere }
             turnOffHere(tellServer: false)
@@ -675,6 +685,11 @@ public final class MacCommandHost {
         let kept = String(String.UnicodeScalarView(name.unicodeScalars.filter(isPrintable).prefix(60)))
             .trimmingCharacters(in: .whitespaces)
         return kept.isEmpty ? "Mac" : kept
+    }
+
+    /// The list's latest 200, and any older one that still runs: its process is found again through it.
+    static func recent(_ runs: [Run]) -> [Run] {
+        runs.enumerated().filter { $0.offset < 200 || $0.element.state == .running }.map(\.element)
     }
 
     /// The input as the list keeps it: its start, and how much is left out.

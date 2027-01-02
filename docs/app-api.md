@@ -3776,7 +3776,8 @@ routes use the calling device's pairing and require a device paired as `macos` o
   with `{exit, out, err, seconds, stopped}`. `out` and `err` are base64 for stdout and stderr. `seconds` is a number.
   Use the integer exit code and `stopped: ""` on normal exit, or `exit: null` and `stopped: "timeout"`, `"output"`
   or `"operator"` when stopped.
-  For a refusal use `{id, ok: false, error}` with `off`, `not-allowed`, `invalid`, `busy` or `failed`. The server
+  For a refusal use `{id, ok: false, error}` with `off`, `not-allowed`, `invalid`, `busy` or `failed`, which all mean that nothing
+  ran, or with `unknown` once the command has started and how it ended cannot be told. The server
   treats those codes as commands that did not start. It reports an unknown outcome if it loses the answer, gets
   an unrecognized refusal code, or cannot use the run result. A recorded answer returns `{"ok": true}`. A command
   that was running when the grant ended can still be answered.

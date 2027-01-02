@@ -143,7 +143,8 @@ struct MacCommandResult: Encodable, Sendable {
 
 struct MacCommandAnswer: Encodable, Sendable {
     enum Code: String, Encodable, Sendable {
-        case off, notAllowed = "not-allowed", invalid, busy, failed
+        /// Each says that nothing ran, but `unknown`: the command started, and how it ended cannot be told.
+        case off, notAllowed = "not-allowed", invalid, busy, failed, unknown
     }
 
     let id: String

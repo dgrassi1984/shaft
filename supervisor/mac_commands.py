@@ -50,6 +50,8 @@ STOPPED = ("timeout", "output", "operator")
 IOREG = "/usr/sbin/ioreg"
 GONE = ("the Mac stopped answering while this was going on: the command may have run there, so check before you run it "
         "again")
+LOST = ("that Mac started the command and could not follow it to its end: it may have run, so check before you run it "
+        "again")
 _ERRORS = {
     "off": "the operator turned commands off on that Mac: nothing was run",
     "not-allowed": "that Mac does not let you do this: nothing was run",
@@ -183,6 +185,7 @@ def turn_on(device: str, name, mac, secret, grants, ident="", held=None) -> dict
                "name": shown, "machine": mac, "secret": secret, "grants": dict(grants),
                "since": was.get("since") or datetime.now().astimezone().isoformat(timespec="seconds")}
         rows[device] = row
+    _SPOOL.supersede(_host(device))     # the app gave up its poll for this
     return row
 
 
@@ -202,6 +205,7 @@ def narrow(device: str, grants) -> dict:
         row["grants"] = _narrower(row["grants"], grants)
         if not row["grants"]:
             del rows[device]
+    _SPOOL.supersede(_host(device))
     return row
 
 
@@ -269,27 +273,22 @@ def _own(device: str) -> dict:
 
 
 def work(device: str, wait: int, nonce) -> dict:
-    """{id, grants, request}: the next request for this device's Mac, signed for this poll, waiting up to `wait` seconds."""
+    """{id, grants, request}: the next request for this device's Mac, signed for this poll, waiting up to `wait` seconds.
+    Only the device's latest poll takes one: the app gives up a poll whenever its permission changes."""
     if not isinstance(nonce, str) or not HEX64.fullmatch(nonce):
         raise Refused("nonce is 64 lowercase hexadecimal digits")
-    deadline = time.monotonic() + wait
     _own(device)
     host, request = _host(device), None
-    while request is None:
-        left = max(0, round(deadline - time.monotonic()))
-        try:
-            taken = _SPOOL.work(host, left)
-        except Conflict:            # its first poll, or the first after a sleep
-            _SPOOL.link(host, {})
-            taken = _SPOOL.work(host, left)
-        if taken and taken["op"] == "wake":
-            _refuse(host, taken["id"], "off")
-        row = _own(device)      # read again: it may have changed while this waited
-        if taken is None:
-            break
+    try:
+        taken = _SPOOL.work(host, wait, turn=nonce)
+    except Conflict:            # its first poll, or the first after a sleep
+        _SPOOL.link(host, {})
+        taken = _SPOOL.work(host, wait, turn=nonce)
+    if taken and taken["op"] == "wake":
+        _refuse(host, taken["id"], "off")
+    row = _own(device)          # read again: it may have changed while this waited
+    if taken and taken["op"] == "run":
         args = taken["args"]
-        if taken["op"] == "wake":       # turned on again since
-            continue
         if args["epoch"] != row["epoch"] or args["instance"] not in row["grants"] \
                 or args["how"] == "free" and row["grants"][args["instance"]] != "free":
             _refuse(host, taken["id"], "not-allowed")
@@ -346,7 +345,7 @@ def execute(name: str, mac: dict, how: str, command: str, text: str, timeout: in
     if not said.get("ok"):
         if said.get("error") in _ERRORS:
             raise Refused(_ERRORS[said["error"]])
-        raise Unknown(GONE)
+        raise Unknown(LOST if said.get("error") == "unknown" else GONE)
     r = said["result"]
     out, err, code, stopped = _blob(r.get("out")), _blob(r.get("err")), r.get("exit"), r.get("stopped") or ""
     seconds = r.get("seconds")

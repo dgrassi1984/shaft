@@ -572,7 +572,8 @@ class CardTest(SSHCase):
     def test_a_card_hides_nothing(self):
         self.add("ask")
         for command in ("ls\u202e x", "ls\x1b[8m", "ls\r", "ls " + " " * 40 + "; rm x", "ls\u200b",
-                        "ls " + "\u00a0" * 40 + "; rm x", "ls " + "\u2003" * 40 + "; rm x", "ls \u2800; rm x", "ls \u3164"):
+                        "ls " + "\u00a0" * 40 + "; rm x", "ls " + "\u2003" * 40 + "; rm x", "ls \u2800; rm x", "ls \u3164",
+                        "rm a\ufe0f"):
             with self.subTest(command=command):
                 self.refused("ssh_run", "does not show|long gap", host="Example box", command=command)
         self.refused("ssh_run", "too long for one card", host="Example box", command="cat", input="line\n" * 3000)
