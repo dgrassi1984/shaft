@@ -819,12 +819,15 @@ def _publish(name: str, root: Path, job: dict, begun: dict[str, str] = {}) -> li
     # the target may have that text already, and then what was published last is not there any more
     unsure = dict(e["publishing"]) if isinstance(e.get("publishing"), dict) else {}
     from . import archive, doc_lead, docs
-    stood = dict(e["standing"]) if isinstance(e.get("standing"), dict) else {}        # {target: the file there before them}
+    unsure = {t: d for t, d in unsure.items() if t in job["publishes"]}
+    # {target: {digest: the file that was there just before it}}: while it still is, that text never got there
+    stood = {t: dict(m) for t, m in (e.get("standing") or {}).items() if t in unsure}
     now, done, problems = {}, [], []
 
     def doubts() -> dict:
         left = {t: d for t, d in unsure.items() if d}
-        return {"publishing": left or None, "standing": {t: m for t, m in stood.items() if t in left and m} or None}
+        return {"publishing": left or None, "standing": {t: {d: stood[t][d] for d in left[t] if d in stood[t]}
+                                                         for t in left if t in stood} or None}
 
     def said(target: str) -> None:                               # at once: the next one may take long, or be killed
         unsure.pop(target, None)
@@ -846,8 +849,10 @@ def _publish(name: str, root: Path, job: dict, begun: dict[str, str] = {}) -> li
         digest = hashlib.sha256(data).hexdigest()
         # A run that was killed may have put this very text there. What stands there now is neither that, nor the file that
         # stood there before it: someone changed it since, and this text was published
+        was = stood.get(target, {}).get(digest)
         if last.get(target) != digest and digest in unsure.get(target, []) and _document(target) not in doc_lead.leading(name) \
-                and (stands := _stands(root, target)) not in unsure[target] and _standing(root, target) != stood.get(target):
+                and (stands := _stands(root, target)) not in unsure[target] \
+                and (now_there := _standing(root, target)) != was and (was, now_there) != ("", "none"):
             if stands:
                 now[target] = digest
                 said(target)
@@ -857,12 +862,12 @@ def _publish(name: str, root: Path, job: dict, begun: dict[str, str] = {}) -> li
         if last.get(target) == digest and not (target in unsure and (_document(target) in doc_lead.leading(name)
                                                                      or (stands := _stands(root, target)) in unsure[target])):
             if target in unsure and stands:                      # someone changed it since: what it has from now on is theirs
-                del unsure[target]
+                said(target)
             _leads(doc_lead.job_over, name, target, plugin)
             continue
-        held, before = unsure.get(target, []), stood.get(target)
+        held, before = unsure.get(target, []), stood.get(target, {})
         try:
-            stood[target] = _standing(root, target)
+            stood[target] = {**before, digest: _standing(root, target)}
             unsure[target] = [*(d for d in held if d != digest), digest][-20:]
             _update(name, plugin, publishing=unsure, standing=stood)
             _put_document(name, root, target, data, plugin, last.get(target, ""), begun.get(target, ""))

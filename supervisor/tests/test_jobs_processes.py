@@ -258,6 +258,39 @@ class PublishedTest(JobCase):
                     self.run_with("C")
                     self.assertEqual(self.file.read_text(), "C")
 
+    def killed_at(self, text, *, written):
+        self.next.write_text(text)
+        update = jobs._update
+
+        def killed(*a, **k):
+            if k.get("published"):
+                raise KeyboardInterrupt
+            return update(*a, **k)
+        at = mock.patch.object(jobs, "_update", killed) if written else mock.patch.object(jobs, "_put_document", side_effect=KeyboardInterrupt)
+        with at, self.assertRaises(KeyboardInterrupt):
+            jobs.run("wisp", "report")
+
+    def test_two_kills_with_two_texts(self):
+        """Bug guarded: what stood before the second text passed for what stood before the first, and the edit was lost."""
+        for then, want in (("B", "by hand"), ("C", "C"), ("A", "by hand")):
+            with self.subTest(then=then):
+                self.run_with("A")
+                self.killed_at("B", written=True)
+                self.file.write_text("by hand")
+                self.killed_at("C", written=False)
+                self.run_with(then)
+                self.assertEqual(self.file.read_text(), want)
+                self.assertEqual([jobs.entry("wisp", "report").get(k) for k in ("publishing", "standing")], [None, None])
+                self.run_with("D")
+
+    def test_a_folder_in_the_way_when_it_was_killed(self):
+        """Bug guarded: once the folder was gone the text passed for published, and never was."""
+        self.file.mkdir()
+        self.killed_at("B", written=False)
+        self.file.rmdir()
+        self.run_with("B")
+        self.assertEqual(self.file.read_text(), "B")
+
     def test_a_kill_at_the_second_file_costs_no_edit_of_the_first(self):
         """Bug guarded: what was known of the first was said only after the last, so a second kill lost it again."""
         self.plugin("report", """

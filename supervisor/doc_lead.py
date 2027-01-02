@@ -822,8 +822,7 @@ def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str,
                            {x: words for x, words in _words(text).items() if x in come}, until) if took else set()
             added -= {x for x in went if not b[x]}
             moved, _ = _order(before, text)
-            placed = placed - moved if took else placed | (b.keys() if lost else moved) if theirs else placed
-            placed &= b.keys()
+            placed = placed - moved - come if took else placed | (b.keys() if lost else moved) if theirs else placed
             if theirs:                                           # one that is there may have been away in a version that is missing
                 added |= b.keys() if lost else come & set(row["accepted"]) if took else come
             gone = {x: (left, set() if x in more else words) for x, (k, words) in gone.items()
@@ -834,7 +833,8 @@ def _yours(name: str, gen: str, rel: str, one: dict, rows: list[dict], now: str,
             before, last, lost = text, row, False
         a, b = _lines(now), _lines(new)
         come = {x: words for x, words in _words(new).items() if b[x] > a[x]}
-        return "yours" if placed & _order(now, new)[1] or any(b[x] < a[x] for x in added & a.keys()) or come and (blind or lost) \
+        # A moved line that is not there now would be back where nobody can say it was put
+        return "yours" if placed & (_order(now, new)[1] | {x for x in come if not a[x]}) or any(b[x] < a[x] for x in added & a.keys()) or come and (blind or lost) \
             or come.keys() & gone.keys() or _within({x: words for x, (_, words) in gone.items() if words}, come, until) else ""
     except docs.TooMuch:
         return "costly"                                          # the next time goes on from here

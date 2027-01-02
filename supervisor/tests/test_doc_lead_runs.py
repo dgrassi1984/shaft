@@ -78,6 +78,10 @@ class JobTest(Led, JobCase):
         self.assertEqual((self.now()[0], self.waiting()), (theirs + "\nfour\n", [TEXT + "\nfour\n"]))
         [one] = doc_lead.proposals("wisp")
         self.assertEqual(one["reason"], "yours")
+        # Bug guarded: taken out first, it was put back at its old place
+        run("one\n\ntwo\n\nfour\n")
+        run(TEXT + "\nfour\n")
+        self.assertEqual((self.now()[0], self.waiting()), ("one\n\ntwo\n\nfour\n", [TEXT + "\nfour\n"]))
 
     def test_which_lines_changed_places(self):
         order = lambda a, b: tuple("".join(sorted(x for x in set(a) if doc_lead._key(x) in found))
