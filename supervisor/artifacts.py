@@ -1433,36 +1433,36 @@ def _read_widget(fd: int) -> tuple[dict | None, float | None, str]:
         return None, mtime, str(e)
 
 
-_drawn: OrderedDict[tuple[str, str], tuple[str, str, float, dict, bool]] = OrderedDict()   # by (instance, slug)
+_drawn: OrderedDict[tuple[str, str], tuple[str, str, float, dict]] = OrderedDict()   # by (instance, slug)
 _drawn_lock = threading.Lock()
 DRAWN_COUNT = 32
 DRAWN_S = 25 * 60                         # less than a widget's 30 minutes: a page may say "today"
 
 
-def _draw_widget(name: str, s: str, version: str) -> tuple[dict, bool]:
-    """What the page shows, as a summary, and whether it is the page's own (SHAFT.widget). Read again only when the
-    page or its saved state changed, or after DRAWN_S. Raise page_draw.NotDrawn."""
+def _draw_widget(name: str, s: str, version: str) -> dict:
+    """What the page shows, as a summary: its own (SHAFT.widget) when it gives one. Read again only when the page or its
+    saved state changed, or after DRAWN_S. Raise page_draw.NotDrawn."""
     from . import page_draw
     kept = state(name, s)
     rev = state_digest(kept)
     with _drawn_lock:
         hit = _drawn.get((name, s))
     if hit and hit[:2] == (version, rev) and time.monotonic() - hit[2] < DRAWN_S:
-        return hit[3], hit[4]
+        return hit[3]
     shown = page(name, s)
     found = page_draw.read(shown["html"], kept)
-    summary, own = None, False
+    summary = None
     if found.get("published") is not None:
         with contextlib.suppress(Invalid):
-            summary, own = _widget_summary(found["published"]), True
+            summary = _widget_summary(found["published"])
     if summary is None:
         summary = _checked_summary({"items": found["items"]} if found.get("items") else {"text": found.get("text", "")})
     with _drawn_lock:
-        _drawn[(name, s)] = (shown["version"], rev, time.monotonic(), summary, own)
+        _drawn[(name, s)] = (shown["version"], rev, time.monotonic(), summary)
         _drawn.move_to_end((name, s))
         while len(_drawn) > DRAWN_COUNT:
             _drawn.popitem(last=False)
-    return summary, own
+    return summary
 
 
 def widget_reads(name: str, s: str) -> bool:
@@ -1473,10 +1473,10 @@ def widget_reads(name: str, s: str) -> bool:
 
 def widget(name: str, s: str, found: dict) -> tuple[dict, float | None, str, str]:
     """What the iPhone widget shows of the artifact `found` (`summary`): the summary, its time, a problem, and when there
-    is nothing to show the reason (app API §10.8.1b). The published summary comes first. An index.html page without one,
-    or changed since it was published, is read as it shows itself (page_draw.py): one left from before the change would
-    be wrong, but only what the page itself publishes takes its place. Raise page_draw.NotDrawn when the page has no
-    other summary and could not be read."""
+    is nothing to show the reason (app API §10.8.1b). An index.html page without a published summary,
+    or changed since it was published, is read as it shows itself (page_draw.py): a list from before the change must not
+    pass for the current one. Raise page_draw.NotDrawn when it could not be read: the app then keeps what it had, with
+    its time. Without a browser on the Mac the published summary stays, whatever its age."""
     from . import docs, page_draw, web_md
     source = found.get("source")
     try:
@@ -1499,15 +1499,9 @@ def widget(name: str, s: str, found: dict) -> tuple[dict, float | None, str, str
     reason = ""
     if source == PAGE and (summary is None or mtime < changed):
         try:
-            drawn, own = _draw_widget(name, s, found["version"])
+            summary, mtime = _draw_widget(name, s, found["version"]), changed
         except page_draw.NoBrowser:
             reason = "no_browser"
-        except (page_draw.NotDrawn, Refused):
-            if summary is None:
-                raise
-        else:
-            if own or summary is None:
-                summary, mtime = drawn, changed
     summary = summary or {}
     if problem or summary.get("text") or "items" in summary:
         return summary, mtime, problem, ""

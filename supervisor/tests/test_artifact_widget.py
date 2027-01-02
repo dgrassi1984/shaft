@@ -75,23 +75,25 @@ class WidgetTest(test_app_api.AppTest):
         self.assertEqual(self.get(self.endpoint + "?path=shop.md")["reason"], "empty")
 
     @mock.patch.object(page_draw, "read", side_effect=page_draw.NotDrawn("the page took too long"))
-    def test_failed_draw_returns_503_or_keeps_the_published_summary(self, read):
+    def test_failed_draw_is_503_also_over_an_older_summary(self, read):
         self.error(self.api(self.widget_url), 503, "not_drawn")
         self.assertEqual(self.publish({"text": "Shopping"}).status, 200)
         older = self.index.stat().st_mtime - 60
         os.utime(self.file, (older, older))
-        self.assertEqual(self.get(self.widget_url)["text"], "Shopping")
+        self.error(self.api(self.widget_url), 503, "not_drawn")      # never the old list as if it were current
         self.assertEqual(read.call_count, 2)
+        read.side_effect = page_draw.NoBrowser("no shared Chromium")
+        self.assertEqual(self.get(self.widget_url)["text"], "Shopping")
 
     @mock.patch.object(page_draw, "read")
-    def test_changed_page_replaces_old_summary_only_with_its_own_publication(self, read):
+    def test_a_page_changed_after_its_summary_is_read_again(self, read):
         self.file.write_text('{"text":"Shopping"}')
         before = self.file.stat()
         self.index.write_text("<title>Wishlist</title><p>Milk</p>")
         newer = before.st_mtime + 60
         os.utime(self.index, (newer, newer))
         read.return_value = {"text": "Milk"}
-        self.assertEqual(self.get(self.widget_url)["text"], "Shopping")
+        self.assertEqual(self.get(self.widget_url)["text"], "Milk")
         read.assert_called_once()
         self.index.write_text("<title>Wishlist</title><p>Bread</p>")
         os.utime(self.index, (newer + 60, newer + 60))

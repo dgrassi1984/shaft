@@ -115,6 +115,14 @@ class PageDrawTest(unittest.TestCase):
         self.assertEqual(json.loads(found["published"]), {"text": "Shopping"})
         self.assertFalse((self.folder / "widget.json").exists())
 
+    def test_a_page_read_sends_and_keeps_nothing(self):
+        found = self.draw("""<p id="said"></p><script>(async () => {
+            await SHAFT.state.set('checked', 'Milk');
+            try { await SHAFT.propose('Buy milk'); said.textContent = 'sent'; } catch (e) { said.textContent = 'refused'; }
+        })();</script>""")
+        self.assertEqual(found["text"], "refused")
+        self.assertEqual([p.name for p in self.folder.iterdir()], ["index.html"])
+
     def test_alert_does_not_block_the_page(self):
         found = self.draw('<script>alert("Shopping");</script><p>Milk</p>')
         self.assertEqual(found["text"], "Milk")

@@ -2345,8 +2345,8 @@ page, `updated` is the later modification time of the page and its saved state.
 to be read and shared headless Chromium is missing, and `"no_summary"` for a deck or Word artifact without a
 widget file. It is `""` when there is summary content or a `problem`.
 A deleted or missing selection gives `404 gone`. An older server gives `404 not_found` for the unknown route.
-Bad parameters give `400 bad_request`. If a page could not be drawn this time and there is no published summary
-to fall back to, the server gives `503 not_drawn`.
+Bad parameters give `400 bad_request`. If a page had to be drawn and could not be this time,
+the server gives `503 not_drawn`. The app then shows what it had before, dimmed, with its time.
 
 A page publishes with `await SHAFT.widget({text: "Shopping", items: [{text: "Milk", done: false}]})`.
 The promise uses the existing state `set` operation with the reserved key `shaft.widget`. It writes
@@ -2363,11 +2363,11 @@ disk gives a `problem` and no summary text or items.
 For `index.html`, the server reads the assembled page if `widget.json` is absent or older than the page or its
 saved state. It runs the page in shared headless Chromium (`shaft browser install`) in a temporary sandbox with
 no network. The page sees a copy of its saved state. Writes made during this read are discarded. The server
-uses a valid `SHAFT.widget` publication first. Otherwise, when there is no widget file, it looks for visible
+uses a valid `SHAFT.widget` publication first. Otherwise it looks for visible
 checklist or table rows, stacked checkbox labels, or a list with struck-through items. If there are no such
 items, it uses the page's text. The derived summary takes up to 500 items of 200 characters each or 300
-characters of text. A stale widget file stays in use unless the page publishes a valid replacement during the
-read. The replacement is used for the response. The file stays as it was.
+characters of text. What it reads takes the place of a stale widget file in the response. The file stays as it
+was. Without the shared browser a stale widget file is still used.
 
 The server allows 7 seconds for a draw, including waiting for the browser's turn. A successful read can be
 reused for up to 25 minutes while the page version and saved state stay the same.
