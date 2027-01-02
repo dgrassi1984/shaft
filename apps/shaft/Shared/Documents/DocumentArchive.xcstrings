@@ -2871,12 +2871,12 @@
         }
       }
     },
-    "Its name has accents or symbols, or it is too many folders deep. Once the instance renames or moves it, it enters by itself.": {
+    "Its name has symbols such as an apostrophe or brackets, or it is too many folders deep. Once the instance renames or moves it, it enters by itself.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Il nome ha accenti o simboli, oppure è dentro troppe cartelle. Quando l’istanza lo rinomina o lo sposta, entra da solo."
+            "value": "Il nome ha simboli come apostrofi o parentesi, oppure è dentro troppe cartelle. Quando l’istanza lo rinomina o lo sposta, entra da solo."
           }
         }
       }

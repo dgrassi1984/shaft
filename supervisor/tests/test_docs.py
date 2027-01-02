@@ -53,7 +53,7 @@ class DocsTest(unittest.TestCase):
 
     def test_paths_that_leave_the_folder_or_are_not_markdown_are_refused(self):
         for bad in ("../x.md", "a/../../x.md", "/etc/x.md", "x.txt", ".hidden.md", "a//b.md", "", "notes.md/..",
-                    "a/b/c/d/e.md"):
+                    "a/b/c/d/e/f/g/h/i.md"):
             with self.assertRaises(docs.Refused, msg=bad):
                 docs.write("wisp", bad, "x", "none")
         self.assertEqual(list(self.outside.iterdir()), [])

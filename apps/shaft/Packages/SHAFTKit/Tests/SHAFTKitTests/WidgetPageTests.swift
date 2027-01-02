@@ -63,9 +63,14 @@ struct WidgetPageTests {
         #expect(WidgetPageContent.notPaired.link(for: Self.artifact) == nil)
     }
 
+    @Test(arguments: ["Attività/Perché.md", "Attivita\u{300}/Perche\u{301}.md", "計画.md", "a/b/c/d/e/f/g/h.md"])
+    func aDocumentMayBeNamedInAnyAlphabet(_ path: String) {
+        #expect(WidgetPageRef(id: "wisp/doc:\(path)")?.target == .document(path: path))
+    }
+
     @Test(arguments: ["", "wisp", "/checklist", "wisp/", "Wisp/checklist", "_wisp/checklist", "wisp/-item",
                       "wisp/Checklist", "wisp/one/two", "wisp/doc:", "wisp/doc:/a.md",
-                      "wisp/doc:../a.md", "wisp/doc:Lists/../a.md", "wisp/doc:Lists//a.md"])
+                      "wisp/doc:../a.md", "wisp/doc:Lists/../a.md", "wisp/doc:Lists//a.md", "wisp/doc:a/b/c/d/e/f/g/h/i.md", "wisp/doc:\u{301}a.md"])
     func malformedRefsAreRejected(_ id: String) {
         #expect(WidgetPageRef(id: id) == nil)
     }

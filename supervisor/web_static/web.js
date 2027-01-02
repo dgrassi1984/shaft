@@ -1027,7 +1027,7 @@
           else document.querySelector(form.dataset.addRow).appendChild(next);
         }
       }
-      if (r.ok && form.dataset.after === "doc-saved") docSaved(form, r.headers.get("X-Doc"), typed, now);
+      if (r.ok && form.dataset.after === "doc-saved") docSaved(form, decodeURIComponent(r.headers.get("X-Doc")), typed, now);
       if (r.ok && form.dataset.after === "doc-deleted") {   // back to the folder it was in
         if (document.getElementById("docs")?.dataset.docPopout) {
           const view = form.closest(".docview");
@@ -1036,7 +1036,7 @@
           refreshDocs();
         } else docsList(form.querySelector("input[name=path]").value.split("/").slice(0, -1).join("/"));
       }
-      if (r.ok && form.dataset.after === "doc-restored") showDocHistory("", r.headers.get("X-Doc"));
+      if (r.ok && form.dataset.after === "doc-restored") showDocHistory("", decodeURIComponent(r.headers.get("X-Doc")));
       if (r.ok && form.dataset.after === "artifact-deleted") artifactDeleted(form);
       if (r.ok && form.dataset.after === "comment-saved") commentSaved(r, form.closest("[data-art-comment]")?.dataset.doc);
       if (r.ok && mid && mid.value === sentMid) mid.value = "";               // sent: the next message gets an id of its own

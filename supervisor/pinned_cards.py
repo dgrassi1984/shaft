@@ -52,13 +52,15 @@ def _content(title, body, open):
 
 
 def _pin_content(name, title, body, open, reopen, *, root=None):
+    from . import artifacts, docs
+    if isinstance(open, str):
+        open = docs.nfc(open)
     content = _content(title, body, open)
     if type(reopen) is not bool:
         raise Refused("reopen must be true or false")
     if not open:
         return content
 
-    from . import artifacts, docs
     try:
         if open.startswith(artifacts.DIR + "/"):
             slug = open.removeprefix(artifacts.DIR + "/")
@@ -67,7 +69,7 @@ def _pin_content(name, title, body, open, reopen, *, root=None):
             flags, is_expected = os.O_DIRECTORY, stat.S_ISDIR
         elif open.startswith(docs.DIR + "/"):
             rel = docs._rel(open)
-            if docs.nfc(open) != f"{docs.DIR}/{rel}":
+            if open != f"{docs.DIR}/{rel}":
                 raise ValueError()
             flags, is_expected = os.O_NONBLOCK, stat.S_ISREG
         else:

@@ -25,7 +25,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import metrics, outcomes, use_regrade
+from . import docs, metrics, outcomes, use_regrade
 from .core import jsonl_lines
 
 CHECKPOINTS = (7, 30)                                    # days after the cycle
@@ -59,6 +59,7 @@ def rows(name: str, sup: Path | None = None) -> dict[str, dict[int, dict]]:
 def _paths(value, found: set[str]) -> None:
     """Every path a call's arguments name: a whole argument (it may hold spaces) or a token inside a longer text."""
     if isinstance(value, str):
+        value = docs.nfc(value)
         if len(value) < 300 and "\n" not in value:
             found.add(use_regrade._clean(value))
         found.update(use_regrade._clean(m) for m in TOKEN.findall(value))

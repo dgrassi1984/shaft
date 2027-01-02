@@ -1739,7 +1739,7 @@ def _save_doc(name: str, login: str, form: dict) -> Response:
                                                     'the box: Save again to replace it with yours, or Cancel to take '
                                                     'its version.</p><pre class="diff">{x}</pre>', x=e.diff) if e.diff else ""),
                      {"X-Doc-Sha": e.sha} if e.diff else {})
-    return _html(200, web_pages.h("<p>{t}</p>", t=said), {"X-Doc": rel, "X-Doc-Sha": new_sha})
+    return _html(200, web_pages.h("<p>{t}</p>", t=said), {"X-Doc": urllib.parse.quote(rel, safe="/ "), "X-Doc-Sha": new_sha})
 
 
 def _document_action(name: str, login: str, action: str, form: dict) -> Response:
@@ -1754,7 +1754,7 @@ def _document_action(name: str, login: str, action: str, form: dict) -> Response
             except ValueError:
                 raise docs.Refused("Invalid version number") from None
             said, rel, sha = restore_doc(name, login, {**form, "id": vid})
-            return _html(200, web_pages.h("<p>{t}</p>", t=said), {"X-Doc": rel, "X-Doc-Sha": sha})
+            return _html(200, web_pages.h("<p>{t}</p>", t=said), {"X-Doc": urllib.parse.quote(rel, safe="/ "), "X-Doc-Sha": sha})
         try:
             items = json.loads(form.get("items", ""))
         except ValueError:

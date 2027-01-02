@@ -95,7 +95,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/doc_lead.py` | `Unsettled`, `Changed`, `Damaged`, `Writer`, `NotTaken` | `steady`, `leading`, `head`, `put_in_place`, `keep_unknown`, `writer`, `writing`, `job_begins`, `job_over`, `publish`, `contribute`, `deciding`, `propose`, `proposals`, `adopt`, `waiting`, `states`, `place`, `proposal_text`, `accept`, `taken`, `seen`, `discard`, `lead`, `release`, `released`, `write`, `remove`, `end_all`, `ended`, `purged`, `given_up`, `forget`, `sweep` |
 | `supervisor/doc_search.py` | — | `forget`, `search` |
 | `supervisor/docexport.py` | `ConversionError` | `docx` |
-| `supervisor/docs.py` | `Refused`, `Missing`, `TooMuch` | `folder`, `sha`, `in_time`, `changes`, `merge3`, `read`, `read_bytes`, `sharing_source`, `raw`, `raw_copy`, `shown_title`, `rename`, `forget_title`, `digest`, `listing`, `misnamed`, `snapshot`, `changed`, `going`, `staying`, `write`, `remove`, `command` |
+| `supervisor/docs.py` | `Refused`, `Missing`, `TooMuch` | `nfc`, `plain`, `folder`, `sha`, `in_time`, `changes`, `merge3`, `read`, `read_bytes`, `sharing_source`, `raw`, `raw_copy`, `shown_title`, `rename`, `forget_title`, `digest`, `listing`, `misnamed`, `snapshot`, `changed`, `going`, `staying`, `write`, `remove`, `command` |
 | `supervisor/docs_card.py` | `Unknown` | `card_text`, `propose`, `of_message`, `apply`, `decline`, `said`, `told`, `shown` |
 | `supervisor/drive_presets.py` | `Missing` | `presets` |
 | `supervisor/drive_proposals.py` | — | `command` |
@@ -274,8 +274,6 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_archive_folder.py` | `FolderArchiveTest` | `tree`, `manifest`, `checksums` |
 | `supervisor/tests/test_archive_intake.py` | `Base`, `FillTest`, `LeaveOutTest`, `NewNameTest`, `RoomTest`, `WhoSeesTest`, `KeptTest`, `CostTest` | — |
 | `supervisor/tests/test_archive_sort.py` | `Base`, `SortTest`, `OperatorTest`, `FailureTest`, `AskTest`, `PaceTest`, `KeptTest` | — |
-| `supervisor/tests/test_archive_sort.py` | `Base`, `SortTest`, `OperatorTest`, `FailureTest`, `AskTest`, `PaceTest`, `KeptTest` | — |
-| `supervisor/tests/test_archive_sort.py` | `Base`, `SortTest`, `OperatorTest`, `FailureTest`, `AskTest`, `PaceTest`, `KeptTest` | — |
 | `supervisor/tests/test_artifact_state.py` | `StateStoreTest`, `BridgeTest`, `StateRouteTest`, `WebStateRouteTest` | — |
 | `supervisor/tests/test_artifact_widget.py` | `WidgetTest`, `WidgetMarkdownTest` | — |
 | `supervisor/tests/test_artifacts.py` | `ArtifactsTest`, `SecuredTest`, `RoutesTest` | — |
@@ -361,6 +359,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_doc_lead_crossings.py` | `CrossingsTest` | — |
 | `supervisor/tests/test_doc_lead_runs.py` | `Led`, `JobTest`, `ReplyTest` | — |
 | `supervisor/tests/test_doc_merge.py` | `DocMergeTest` | — |
+| `supervisor/tests/test_doc_names.py` | `NameTest` | — |
 | `supervisor/tests/test_doc_pins.py` | `DocPinsTest` | — |
 | `supervisor/tests/test_doc_search.py` | `DocSearchTest` | — |
 | `supervisor/tests/test_docexport.py` | `DocxTest`, `DocExportRouteTest`, `GoogleDocsUploadTest` | — |

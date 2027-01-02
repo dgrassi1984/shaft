@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import urllib.parse
+import unicodedata
 import socket
 import shutil
 import tempfile
@@ -1600,6 +1602,14 @@ class DocSaveRouteTest(DocsPanelTest):
         self.assertEqual((r.status, r.headers.get("X-Doc")), (200, "ideas.md"))
         self.assertTrue((self.docs / "ideas.md").is_file())
         self.assertEqual(self.post(path="ideas", text="", sha="none").status, 409)     # exists already
+
+    def test_a_new_document_named_in_any_alphabet(self):
+        for asked in ("Attivita\u0300", "план/計画"):                 # a header holds neither as it is
+            r = self.post(path=asked, text="", sha="none")
+            name = unicodedata.normalize("NFC", asked) + ".md"
+            self.assertEqual((r.status, urllib.parse.unquote(r.headers["X-Doc"])), (200, name))
+            self.assertTrue((self.docs / name).is_file())
+            self.assertEqual(self.post(path=asked, text="", sha="none").status, 409)
 
     def test_a_new_document_in_the_folder_shown_and_in_a_new_subfolder(self):
         r = self.post(path="plan", text="", sha="none", dir="ucg")

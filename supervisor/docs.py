@@ -365,6 +365,7 @@ def _digest(name: str, rel: str, p: Path, st) -> str:
 
 def digest(name: str, rel: str) -> str | None:
     """The version of one listed document, using the listing's digest cache."""
+    rel = nfc(rel)
     if _rel(f"{DIR}/{rel}") != rel:
         raise Refused("invalid document path")
     p = _path(name, rel)
@@ -400,7 +401,7 @@ def misnamed(name: str) -> list[str]:
             _rel(rel.as_posix())
         except Refused:
             if p.is_file() and not any(x.startswith(".") for x in rel.parts) and not any((base / x).is_symlink() for x in (rel, *rel.parents)):
-                found.append(rel.as_posix())
+                found.append(nfc(rel.as_posix()))
     return sorted(found)
 
 

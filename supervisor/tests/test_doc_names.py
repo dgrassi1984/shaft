@@ -5,7 +5,8 @@ from __future__ import annotations
 import os
 import unicodedata
 
-from supervisor import archive, archive_access as aa, archive_intake as intake, doc_comments, doc_favorites, doc_history, docs
+from supervisor import (archive, archive_access as aa, archive_intake as intake, doc_comments, doc_favorites, doc_history, docs, matured,
+                        pinned_cards, web_chat)
 from supervisor.tests import test_archive_intake
 
 ONE = "Attività/Perché è così.md"
@@ -89,6 +90,18 @@ class NameTest(test_archive_intake.Base):
         intake.leave_out("wisp", "folder", "Attività", False)
         self.fill()
         self.assertEqual(set(self.of("wisp")), {ONE})
+
+    def test_an_instance_may_name_it_either_way(self):
+        self.doc("uno\n", TWO)
+        for asked in (ONE, TWO):
+            self.assertEqual(pinned_cards._pin_content("wisp", "Una", "Testo", f"{docs.DIR}/{asked}", False)["open"], f"{docs.DIR}/{ONE}")
+            cards, _ = web_chat._own_cards("wisp", {"docs": [asked], "docs_created": [asked], "artifacts": [], "artifacts_created": []},
+                                           [], [])
+            self.assertEqual(cards, [{"path": ONE, "created": True}])
+            named = set()
+            matured._paths({"cmd": f"cat {docs.DIR}/{asked.split('/')[0]}/x.md", "path": f"{docs.DIR}/{asked}"}, named)
+            self.assertLessEqual({f"{docs.DIR}/{ONE}", f"{docs.DIR}/Attività/x.md"}, named)
+            self.assertEqual(docs.digest("wisp", asked), docs.read("wisp", ONE)[1])
 
     def test_what_may_be_a_name(self):
         for name in ("attività.md", "Ünï 2.md", "план.md", "計画.md", "योजना.md", "a_b-c.md", "a/b/c/d/e/f/g/h.md"):
