@@ -56,9 +56,10 @@ PROTECTED_DIRS = {"notes/drive-proposals": "use propose_drive_amendment during s
 # My records (the mind, beside self/'s own tools): write_file may not drop their lines unless I say replace.
 RECORD_DIRS = ("notes", "memory", "self")
 DOCS_DIR = ("notes", "docs")           # the documents the operator edits too
-# The operator's folders I may read (shaft share <name> <folder>): each seen as shared/<label>/, never written.
+# The operator's folders I may read (shaft share <name> <folder>): each seen as shared/<label>/, written only where the
+# operator lets me (SHAFT_SHARED_WRITE; the sandbox enforces it).
 SHARED = "shared"
-SHARED_READ_ONLY = "read-only: shared/ holds the operator's folders — write what you make from them to notes/"
+SHARED_READ_ONLY = "read-only: the operator lets you read this folder, not change it — write what you make from it to notes/"
 SHARED_NONE = "I have no shared folder now: the operator has not given me one, or has taken it back"
 
 
@@ -77,6 +78,15 @@ def shared_folders(value: str | None) -> dict[str, Path]:
         return {}
     return {str(k): Path(v).resolve() for k, v in data.items() if isinstance(v, str) and v and "/" not in str(k)} \
         if isinstance(data, dict) else {}
+
+
+def writable_folders(value: str | None, shared: dict[str, Path]) -> set[str]:
+    """SHAFT_SHARED_WRITE: a JSON list of the labels of `shared` I may also change; an older supervisor sets none."""
+    try:
+        data = json.loads(value or "[]")
+    except ValueError:
+        return set()
+    return {label for label in data if isinstance(label, str) and label in shared} if isinstance(data, list) else set()
 
 
 def _spec(name: str, description: str, properties: dict, required: list[str] | None = None) -> dict:
@@ -126,14 +136,16 @@ BUILTINS = [
           {"path": S, "offset": {"type": "integer", "description": "start character, default 0"}}, ["path"]),
     _spec("write_file", "Create or overwrite a text file inside my own folder. Use it for notes/, "
           "skills/, plugins/, self/goals.md and my own code. Code changes are tested by the "
-          "supervisor after the run and reverted if tests fail. It replaces the whole file: to add an "
+          "supervisor after the run and reverted if tests fail. It also writes under shared/<folder>/ where the "
+          "operator lets me change files. It replaces the whole file: to add an "
           "entry to a log or record, use append_file. A write that would drop lines of a record in notes/, "
           "memory/ or self/ is refused unless replace is true.",
           {"path": S, "content": S,
            "replace": {"type": "boolean", "description": "true only to replace a notes/, memory/ or self/ record on "
                        "purpose, dropping lines it holds now (default false)"},
            "quote": QUOTE}, ["path", "content"]),
-    _spec("append_file", "Add text to the end of a text file inside my own folder (created if missing) — "
+    _spec("append_file", "Add text to the end of a text file inside my own folder, or under a shared/<folder>/ I may change "
+          "(created if missing) — "
           "the safe way to add a dated entry to a running record such as a notes/ log; nothing already "
           "in the file can be lost.", {"path": S, "content": S, "quote": QUOTE}, ["path", "content"]),
     _spec("list_files", "List files under a directory of my folder (or of shared/, the operator's folders, when I "
@@ -242,6 +254,7 @@ class Toolbox:
     def __init__(self, root: Path, extra: list[dict] | None = None):
         self.root = Path(root).resolve()
         self.shared = shared_folders(os.environ.get("SHAFT_SHARED"))   # label -> the operator's folder
+        self.writable = writable_folders(os.environ.get("SHAFT_SHARED_WRITE"), self.shared)   # labels I may also change
         self.extra = extra or []          # control tools owned by the caller (e.g. finish_cycle)
         # What discovery could not load, with why: shown in the tool list (describe) instead of dropped silently —
         # a malformed manifest or a broker error once left a tool missing with no word of it (2026-10-31).
@@ -438,10 +451,10 @@ class Toolbox:
             # and "No such file" left me checking the same path again and again).
             raise PermissionError(SHARED_NONE)
         if self.shared and parts and parts[0] == SHARED:
-            if for_write:
-                raise PermissionError(SHARED_READ_ONLY)
             if len(parts) == 1 or parts[1] not in self.shared:
                 raise PermissionError(f"{rel!r}: shared/ holds {self._shared_list()} — give shared/<folder>/…")
+            if for_write and parts[1] not in self.writable:
+                raise PermissionError(f"{rel}: {SHARED_READ_ONLY}")
             base = self.shared[parts[1]]
             path = base.joinpath(*parts[2:]).resolve()
             if path != base and base not in path.parents:
@@ -572,7 +585,9 @@ class Toolbox:
         return "Read it with read_file, put your change into the text as it is now, and write it again."
 
     def _is_doc(self, target: Path) -> bool:
-        """A document the operator may edit too (notes/docs/)."""
+        """A file the operator may edit too: a document (notes/docs/), or one in a folder of theirs I may change."""
+        if any(target.is_relative_to(self.shared[label]) for label in self.writable):
+            return True
         return target.is_relative_to(self.root) and target.relative_to(self.root).parts[:2] == DOCS_DIR
 
     @contextlib.contextmanager
@@ -644,7 +659,8 @@ class Toolbox:
         old = target.read_text(errors="replace").splitlines() if target.is_file() else []
         kept = set(content.splitlines())
         gone = [l for l in old if l.strip() and l not in kept]
-        record = target.relative_to(self.root).parts[0] in RECORD_DIRS
+        mine = target.is_relative_to(self.root)      # else in a folder of the operator's (_path)
+        record = mine and target.relative_to(self.root).parts[0] in RECORD_DIRS
         if gone and record and replace is not True and str(replace).lower() != "true":
             # 2026-10-16 03:59: I meant to add an audit entry and wrote it with write_file over my 546 KB trend
             # record; the report after the write said 2,067 lines were gone, but they already were. Refused first.
@@ -661,6 +677,10 @@ class Toolbox:
             older.pop(key, None)
         if not gone:
             return f"wrote {len(content)} chars to {path}"
+        if not mine:     # history() keeps my folder only
+            return (f"wrote {len(content)} chars to {path}: the file now contains exactly what you wrote. {len(gone)} earlier "
+                    f"line(s) are no longer in it, e.g. {gone[0][:120]!r}. No old version of it is kept: if that was not "
+                    "intended, put them back from what you read.")
         # I once rewrote a running record and silently dropped its earlier entries: say what went — and say
         # first that the write is complete ("N lines are gone" alone read as "only N lines were replaced").
         return (f"wrote {len(content)} chars to {path}: the file now contains exactly what you wrote "
@@ -696,11 +716,13 @@ class Toolbox:
         return f"appended {len(content)} chars to {path}"
 
     def _shared_list(self) -> str:
-        return ", ".join(f"{SHARED}/{label}/" for label in self.shared)
+        return ", ".join(f"{SHARED}/{label}/" + (" (I may change it)" if label in self.writable else "")
+                         for label in self.shared)
 
     def _t_list_files(self, path: str = ".") -> str:
         if self.shared and Path(path).parts == (SHARED,):   # the folders themselves: shared/ is no folder of its own
-            return "\n".join(f"{SHARED}/{label}/ (the operator's folder, read-only: list_files {SHARED}/{label})"
+            return "\n".join(f"{SHARED}/{label}/ (the operator's folder, {'which I may change' if label in self.writable else 'read-only'}: "
+                             f"list_files {SHARED}/{label})"
                              for label in self.shared)
         base = self._path(path)
         top, prefix = self.root, ""
@@ -721,7 +743,8 @@ class Toolbox:
             rows += [prefix + (rel / f).as_posix() for f in sorted(files)]
         rows.sort()
         if self.shared and base == self.root:
-            rows.append(f"{SHARED}/ (the operator's folders, read-only: {self._shared_list()}; list_files {SHARED})")
+            rows.append(f"{SHARED}/ (the operator's folders, read-only{' unless marked' if self.writable else ''}: "
+                        f"{self._shared_list()}; list_files {SHARED})")
         return "\n".join(rows[:400]) or "(empty)"
 
     def _t_search_corrections(self, query: str, k: int = 3) -> str:
