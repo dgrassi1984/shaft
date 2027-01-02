@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
 import time
 import unittest
 from unittest import mock
@@ -135,6 +136,21 @@ class JobTest(Led, JobCase):
             time.sleep(0.1)
         else:
             self.fail("the plugin of the killed run is still at work")
+
+    def test_only_the_jobs_own_plugin_is_ended(self):
+        """Bug guarded: the number of a run long over was another process's by then."""
+        other = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+        try:
+            with jobs._slot("run-wisp-report") as mine:
+                mine.write(str(other.pid))
+                mine.flush()
+                jobs._end_left_over("wisp", "report")
+                self.assertIsNone(other.poll())
+            with jobs._slot("run-wisp-report"):                  # and the number goes with the next
+                self.assertEqual((jobs._dir() / "run-wisp-report.lock").read_text(), "")
+        finally:
+            other.kill()
+            other.wait()
 
     def test_what_a_job_starts_ends_with_it(self):
         """Bug guarded: a process that the plugin left behind wrote its file for the next run to publish."""
