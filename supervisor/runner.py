@@ -3079,12 +3079,11 @@ class Turn:
             handoffs = self.broker.handoffs[self.handoffs_seen:] if self.broker else []
             configured = self.broker.config_writes[self.config_seen:] if self.broker else []
             if self.before.get("borrowed"):      # a typed reply made ready in a cycle's place
-                began = alongside.baseline(self.name) or (self.before.get("started") or datetime.now(), self.before.get("marks") or {})
-                if _left_to_cycle(self.name, configured):
-                    # What there is to commit is the cycle's, half done. Should it crash, the next commit looks for
-                    # secrets from where it began.
+                # Whoever commits next looks for secrets from where that cycle began: it may crash now, or have already.
+                if began := alongside.lender(self.name):
                     alongside.leave_unscrubbed(self.name, *began)
-                    return
+                if _left_to_cycle(self.name, configured):
+                    return                       # what there is to commit is the cycle's, half done
             if self.shared:
                 with settling(self.name):
                     _settle_shared(self.name, self, partial(_settle, self.name, self.root, self.kind, self.before,
@@ -3426,16 +3425,19 @@ class Warm:
         finally:
             self.lock.release()
 
-    def close(self, why: str, wait: bool = True) -> bool:
+    def close(self, why: str, wait: bool = True, still=lambda: True) -> bool:
         """End the session: its process, broker, code copy and registration. Never under a reply: with `wait` False a
         session that is replying is left as it is (False); with it, the reply is waited for, a preparation stopped: it
-        is for a session that is over, and one that hangs would hold the reply its caller is about to make."""
+        is for a session that is over, and one that hangs would hold the reply its caller is about to make. `still()`:
+        asked once no reply can take it, whether there is reason to end it yet (False: left as it is)."""
         while not self.lock.acquire(timeout=0.5 if wait else 0):
             if not wait:
                 return False
             if stop := self.stop_preparing:
                 stop()
         try:
+            if not still():
+                return False
             self.closed = True
             self._end_process(why)
         finally:

@@ -963,22 +963,28 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
         self.reply("hello")
         self.assertEqual((s.lent, s.started), (False, 1))
 
-    def test_a_process_a_reply_used_while_memory_was_looked_at_stays(self):
-        """Bug guarded (Codex review): the look takes up to seconds, and the sweep then closed it."""
-        s = mock.Mock(closed=False, started=1, lent=True, typed=False, idle_s=60, last=time.monotonic())
-        s.name, s.alive.return_value, s.access_changed.return_value = self.name, True, False
-
-        def look(gb):
-            s.lent = False
-            return False
-        with mock.patch.object(api, "has_room", side_effect=look), mock.patch.object(api.Handler.voice, "is_open", return_value=True):
-            self.assertIsNone(api.Handler.voice.why_end(s, {self.name}))
+    def test_a_process_a_reply_used_or_wants_while_memory_was_looked_at_stays(self):
+        """Bug guarded (Codex and pre-gate reviews): the look takes up to seconds, and the sweep then closed it: the reply
+        started cold."""
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        with self.cycle():
+            self.typed_prepare()
+        sessions, s = api.Handler.voice, next(iter(api.Handler.voice.sessions.values()))
+        for attr, came, before in (("lent", False, True), ("wanted", 1, 0)):
+            with self.subTest(attr), mock.patch.object(api, "has_room", side_effect=lambda gb: setattr(s, attr, came)):
+                sessions.sweep()
+                self.assertEqual((s.alive(), s.closed), (True, False))
+                setattr(s, attr, before)
+        with mock.patch.object(api, "has_room", return_value=False):
+            sessions.sweep()
+        self.assertFalse(s.alive())
 
     def test_a_preparation_still_going_is_stopped_when_memory_runs_out(self):
         sessions, stop = api.Handler.voice, mock.Mock()
-        for lent, room, stopped in ((True, True, False), (False, False, False), (True, False, True)):
-            going = mock.Mock(lent=lent, stop_preparing=stop, busy=lambda: True)
-            with self.subTest(lent=lent, room=room), mock.patch.object(api, "has_room", return_value=room), \
+        for lent, wanted, room, stopped in ((True, 0, True, False), (False, 0, False, False), (True, 1, False, False),
+                                            (True, 0, False, True)):
+            going = mock.Mock(lent=lent, wanted=wanted, stop_preparing=stop, busy=lambda: True)
+            with self.subTest(lent=lent, wanted=wanted, room=room), mock.patch.object(api, "has_room", return_value=room), \
                     mock.patch.dict(sessions.sessions, {("going", True): going}):
                 sessions.sweep()
                 self.assertEqual(stop.called, stopped)

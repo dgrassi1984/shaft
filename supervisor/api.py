@@ -797,6 +797,7 @@ class VoiceSessions:
     The client can end both at once. Update and delete also reach them through runner.end_warm."""
 
     SWEEP_S = 1.0
+    LENT_SHORT = "made ready beside a cycle, and memory is short"
 
     def __init__(self, is_open=lambda talk_id: True):
         self.lock = threading.Lock()
@@ -849,8 +850,8 @@ class VoiceSessions:
             elif not self._end_quiet((evict.talk_id, True), evict, "making room for another typed reply"):
                 return None
 
-    def _end_quiet(self, key, session, why):
-        if not session.close(why, wait=False):
+    def _end_quiet(self, key, session, why, still=lambda: True):
+        if not session.close(why, wait=False, still=still):
             return False
         with self.lock:
             if self.sessions.get(key) is session:
@@ -887,8 +888,8 @@ class VoiceSessions:
             return "its process ended"
         if s.access_changed():                  # quiet, it would keep a folder no longer shared until the next turn
             return "what its instance may use changed"
-        if s.lent and not has_room(PREPARE_ROOM_GB / 2) and s.lent:      # a reply may have used it while this looked
-            return "made ready beside a cycle, and memory is short"
+        if s.lent and not has_room(PREPARE_ROOM_GB / 2):
+            return self.LENT_SHORT
         idle, quiet = s.idle_s or VOICE_SESSION_IDLE_S, time.monotonic() - s.last
         if s.typed and idle > TYPED_SESSION_TIGHT_S < quiet and (self._used_since(s) or memory_short()):
             idle = TYPED_SESSION_TIGHT_S
@@ -909,11 +910,13 @@ class VoiceSessions:
             return
         names = set(instance_names())
         for key, s in sessions:
-            if s.lent and (stop := s.stop_preparing) and not has_room(PREPARE_ROOM_GB / 2):
+            if s.lent and not s.wanted and (stop := s.stop_preparing) and not has_room(PREPARE_ROOM_GB / 2):
                 stop()                           # its process is ended by the next sweep (why_end)
             if s.busy() or not (why := self.why_end(s, names)):
                 continue
-            self._end_quiet(key, s, f"session over: {why}")
+            # A reply may have used it, or come for it, while memory was looked at: it is that reply's then.
+            still = (lambda s=s: s.lent and not s.wanted) if why == self.LENT_SHORT else (lambda: True)
+            self._end_quiet(key, s, f"session over: {why}", still)
 
     def _sweep_forever(self) -> None:
         """Sweeps while there are sessions; the next get() starts it again. It waits on an Event, never time.sleep: a

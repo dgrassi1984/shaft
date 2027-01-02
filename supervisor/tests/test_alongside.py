@@ -599,6 +599,22 @@ class SettleBesideTest(unittest.TestCase):
                 self.assertEqual(note.read_text(), f"half {borrowed} {cycle}\n")
                 self.assertIsNone(turn.held)
 
+    def test_a_cycle_that_died_while_a_reply_was_made_ready_leaves_no_secret_unlooked_for(self):
+        """Bug guarded (pre-gate review): the preparation's own commit looked only from where the preparation began."""
+        journal = self.root / "memory/journal.md"
+        journal.parent.mkdir(exist_ok=True)
+        journal.write_text("old\n")
+        beside = self.cycle_beside(started=(datetime.now() - timedelta(hours=1)).isoformat(), marks={"memory/journal.md": 4})
+        with journal.open("a") as f:
+            f.write("the value is hunter2-hunter2\n" + "and then a long day of work\n" * 40)
+        turn = runner.Turn("kiln", self.root, "api", shared=True)
+        turn.before, turn.held = {**runner._snapshot(self.root), "borrowed": True}, runner.ExitStack()
+        beside.close()
+        with mock.patch("supervisor.redact.secret_values", return_value={"hunter2-hunter2": "KEY"}):
+            turn.end()
+        self.assertNotIn("hunter2", journal.read_text())
+        self.assertEqual(alongside.unscrubbed("kiln"), [])
+
     def test_secrets_are_looked_for_from_where_the_cycle_began(self):
         """The reply's commit carries what the cycle wrote before the reply started."""
         began = datetime.now() - timedelta(hours=1)

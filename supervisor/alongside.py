@@ -189,7 +189,12 @@ def _told(name: str) -> dict:
 def baseline(name: str) -> tuple[datetime, dict[str, int]] | None:
     """(when it began, the sizes of its append-only mind files then) of a cycle going on beside this process's reply:
     what it wrote since is committed with the reply, so secrets are looked for from there (redact.scrub_mind)."""
-    if not elsewhere(name) or not (told := _told(name)).get("started"):
+    return lender(name) if elsewhere(name) else None
+
+
+def lender(name: str) -> tuple[datetime, dict[str, int]] | None:
+    """The same of the last cycle that lent the instance, ended or crashed since: its marker file still says it."""
+    if not (told := _told(name)).get("started"):
         return None
     return datetime.fromisoformat(told["started"]), told.get("marks") or {}
 
