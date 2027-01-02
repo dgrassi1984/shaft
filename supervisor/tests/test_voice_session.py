@@ -920,6 +920,12 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
             self.assertRegex(runner.busy_with(self.name), "^live since")
         self.assertFalse(self.launched)
 
+    def test_the_settle_of_a_preparation_knows_it_was_one(self):
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        self.typed_prepare()
+        self.assertTrue(wait_for(lambda: self.settled.called))
+        self.assertTrue(self.settled.call_args.args[3]["preparing"])
+
     def test_a_real_reply_that_comes_while_the_cycle_lets_go_has_the_instance(self):
         """Bug guarded (Codex review): the preparation took the lock the reply was waiting for, and started its process."""
         self.code["shaft/talk.py"] += runner.TYPED_PREPARE

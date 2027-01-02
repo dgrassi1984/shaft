@@ -575,6 +575,19 @@ class SettleBesideTest(unittest.TestCase):
             self.assertTrue(runner._settle("kiln", self.root, "api", before, [], [], defer_code=True))
         self.assertNotIn("hunter2", journal.read_text())
 
+    def test_a_preparation_never_has_a_personality_judged(self):
+        """Bug guarded (Codex review): a trait the cycle wrote before it ended went to a judge in the preparation's settle."""
+        from supervisor import metrics
+        traits = self.root / "self/personality.md"
+        traits.parent.mkdir(exist_ok=True)
+        for preparing in (False, True):
+            with self.subTest(preparing=preparing), mock.patch.object(runner, "judge_ok", return_value=True), \
+                    mock.patch.object(metrics, "check_personality") as judged, mock.patch.object(metrics, "write_stats"):
+                before = {**runner._snapshot(self.root), **({"preparing": True} if preparing else {})}
+                traits.write_text(f"## Core\n- calm\n\n## Learned\n- tidy {preparing}\n")
+                self.assertTrue(runner._settle("kiln", self.root, "api", before, [], []))
+                self.assertEqual(judged.called, not preparing)
+
     def test_secrets_are_looked_for_from_where_the_cycle_began(self):
         """The reply's commit carries what the cycle wrote before the reply started."""
         began = datetime.now() - timedelta(hours=1)
