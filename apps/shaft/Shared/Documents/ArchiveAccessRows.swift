@@ -22,7 +22,8 @@ struct ArchiveLevelPicker: View {
     var keepsDocuments = false
     var covers: [ArchiveAccess.Coverage]?
     var everything = false
-    let choose: (ArchiveLevel?) -> Void
+    /// The level, and whether what enters by itself is part of it: only once the operator was asked.
+    let choose: (ArchiveLevel?, Bool) -> Void
 
     @State private var pending: ArchiveLevel?
 
@@ -47,7 +48,7 @@ struct ArchiveLevelPicker: View {
                             : Text("Give access to this section?", tableName: "DocumentArchive"),
                             isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
                             titleVisibility: .visible, presenting: pending) { level in
-            Button { choose(level) } label: { Text("Give Access", tableName: "DocumentArchive") }
+            Button { choose(level, covers != nil) } label: { Text("Give Access", tableName: "DocumentArchive") }
         } message: { next in
             let label = ArchiveLevel.label(next)
             let lines = [
@@ -63,10 +64,10 @@ struct ArchiveLevelPicker: View {
 
     private func select(_ next: ArchiveLevel?) {
         guard pending == nil, next != level else { return }
-        if let next, raisesLevel(next) || (wholeArchive && (!everything || covers == nil)) {
+        if let next, raisesLevel(next) {
             pending = next
         } else {
-            choose(next)
+            choose(next, everything)
         }
     }
 
@@ -131,7 +132,7 @@ struct ArchiveAccessRows: View {
                            instance: instance, wholeArchive: true,
                            keepsDocuments: archive.sections.contains { $0.keeps?.isEmpty == false },
                            covers: archive.covers, everything: archive.everything == true) {
-            setGrant(.archive(section: nil, level: $0, everything: archive.covers != nil))
+            setGrant(.archive(section: nil, level: $0, everything: $1))
         }
         ForEach(archive.sections) { section in
             VStack(alignment: .leading) {
@@ -139,7 +140,7 @@ struct ArchiveAccessRows: View {
                 ArchiveLevelPicker(title: section.title, level: section.level, instance: instance,
                                    section: (section.title, section.documents),
                                    keepsDocuments: keepsDocuments) {
-                    setGrant(.archive(section: section.id, level: $0))
+                    setGrant(.archive(section: section.id, level: $0, everything: $1))
                 }
                 if let all = archive.all, section.private != true || archive.everything == true {
                     archiveWholeAccess(all)

@@ -140,7 +140,7 @@ struct ArchivedDocumentView: View {
             Text("The instance’s file gets the current version. The archive will follow that file again.", tableName: "DocumentArchive")
         }
         .safeAreaBar(edge: .bottom) {
-            if trashedHere {
+            if trashedHere, detail == nil || detail?.document.trashed != nil {
                 ArchiveTrashedBar { change(.untrash) }.disabled(writing)
             } else if let resultMessage {
                 DocumentStatus(text: resultMessage, color: Color.textSecondary)
@@ -440,12 +440,15 @@ struct ArchivedDocumentView: View {
         writing = true
         writeProblem = nil
         resultMessage = nil
-        let undoing = trashedHere && action == .untrash
-        if !undoing { trashedHere = false }
         Task {
-            defer { writing = false }
+            var held = true
+            defer { if held { writing = false } }
             do {
                 _ = try await client.changeArchiveDoc(id, action: action, sha: sha)
+                if action == .trash {                            // the way back is there at once, not after the page is read again
+                    writing = false
+                    held = false
+                }
                 waiting = nil
                 generation += 1
                 trashedHere = action == .trash

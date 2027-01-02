@@ -164,7 +164,7 @@ struct ArchiveIntakeSheet: View {
                                 .foregroundStyle(Color.textSecondary)
                         }
                         Spacer()
-                        if entry.why == .doubt || excluded.contains(entry.path) {
+                        if entry.why == .doubt || entry.why == .leftOut || excluded.contains(entry.path) {
                             letIn(row.instance, kind: .document, path: entry.path)
                         }
                     }

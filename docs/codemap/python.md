@@ -274,6 +274,8 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_archive_folder.py` | `FolderArchiveTest` | `tree`, `manifest`, `checksums` |
 | `supervisor/tests/test_archive_intake.py` | `Base`, `FillTest`, `LeaveOutTest`, `NewNameTest`, `RoomTest`, `WhoSeesTest`, `KeptTest`, `CostTest` | — |
 | `supervisor/tests/test_archive_sort.py` | `Base`, `SortTest`, `OperatorTest`, `FailureTest`, `AskTest`, `PaceTest`, `KeptTest` | — |
+| `supervisor/tests/test_archive_sort.py` | `Base`, `SortTest`, `OperatorTest`, `FailureTest`, `AskTest`, `PaceTest`, `KeptTest` | — |
+| `supervisor/tests/test_archive_sort.py` | `Base`, `SortTest`, `OperatorTest`, `FailureTest`, `AskTest`, `PaceTest`, `KeptTest` | — |
 | `supervisor/tests/test_artifact_state.py` | `StateStoreTest`, `BridgeTest`, `StateRouteTest`, `WebStateRouteTest` | — |
 | `supervisor/tests/test_artifact_widget.py` | `WidgetTest`, `WidgetMarkdownTest` | — |
 | `supervisor/tests/test_artifacts.py` | `ArtifactsTest`, `SecuredTest`, `RoutesTest` | — |
