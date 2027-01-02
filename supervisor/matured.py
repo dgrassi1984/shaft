@@ -33,7 +33,7 @@ STATES = ("idle", "resumed", "delivered", "helped")      # each worth more than 
 FLOOR = {"resumed": 2, "delivered": 2, "helped": 3}      # the judge's scale: 2 = some use, 3 = useful
 OWN = ("own_capability", "own_record")                   # graded under the cap: value_uncapped is their real grade
 DOCS = "notes/docs/"
-TOKEN = re.compile(r"[\w.@+-]+(?:/[\w.@+-]+)+")          # a path inside a shell command, a script or a link
+TOKEN = re.compile(rf"[{docs.LETTERS}.@+-]+(?:/[{docs.LETTERS}.@+-]+)+")          # a path inside a shell command, a script or a link
 DAY = timedelta(days=1)
 
 

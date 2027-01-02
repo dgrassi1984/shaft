@@ -226,7 +226,7 @@ class CommentsTest(unittest.TestCase):
         for bad in ("", "  ", "x" * 20001, None):
             with self.assertRaises(comments.Refused):
                 self.add(text=bad)
-        for bad in ("../x.md", "/x.md", "x.txt", "a/b/c/d/e.md"):
+        for bad in ("../x.md", "/x.md", "x.txt", "a/b/c/d/e/f/g/h/i.md"):
             with self.assertRaises(comments.Refused):
                 self.add(doc=bad)
         for bad in ([], {}, {**anchor, "exact": ""}, {**anchor, "exact": "x" * 2001},

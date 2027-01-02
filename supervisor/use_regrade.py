@@ -24,7 +24,7 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import metrics
+from . import docs, metrics
 from .core import TEMPLATE, UnsafePath, jsonl_lines, safe_read
 
 # The supervisor's folders are read from metrics at each call (metrics.SUP_DIR, metrics.INSTANCES): the records this
@@ -67,7 +67,7 @@ def _at(stamp) -> datetime | None:
 
 
 def _clean(rel: str) -> str:
-    return rel.strip().removeprefix("./")
+    return docs.nfc(rel).strip().removeprefix("./")
 
 
 def _traced(rel: str) -> bool:

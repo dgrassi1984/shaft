@@ -393,6 +393,8 @@ def state() -> dict:
                     why = "left_out"
                 elif d["sha"] == "too-big":
                     why = "big"
+                elif rel.startswith(docs.DIR + "/"):             # its path reads as that of the document one folder up
+                    why, text = "failed", f"it is in a {docs.DIR}/ folder inside {docs.DIR}/: it enters once it is moved out of there"
                 elif told.get(rel, [None])[0] == d["sha"]:
                     why, text = "failed", told[rel][1]
                 if why:

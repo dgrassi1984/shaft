@@ -30,6 +30,9 @@ from .core import TooBig, UnsafePath, _read_upto, config_lock, contained, instan
 DIR = "notes/docs"
 MAX_BYTES = 256 * 1024
 DEPTH = 8                          # folders and file of a document's path
+LETTERS = r"\w\u0300-\u1fff"       # for a regex that finds a path in a text: \w has no vowel signs or accents of their own
+# Letters and marks that show nothing: two names that look the same would be two documents
+UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
 
 
 class Refused(Exception):
@@ -49,7 +52,7 @@ def nfc(text: str) -> str:
 def plain(name: str) -> bool:
     """Whether it may be one part of a document's path: letters of any alphabet, digits, space, . _ -, each letter as nfc()
     has it. No hidden file, no separator."""
-    return name == nfc(name) and name[:1].isalnum() and all(c in " _.-" or unicodedata.category(c)[0] in "LMN" for c in name)
+    return name == nfc(name) and name[:1].isalnum() and not UNSEEN.search(name) and all(c in " _.-" or unicodedata.category(c)[0] in "LMN" for c in name)
 
 
 def _rel(path: str) -> str:
@@ -420,7 +423,7 @@ def _listing(name: str, unreadable=None) -> list[dict]:
     names = display_names.names()
     for p in base.rglob("*.md") if base.is_dir() else []:
         try:
-            rel = _rel(p.relative_to(base).as_posix())
+            rel = _rel(f"{DIR}/{p.relative_to(base).as_posix()}")          # one under another notes/docs/ keeps it
         except Refused:
             continue
         try:

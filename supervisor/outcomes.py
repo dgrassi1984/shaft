@@ -18,9 +18,11 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from .core import jsonl_lines
+from .docs import LETTERS
 from . import core, doc_comments, feedback, metrics, page_message, pushes, reply_links
 
 OUTCOME_WINDOW_H = 48
+NAMED = re.compile(rf"(?<![{LETTERS}/])notes/docs/[{LETTERS} ./-]+?\.md(?![{LETTERS}./-])")
 KINDS = ("followed_up", "edited", "sent", "no_link", "open")
 
 
@@ -131,7 +133,7 @@ def records(name: str, now: datetime | None = None, since: datetime | None = Non
         paths = {att["path"] for att in attached if isinstance(att, dict) and isinstance(att.get("path"), str)} \
             if isinstance(attached, list) else set()
         text = row.get("text")
-        named = set(re.findall(r"(?<![\w/])notes/docs/[\w ./-]+?\.md(?![\w./-])", unicodedata.normalize("NFC", text))) if isinstance(text, str) else set()
+        named = set(NAMED.findall(unicodedata.normalize("NFC", text))) if isinstance(text, str) else set()
         for path in paths:
             marker = "notes/docs/"
             named.add(unicodedata.normalize("NFC", path[path.index(marker):] if marker in path else path))

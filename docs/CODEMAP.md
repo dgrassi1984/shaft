@@ -15,8 +15,8 @@ is behind the code, regenerate it.**
 
 |  |  |
 |---|---|
-| Tracked files | 1930 |
-| Languages | 756 Swift, 718 Python, 137 Markdown, 92 JSON, 32 JavaScript, 19 HTML, 16 Kotlin, 7 CSS, 6 Shell, 3 YAML |
+| Tracked files | 1931 |
+| Languages | 756 Swift, 718 Python, 138 Markdown, 92 JSON, 32 JavaScript, 19 HTML, 16 Kotlin, 7 CSS, 6 Shell, 3 YAML |
 | Tests | 554 |
 | Python files | 718 |
 | Python modules with public symbols | 713 |
@@ -26,7 +26,7 @@ is behind the code, regenerate it.**
 | Path | Files |
 |---|---|
 | `apps/` | 974 |
-| `supervisor/` | 912 |
+| `supervisor/` | 913 |
 | `docs/` | 17 |
 | `relay/` | 13 |
 | `(root)` | 9 |
