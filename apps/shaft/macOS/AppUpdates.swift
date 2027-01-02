@@ -4,7 +4,7 @@ import Sparkle
 import SwiftUI
 
 /// The Developer ID app checks hourly when enabled and offers scheduled updates in the sidebar,
-/// with Sparkle's dialog too when the app was just opened.
+/// with Sparkle's dialog too when the app was just opened or the Mac has been idle, unless the operator is speaking.
 /// The app menu checks by hand. Sparkle handles the dialog and installs only when the operator chooses.
 @MainActor
 final class AppUpdates: NSObject, ObservableObject, @preconcurrency SPUStandardUserDriverDelegate,
@@ -14,6 +14,9 @@ final class AppUpdates: NSObject, ObservableObject, @preconcurrency SPUStandardU
     @Published private(set) var canCheck = false
     @Published private(set) var automaticallyChecks = false
     @Published private(set) var ready: String?
+    /// The operator is speaking to the Mac (Talk, dictation, Co-work, a meeting being recorded): no keys are touched
+    /// then, which Sparkle takes for an idle Mac.
+    var speaking: @MainActor () -> Bool = { false }
     private var controller: SPUStandardUpdaterController?
     private var reminder = UpdateReminder()
     private var watching: Set<AnyCancellable> = []
@@ -51,8 +54,12 @@ final class AppUpdates: NSObject, ObservableObject, @preconcurrency SPUStandardU
 
     func standardUserDriverShouldHandleShowingScheduledUpdate(_ update: SUAppcastItem,
                                                              andInImmediateFocus immediateFocus: Bool) -> Bool {
-        immediateFocus        // right after the app opens; later the dialog would come up behind, or over what is being done
+        opensDialog(immediateFocus: immediateFocus)
     }
+
+    /// Whether an update found by itself opens the dialog: right after the app opens, or on an idle Mac. Otherwise it would
+    /// come up behind, or over what is being done. The sidebar row is there either way, and opens it.
+    func opensDialog(immediateFocus: Bool) -> Bool { immediateFocus && !speaking() }
 
     func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem,
                                                    state: SPUUserUpdateState) {
