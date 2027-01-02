@@ -580,7 +580,8 @@ class SettleBesideTest(unittest.TestCase):
         from supervisor import mind
         note = self.root / "memory/half.md"
         note.parent.mkdir(exist_ok=True)
-        beside = self.cycle_beside()
+        began = datetime.now() - timedelta(hours=1)
+        beside = self.cycle_beside(started=began.isoformat(), marks={"memory/journal.md": 3})
         for borrowed, cycle, commits in ((True, True, False), (True, False, True), (False, False, True)):
             with self.subTest(borrowed=borrowed, cycle=cycle):
                 if not cycle:
@@ -591,6 +592,10 @@ class SettleBesideTest(unittest.TestCase):
                 with mock.patch.object(mind, "commit", wraps=mind.commit) as committed:
                     turn.end()
                 self.assertEqual(committed.called, commits)
+                if not commits:                      # Codex review: should the cycle crash, its secrets are still looked for
+                    with mock.patch("supervisor.redact.scrub_mind") as scrub:
+                        runner._scrub_mind("kiln", self.root, {"started": datetime.now(), "marks": {"memory/journal.md": 10 ** 6}})
+                    self.assertEqual(scrub.call_args.args[2:4], (began, {"memory/journal.md": 3}))
                 self.assertEqual(note.read_text(), f"half {borrowed} {cycle}\n")
                 self.assertIsNone(turn.held)
 

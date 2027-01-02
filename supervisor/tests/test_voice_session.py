@@ -954,8 +954,25 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
             self.typed_prepare()
         s = next(iter(api.Handler.voice.sessions.values()))
         self.assertTrue(s.lent)
+        began = self.enterContext(mock.patch.object(s.turn, "begin", wraps=s.turn.begin))
+        gone = threading.Event()
+        began.side_effect = lambda *a, **k: gone.set() or mock.DEFAULT
+        self.assertIsNone(s.reply({"type": "user", "text": "never sent"}, lambda ev: None, cancelled=gone.is_set))
+        self.assertEqual((s.lent, s.requests), (True, 1))      # Codex review: given up before the agent was asked
+        began.side_effect = None
         self.reply("hello")
         self.assertEqual((s.lent, s.started), (False, 1))
+
+    def test_a_process_a_reply_used_while_memory_was_looked_at_stays(self):
+        """Bug guarded (Codex review): the look takes up to seconds, and the sweep then closed it."""
+        s = mock.Mock(closed=False, started=1, lent=True, typed=False, idle_s=60, last=time.monotonic())
+        s.name, s.alive.return_value, s.access_changed.return_value = self.name, True, False
+
+        def look(gb):
+            s.lent = False
+            return False
+        with mock.patch.object(api, "has_room", side_effect=look), mock.patch.object(api.Handler.voice, "is_open", return_value=True):
+            self.assertIsNone(api.Handler.voice.why_end(s, {self.name}))
 
     def test_a_preparation_still_going_is_stopped_when_memory_runs_out(self):
         sessions, stop = api.Handler.voice, mock.Mock()
@@ -1587,7 +1604,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
                 "Pages purgeable:        30000.\nFile-backed pages:    150000.\nAnonymous pages:     7000000.\n")
         with mock.patch.object(api.subprocess, "run") as run, mock.patch.object(api, "memory_short", return_value=False) as short:
             run.return_value.stdout = said
-            self.assertAlmostEqual(api.room_gb(), 300000 * 16384 / 1e9)
+            self.assertAlmostEqual(api.room_gb(), 280000 * 16384 / 1e9)
             self.assertTrue(api.has_room(4))
             self.assertFalse(api.has_room(5))
             short.return_value = True

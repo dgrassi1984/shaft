@@ -3078,8 +3078,13 @@ class Turn:
                 self.writer.end(self.ok)
             handoffs = self.broker.handoffs[self.handoffs_seen:] if self.broker else []
             configured = self.broker.config_writes[self.config_seen:] if self.broker else []
-            if self.before.get("borrowed") and _left_to_cycle(self.name, configured):
-                return       # a typed reply made ready in a cycle's place: what there is to commit is the cycle's, half done
+            if self.before.get("borrowed"):      # a typed reply made ready in a cycle's place
+                began = alongside.baseline(self.name) or (self.before.get("started") or datetime.now(), self.before.get("marks") or {})
+                if _left_to_cycle(self.name, configured):
+                    # What there is to commit is the cycle's, half done. Should it crash, the next commit looks for
+                    # secrets from where it began.
+                    alongside.leave_unscrubbed(self.name, *began)
+                    return
             if self.shared:
                 with settling(self.name):
                     _settle_shared(self.name, self, partial(_settle, self.name, self.root, self.kind, self.before,
@@ -3350,8 +3355,6 @@ class Warm:
                     self.lent = bool(self.turn.before.get("borrowed"))
                     self._start()
                     self.prepared_at = None
-                if not warming:
-                    self.lent = False
                 # A reply's limits are a run's. Spoken too, one failure of the plan is not the whole conversation's,
                 # but nobody waits again in silence for one that hangs.
                 self.broker.new_reply(retry_plan=True, after_hang=self.typed)
@@ -3373,6 +3376,8 @@ class Warm:
                     if self.stopped_at is not None or cancelled():
                         return None
                     self.requests += 1
+                    if not warming:
+                        self.lent = False           # a reply uses it from here on; one given up before this has not
                 try:
                     if self.typed and warming:
                         failed = []                     # the agent says an error and goes on: it is not ready then

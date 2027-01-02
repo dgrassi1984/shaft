@@ -749,18 +749,18 @@ def memory_short() -> bool:
                   ctypes.c_size_t(0)) == 0 and level.value > 1
 
 
-ROOM = re.compile(r"^(?:Pages (?:free|speculative|purgeable)|File-backed pages): +(\d+)\.$", re.M)
+ROOM = re.compile(r"^(?:Pages (?:free|purgeable)|File-backed pages): +(\d+)\.$", re.M)
 
 
 def room_gb() -> float | None:
     """What macOS can hand out without compressing or swapping anything, in GB (vm_stat); None when it does not say. Its
-    own "memory free percentage" also counts what programs use."""
+    own "memory free percentage" also counts what programs use. Speculative pages are among the file-backed ones."""
     try:
         said = subprocess.run(["/usr/bin/vm_stat"], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     size, pages = re.search(r"page size of (\d+) bytes", said), ROOM.findall(said)
-    return int(size[1]) * sum(map(int, pages)) / 1e9 if size and len(pages) == 4 else None
+    return int(size[1]) * sum(map(int, pages)) / 1e9 if size and len(pages) == 3 else None
 
 
 def has_room(gb: float) -> bool:
@@ -887,7 +887,7 @@ class VoiceSessions:
             return "its process ended"
         if s.access_changed():                  # quiet, it would keep a folder no longer shared until the next turn
             return "what its instance may use changed"
-        if s.lent and not has_room(PREPARE_ROOM_GB / 2):
+        if s.lent and not has_room(PREPARE_ROOM_GB / 2) and s.lent:      # a reply may have used it while this looked
             return "made ready beside a cycle, and memory is short"
         idle, quiet = s.idle_s or VOICE_SESSION_IDLE_S, time.monotonic() - s.last
         if s.typed and idle > TYPED_SESSION_TIGHT_S < quiet and (self._used_since(s) or memory_short()):
