@@ -330,6 +330,8 @@ targets:
       - path: Shared/Artifacts/ArtifactZoom.swift
       - path: Shared/Documents/PrintTextSize.swift
       - path: Shared/Documents/PageFind.swift
+      - path: Shared/Documents/CodeCopy.swift
+      - path: Shared/Support/Clipboard.swift
       - path: Shared/Contacts/ContactsStore.swift
       - path: Shared/Contacts/ContactConversationStore.swift
       - path: Shared/Root/SidebarPlace.swift

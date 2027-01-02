@@ -23,3 +23,4 @@ for (const file of outputFiles) {
 }
 await copyFile(new URL('./src/editor.html', import.meta.url), new URL('editor.html', out));
 await copyFile(new URL('./src/find.js', import.meta.url), new URL('doc-find.js', out));
+await copyFile(new URL('./src/code-copy.js', import.meta.url), new URL('code-copy.js', out));
