@@ -146,6 +146,7 @@ struct ArchiveLabelsSheet: View {
             } message: { Text(problem ?? "") }
         }
         .sheetFrame(minWidth: 480, minHeight: 420)
+        .staysThroughQuit()
         .interactiveDismissDisabled(saving)
         .task { await load() }
     }

@@ -74,6 +74,7 @@ private struct ArchiveDocumentSheet: ViewModifier {
                                              closeArchive: { selection = nil })
                 }
                 .sheetFrame(minWidth: 620, minHeight: 640)
+                .staysThroughQuit()
             }
             .alert(Text("Document Archive", tableName: "DocumentArchive"), isPresented: Binding(
                 get: { problem != nil }, set: { if !$0 { problem = nil } }
