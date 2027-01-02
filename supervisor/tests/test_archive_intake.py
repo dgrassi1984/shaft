@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -269,6 +270,35 @@ class FillTest(Base):
             self.fill()
         self.assertEqual(done, [1])
         self.fill()
+
+    def test_the_operator_never_waits_for_what_is_out_to_be_read(self):
+        """One read of the archive was kept open around another: a trash in between failed as "database is locked"."""
+        text = " ".join(f"word{n}" for n in range(40)) + "\n"
+        self.doc(text, "a.md")
+        self.fill()
+        doc, real, said, threads = self.of("wisp")["a.md"]["id"], intake.outside, [], []
+
+        def trash():
+            try:
+                archive.trash(doc)
+                said.append("done")
+            except Exception as e:                               # noqa: BLE001: told by the assertion
+                said.append(str(e))
+
+        def outside(*args):
+            if not threads:
+                threads.append(threading.Thread(target=trash))
+                threads[0].start()
+                threads[0].join(3)
+                said.append("waiting" if threads[0].is_alive() else "free")
+            return real(*args)
+        self.doc(text, "b.md")
+        with mock.patch.object(intake, "outside", outside):
+            self.fill()
+        threads[0].join()
+        self.assertEqual(said, ["done", "free"])
+        self.fill()
+        self.assertEqual((self.of("wisp"), self.why()["b.md"]), ({}, "doubt"))
 
     def test_a_copy_stays_out_when_a_folder_kept_in_one_that_is_out_is_taken_back(self):
         text = " ".join(f"word{n}" for n in range(40)) + "\n"

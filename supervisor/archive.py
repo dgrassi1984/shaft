@@ -684,7 +684,8 @@ def _enter(name: str, gen: str, new: list[dict], failed: dict[str, str] | None =
 
     def look() -> tuple:
         with _db() as db:                                        # first: what goes out while the rest is read is seen as new
-            return _outs(db, gen), archive_intake.outside(name, gen)
+            outs = _outs(db, gen)
+        return outs, archive_intake.outside(name, gen)           # with that read closed: the operator's writes wait for it
     count, (outs, outside) = 0, look() if new else (None, None)
     for d in new:
         rel = d["path"]
