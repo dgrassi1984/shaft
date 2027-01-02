@@ -565,7 +565,8 @@ public enum Anchoring {
         guard !heading.isEmpty else { return anchor }
         var whole = anchor
         let first = placed ? anchor.start <= anchor.prefix.utf16.count : anchor.prefix.unicodeScalars.count < 32
-        if first { whole.prefix = String((heading + "\n" + anchor.prefix).suffix(32)) }
+        // In scalars, as the server counts: 32 characters can be many more, past where it looks.
+        if first { whole.prefix = String(String.UnicodeScalarView((heading + "\n" + anchor.prefix).unicodeScalars.suffix(32))) }
         if placed { whole.start += heading.utf16.count + 1 }
         return whole
     }

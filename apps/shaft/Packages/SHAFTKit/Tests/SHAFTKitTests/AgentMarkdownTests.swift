@@ -15,7 +15,8 @@ struct AgentMarkdownTests {
                      "# [Roof quotes](https://example.com)\n\nText", "    # Roof quotes\n\nText", "\t# Roof quotes\n\nText"] {
             #expect(rest(kept) == kept)
         }
-        #expect(AgentMarkdown.repeats("# roof quotes", title: "Roof quotes"))
+        #expect(rest("# Report\n\nText", "# Report") == "# Report\n\nText")
+        #expect(!AgentMarkdown.repeats("# roof quotes", title: "Roof quotes"))     // a line of code, in rendered text
         #expect(AgentMarkdown.repeats(" Roof  quotes ", title: "Roof quotes"))
         #expect(!AgentMarkdown.repeats("Roof quotes are in", title: "Roof quotes"))
     }
@@ -39,6 +40,8 @@ struct AgentMarkdownTests {
             #expect(Anchoring.locate(unplaced, in: whole as String)?.location == at)
         }
         #expect(Anchoring.anchor(first, under: "", placed: true) == first)
+        let pictures = "Report " + String(repeating: "👨‍👩‍👧‍👦", count: 20)
+        #expect(Anchoring.anchor(first, under: pictures, placed: false).prefix.unicodeScalars.count == 32)
     }
 
     /// What the operator approves reaches the renderer as the server wrote it.
