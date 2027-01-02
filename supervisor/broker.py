@@ -991,7 +991,9 @@ SPECS["browser_act"] = _spec(
     "browser_act", "Act on a tab using refs from browser_look. Consequential actions make an approval card and do nothing yet. "
     "For the operator's own tabs and show, quote his own words asking to use the tab in asked. Use password with account "
     "to fill your saved password. Use click or press with the same account to submit it. Fill the password last: while "
-    "one is filled in, every other action on the page asks him first.",
+    "one is filled in, every other action on the page asks him first, also after a sign-in if the site never loads another "
+    "page. When the whole sign-in or sign-up is finished, never in the middle, open the site again with browser_open and "
+    "go on there: a new tab does not ask for that. If it is not signed in, go back to the first tab; never sign up again.",
     {"tab": {"type": "string"}, "action": {"type": "string", "enum": ["click", "type", "press", "select", "scroll", "back", "show", "password"]},
      "ref": {"type": "integer"}, **{key: {"type": "string"} for key in ("text", "key", "option", "asked", "account")}}, ["tab", "action"])
 SPECS["account_new"] = _spec(
