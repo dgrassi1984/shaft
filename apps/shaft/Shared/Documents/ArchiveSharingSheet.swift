@@ -21,6 +21,7 @@ struct ArchiveSharingSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var people: [Person]?
     @State private var sectionTitle: String?
+    @State private var documents: Int?
     @State private var keepsDocuments = false
     @State private var covers: [ArchiveAccess.Coverage]?
     @State private var read = ReadState()
@@ -48,7 +49,9 @@ struct ArchiveSharingSheet: View {
                         VStack(alignment: .leading) {
                             if person.available {
                                 ArchiveLevelPicker(title: person.id, level: person.level, instance: person.id,
-                                                   wholeArchive: target.section == nil, keepsDocuments: keepsDocuments,
+                                                   wholeArchive: target.section == nil,
+                                                   section: target.section.map { (sectionTitle ?? $0.title, documents) },
+                                                   keepsDocuments: keepsDocuments,
                                                    covers: covers, everything: person.everything) {
                                     setLevel($0, for: person.id)
                                 }
@@ -99,6 +102,9 @@ struct ArchiveSharingSheet: View {
                 return
             }
             sectionTitle = section?.title
+            documents = section.map { section in
+                listing.documents.count { $0.section == section.id && $0.trashed == nil }
+            }
             keepsDocuments = if let section {
                 section.instance.flatMap { listing.folders[$0] }?.isEmpty == false
             } else {
@@ -204,6 +210,7 @@ struct ArchiveMoveSheet: View {
                             .foregroundStyle(Color.warning)
                     }
                     readerRows(preview.gains, title: Text("Will see it", tableName: "DocumentArchive"))
+                    readerRows(preview.stays ?? [], title: Text("Will still see it", tableName: "DocumentArchive"))
                     readerRows(preview.loses, title: Text("Will no longer see it", tableName: "DocumentArchive"))
                     readerRows(preview.changes, title: Text("Access will change", tableName: "DocumentArchive"))
                     if preview.gains.isEmpty && preview.loses.isEmpty && preview.changes.isEmpty {

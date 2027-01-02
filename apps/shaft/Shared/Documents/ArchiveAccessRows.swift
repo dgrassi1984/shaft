@@ -17,6 +17,8 @@ struct ArchiveLevelPicker: View {
     let level: ArchiveLevel?
     let instance: String
     var wholeArchive = false
+    /// The section asked about, and how many documents it has now.
+    var section: (title: String, documents: Int?)?
     var keepsDocuments = false
     var covers: [ArchiveAccess.Coverage]?
     var everything = false
@@ -50,7 +52,7 @@ struct ArchiveLevelPicker: View {
             let label = ArchiveLevel.label(next)
             let lines = [
                 String(localized: "\(instance): \(label)", table: "DocumentArchive"),
-                wholeArchive ? wholeArchiveScope : nil,
+                wholeArchive ? wholeArchiveScope : sectionScope,
                 (covers == nil && warnsAboutKeptDocuments(next))
                     ? String(localized: "New documents written by each section’s instance in its kept folders will be seen at once.",
                              table: "DocumentArchive") : nil
@@ -61,7 +63,7 @@ struct ArchiveLevelPicker: View {
 
     private func select(_ next: ArchiveLevel?) {
         guard pending == nil, next != level else { return }
-        if let next, wholeArchive ? (!everything || covers == nil || raisesLevel(next)) : warnsAboutKeptDocuments(next) {
+        if let next, raisesLevel(next) || (wholeArchive && (!everything || covers == nil)) {
             pending = next
         } else {
             choose(next)
@@ -75,6 +77,16 @@ struct ArchiveLevelPicker: View {
     private func raisesLevel(_ next: ArchiveLevel) -> Bool {
         guard let level else { return true }
         return ArchiveLevel.allCases.drop(while: { $0 != level }).dropFirst().contains(next)
+    }
+
+    private var sectionScope: String? {
+        guard let section else { return nil }
+        guard let count = section.documents else {
+            return String(localized: "Everything in “\(section.title)”, and what is added to it later.", table: "DocumentArchive")
+        }
+        return count == 1
+            ? String(localized: "1 document in “\(section.title)”, and those added to it later.", table: "DocumentArchive")
+            : String(localized: "\(count) documents in “\(section.title)”, and those added to it later.", table: "DocumentArchive")
     }
 
     private var wholeArchiveScope: String {
@@ -125,6 +137,7 @@ struct ArchiveAccessRows: View {
             VStack(alignment: .leading) {
                 let keepsDocuments = section.keeps?.isEmpty == false
                 ArchiveLevelPicker(title: section.title, level: section.level, instance: instance,
+                                   section: (section.title, section.documents),
                                    keepsDocuments: keepsDocuments) {
                     setGrant(.archive(section: section.id, level: $0))
                 }

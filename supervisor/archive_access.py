@@ -134,7 +134,7 @@ def may_read(held: dict[str, dict[str, str]], name: str, owner: str, section: st
 
 def access(name: str) -> dict:
     """For the operator: {"all": level or None, "everything": whether that has what enters by itself, "covers": what it
-    does or would have by now, [{instance, documents}], "sections": [{id, title, level or None, keeps, private}]}. `keeps`:
+    does or would have by now, [{instance, documents}], "sections": [{id, title, level or None, keeps, private, documents}]}. `keeps`:
     the folders whose new documents enter it by themselves, and are seen at once by whoever sees it."""
     held, keeps = rights(name), {}
     with archive._db() as db:
@@ -145,12 +145,13 @@ def access(name: str) -> dict:
         for ident, gen in private.items():
             keeps[ident] = archive._kept_folders(db, gen)
         covers = dict(db.execute("SELECT b.instance, COUNT(*) FROM document d JOIN binding b ON b.doc=d.id WHERE d.trashed IS NULL GROUP BY 1"))
+        held_in = dict(db.execute("SELECT section, COUNT(*) FROM document WHERE trashed IS NULL GROUP BY 1"))
     for one in core.instance_names():
         covers.setdefault(one, 0)
     return {"all": _level(held, "", False), "everything": ALL in held,
             "covers": [{"instance": n, "documents": k} for n, k in sorted(covers.items())], "sections": [
                 {"id": s["id"], "title": s["title"], "level": held.get(s["id"]), "keeps": keeps.get(s["id"], []),
-                 "private": s["id"] in private} for s in sections()]}
+                 "private": s["id"] in private, "documents": held_in.get(s["id"], 0)} for s in sections()]}
 
 
 def sees_new(name: str) -> list[dict]:
@@ -234,13 +235,14 @@ def _preview(db, doc: str, section: str) -> dict:
              "gains": [{"instance": n, "level": v} for n, v in after.items() if n not in before],
              "loses": [{"instance": n, "level": v} for n, v in before.items() if n not in after],
              "changes": [{"instance": n, "level": v} for n, v in after.items() if before.get(n, v) != v],
+             "stays": [{"instance": n, "level": v} for n, v in after.items() if before.get(n) == v],
              "keeps_file": name if keeps_file(name, gen) else None}
     stands = json.dumps([doc, here, head and head[0], shown, sorted(before.items()), sorted(after.items())], sort_keys=True)
     return {**shown, "token": hashlib.sha256(stands.encode()).hexdigest()}
 
 
 def move_preview(doc: str, section: str) -> dict:
-    """What moving a document changes: {title, to, gains, loses, changes, keeps_file, token}."""
+    """What moving a document changes: {title, to, gains, loses, changes, stays, keeps_file, token}."""
     with archive._db() as db:
         return _preview(db, doc, section)
 

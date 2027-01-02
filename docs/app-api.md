@@ -2200,10 +2200,10 @@ left out as above, and what is in stays in.
 `{"id"}`. With `{"id", "delete": true}` it deletes an empty section and returns `{"said": str}`. A section with any
 documents, including in the trash, gets `409 refused` with a `message`.
 
-**`GET /app/v1/archive/move?id=<id>&section=<section id>`** → `{title, section, to, gains, loses, changes, keeps_file, token}`.
-`title` is the document's name and `section` and `to` are the destination's id and name. Each of `gains`, `loses`
-and `changes` lists `{instance, level}`, with the old level in `loses` and the new level in the other two. Show who gains
-or loses access or changes level. When `keeps_file` names the instance that wrote it, say that it keeps its file with
+**`GET /app/v1/archive/move?id=<id>&section=<section id>`** → `{title, section, to, gains, loses, changes, stays, keeps_file, token}`.
+`title` is the document's name and `section` and `to` are the destination's id and name. Each of `gains`, `loses`,
+`changes` and `stays` (sees it before and after, at the same level) lists `{instance, level}`, with the old level in
+`loses` and the new level in `gains` and `changes`. Show all four. When `keeps_file` names the instance that wrote it, say that it keeps its file with
 later changes. Otherwise `keeps_file` is null.
 
 **`POST /app/v1/archive/move`** with `{"id", "section", "token"}` moves the document and returns `{"said": str}`.
@@ -3491,7 +3491,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `calendar` | [{`account`, `calendar`, `name`, `write`: bool}] | calendars by id, with their title when granted |
 | `drive` | [{`account`, `reach`}] | `reach` `own` or `all` |
 | `docs` | [{`account`, `file`, `name`}] | Google Docs the instance may read and propose changes to. `file` is the Google document ID. |
-| `archive` | {`all`, `everything`, `covers`, `sections`: [{`id`, `title`, `level`, `keeps`, `private`}]} or null | Document archive grants (§10.15). `everything`: the grant of the whole archive also covers the `private` sections, which documents enter by themselves, and instances made later. `covers`: `[{instance, documents}]`, what it covers or would by now: show how many and which before giving it. `keeps` lists the kept folders whose new documents enter that section by themselves (`""` is all of `notes/docs/`), so whoever gets access sees them at once: say so before giving it. `all` and each `level` give the grant made for that scope, or null if none. The whole field is null while access cannot be read and absent on older servers. |
+| `archive` | {`all`, `everything`, `covers`, `sections`: [{`id`, `title`, `level`, `keeps`, `private`, `documents`}]} or null | Document archive grants (§10.15). `everything`: the grant of the whole archive also covers the `private` sections, which documents enter by themselves, and instances made later. `covers`: `[{instance, documents}]`, what it covers or would by now: show how many and which before giving it. `keeps` lists the kept folders whose new documents enter that section by themselves (`""` is all of `notes/docs/`), so whoever gets access sees them at once. Before raising a `level`, ask, and say who will see how many documents (`documents`) and that later ones are included; taking access away needs no question. `all` and each `level` give the grant made for that scope, or null if none. The whole field is null while access cannot be read and absent on older servers. |
 | `chat` | [{`account`, `send`: bool, `signed`: bool}] | Google Chat accounts; `send`: it may write drafts the operator sends as himself (`gchat_draft`); `signed`: posts open with the instance's signature |
 | `messengers` | [{`app`, `name`, `state`, `problem`: str or null, `all`: bool, `chats`: [{`id`, `name`}]}] | Signal and WhatsApp on the server's Mac. `app`: `signal` or `whatsapp`; `state`: `ready`, `absent` (not set up there), `needs-app`, `needs-disk-access`, `needs-keychain`, `timeout` or `failed`; `problem`: what to do, in words, null when ready; `all`: every conversation is granted; `chats`: the conversations granted one by one, as named then |
 | `meetings` | [{`account`}] (optional) | Accounts whose published meeting transcripts the instance may read. Omitted when there are no filed-account grants. |

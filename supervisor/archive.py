@@ -2244,7 +2244,8 @@ def _access_command(action: str, args: list[str], off: bool, yes: bool, token: s
         print(aa.create_section(args[0]))
     elif action == "move":
         seen = aa.move_preview(*args)
-        for label, key in (("will see it", "gains"), ("will no longer see it", "loses"), ("will have another access", "changes")):
+        for label, key in (("will see it", "gains"), ("will no longer see it", "loses"), ("will have another access", "changes"),
+                           ("will still see it", "stays")):
             if seen[key]:
                 print(f"{label}: " + ", ".join(f"{r['instance']} ({r['level']})" for r in seen[key]))
         if seen["keeps_file"]:

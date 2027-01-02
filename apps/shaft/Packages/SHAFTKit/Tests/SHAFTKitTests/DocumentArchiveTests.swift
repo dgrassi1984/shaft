@@ -673,7 +673,7 @@ struct DocumentArchiveTests {
                 return .json(200, """
                     {"title":"Field notes","section":"sec_reference","to":"Reference","token":"fresh",
                      "gains":[{"instance":"example","level":"propose"}],"loses":[],"changes":[],
-                     "keeps_file":"example-writer"}
+                     "stays":[{"instance":"other","level":"read"}],"keeps_file":"example-writer"}
                     """)
             }
             if request.json?["token"] as? String == "old" {
@@ -685,6 +685,8 @@ struct DocumentArchiveTests {
         let fresh = try #require(try await client.confirmArchiveMove("doc_example", preview: old))
         #expect(fresh.gains.first?.level == .propose)
         #expect(fresh.keepsFile == "example-writer")
+        #expect(fresh.stays?.map(\.instance) == ["other"])
+        #expect(old.stays == nil)
         #expect(server.requests.map(\.method) == ["POST", "GET"])
         #expect(server.requests.last?.query("section") == "sec_reference")
         #expect(server.requests.last?.query("id") == "doc_example")

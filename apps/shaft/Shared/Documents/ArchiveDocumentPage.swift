@@ -35,6 +35,8 @@ struct ArchivedDocumentView: View {
     @State private var writing = false
     @State private var writeProblem: String?
     @State private var resultMessage: String?
+    /// Moved to the trash from here: the way back stays in sight until this page is left or something else is done.
+    @State private var trashedHere = false
     @State private var generation = 0
     @State private var reading = 0
 
@@ -138,7 +140,11 @@ struct ArchivedDocumentView: View {
             Text("The instance’s file gets the current version. The archive will follow that file again.", tableName: "DocumentArchive")
         }
         .safeAreaBar(edge: .bottom) {
-            if let resultMessage { DocumentStatus(text: resultMessage, color: Color.textSecondary) }
+            if trashedHere {
+                ArchiveTrashedBar { change(.untrash) }.disabled(writing)
+            } else if let resultMessage {
+                DocumentStatus(text: resultMessage, color: Color.textSecondary)
+            }
         }
         .task(id: resultMessage) {
             guard resultMessage != nil else { return }
@@ -434,12 +440,15 @@ struct ArchivedDocumentView: View {
         writing = true
         writeProblem = nil
         resultMessage = nil
+        let undoing = trashedHere && action == .untrash
+        if !undoing { trashedHere = false }
         Task {
             defer { writing = false }
             do {
                 _ = try await client.changeArchiveDoc(id, action: action, sha: sha)
                 waiting = nil
                 generation += 1
+                trashedHere = action == .trash
                 if action == .delete {
                     await changed()
                     deleted()
@@ -448,7 +457,7 @@ struct ArchivedDocumentView: View {
                     read.reset()
                     await load()
                     await changed()
-                    resultMessage = archiveChangeMessage(action)
+                    if action != .trash { resultMessage = archiveChangeMessage(action) }
                 }
             } catch APIError.server(409, let refusal) where refusal.code == "changed" {
                 writeProblem = String(localized: "The document changed in the meantime. Look at it again.", table: "DocumentArchive")
@@ -602,6 +611,27 @@ private struct ArchiveWaitingPreview: View {
         } catch {
             if !Task.isCancelled { read.fail(error) }
         }
+    }
+}
+
+private struct ArchiveTrashedBar: View {
+    let undo: () -> Void
+
+    var body: some View {
+        HStack(spacing: Design.Space.s16) {
+            Text("Document moved to the trash.", tableName: "DocumentArchive")
+                .foregroundStyle(Color.textPrimary)
+            Button(action: undo) { Text("Undo", tableName: "DocumentArchive").fontWeight(.semibold) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+        }
+        .padding(.leading, Design.Space.s16)
+        .padding(.trailing, Design.Space.s8)
+        .padding(.vertical, Design.Space.s8)
+        .glassEffect(.regular, in: .rect(cornerRadius: Design.Radius.card, style: .continuous))
+        .padding(.horizontal, Design.Space.s16)
+        .padding(.bottom, Design.Space.s12)
+        .frame(maxWidth: .infinity)
     }
 }
 

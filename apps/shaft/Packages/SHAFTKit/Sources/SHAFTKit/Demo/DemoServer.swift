@@ -1903,6 +1903,9 @@ private final class DemoState: @unchecked Sendable {
                           "loses": before.filter { old in !after.contains { $0["instance"] == old["instance"] } },
                           "changes": after.filter { next in before.contains {
                               $0["instance"] == next["instance"] && $0["level"] != next["level"]
+                          } },
+                          "stays": after.filter { next in before.contains {
+                              $0["instance"] == next["instance"] && $0["level"] == next["level"]
                           } }])
         default:
             return .unavailable

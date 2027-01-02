@@ -2890,6 +2890,56 @@
           }
         }
       }
+    },
+    "Undo": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Annulla"
+          }
+        }
+      }
+    },
+    "Will still see it": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chi continuerà a vederlo"
+          }
+        }
+      }
+    },
+    "Everything in “%@”, and what is added to it later.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tutto quello che c’è in “%@”, e quello che si aggiungerà."
+          }
+        }
+      }
+    },
+    "1 document in “%@”, and those added to it later.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 documento in “%@”, e quelli che si aggiungeranno."
+          }
+        }
+      }
+    },
+    "%lld documents in “%@”, and those added to it later.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld documenti in “%2$@”, e quelli che si aggiungeranno."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

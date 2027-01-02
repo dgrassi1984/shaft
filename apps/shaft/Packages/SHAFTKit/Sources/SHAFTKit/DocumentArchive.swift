@@ -222,6 +222,7 @@ public struct ArchiveAccess: Codable, Sendable, Equatable {
         public var level: ArchiveLevel?
         public var keeps: [String]?
         public var `private`: Bool?
+        public var documents: Int?
     }
 
     public struct Coverage: Codable, Sendable, Equatable {
@@ -242,6 +243,7 @@ public struct ArchiveMovePreview: Decodable, Sendable, Equatable {
     public var gains: [ArchiveReader]
     public var loses: [ArchiveReader]
     public var changes: [ArchiveReader]
+    public var stays: [ArchiveReader]?
     public var keepsFile: String?
     public var token: String
 }
