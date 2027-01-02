@@ -226,6 +226,7 @@ struct DocumentArchiveScreen: View {
             }, changed: changed, deleted: {
                 guard path.indices.contains(depth), path[depth] == route else { return }
                 path.removeSubrange(depth...)
+                leaveEmptied()
             }, canSort: archive?.canSort == true, canShare: archive?.canShare == true,
                topics: browser?.topicNames ?? [], titles: browser?.titles ?? [:],
                sections: browser?.sectionsByID ?? [:], pass: pass)
@@ -262,6 +263,10 @@ struct DocumentArchiveScreen: View {
     /// Back, past the pages that lost their last document while another one was open above them.
     private func pop() {
         _ = path.popLast()
+        leaveEmptied()
+    }
+
+    private func leaveEmptied() {
         while path.last.map(emptied) == true { path.removeLast() }
     }
 

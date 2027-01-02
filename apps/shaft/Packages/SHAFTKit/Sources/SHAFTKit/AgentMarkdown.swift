@@ -24,16 +24,14 @@ public enum AgentMarkdown {
         // Indented further it is code; with a link or a picture it says more than the title.
         guard heading.hasPrefix("# "), indent.count < 4, indent.allSatisfy({ $0 == " " }),
               !heading.contains("["), !heading.contains("<"), !heading.contains("://"),
-              repeats(String(heading), title: title) else { return ("", source) }
-        return (RenderedText.plain(String(heading)), String(body[end...]))
+              case let words = RenderedText.plain(String(heading)), repeats(words, title: title) else { return ("", source) }
+        return (words, String(body[end...]))
     }
 
-    /// Whether a line, as text or as a heading, says the title and nothing else.
+    /// Whether a line of rendered text says the title and nothing else.
     public static func repeats(_ line: String, title: String) -> Bool {
         func words(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
-        return [line, RenderedText.plain(line)].contains {
-            words($0).caseInsensitiveCompare(words(title)) == .orderedSame
-        }
+        return words(line).caseInsensitiveCompare(words(title)) == .orderedSame
     }
 
     /// The info string of a fenced block holding an action's values (the server's `action_ticket.block`). It wraps

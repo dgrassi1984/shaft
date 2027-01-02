@@ -475,6 +475,7 @@ struct ArchiveSelectionPage: View {
             }
         }
         .onChange(of: sha) { _, _ in problem = false }
+        .onChange(of: heading) { _, _ in problem = false }
     }
 
     private var title: String { String(localized: "Cite in Another Document…", table: "DocumentArchive") }
