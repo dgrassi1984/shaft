@@ -1954,7 +1954,7 @@ def _lead_command(action: str, args: list[str], everything: bool) -> None:
         sys.stdout.write(doc_lead.proposal_text(*args).decode(errors="replace"))
     elif action == "proposals":
         for p in doc_lead.proposals(args[0]):
-            print(f"{p['id']}  {p['path']}  {p['at']}  {p['why']}")
+            print(f"{p['id']}  {p['path']}  {p['at']}  " + (f"{p['by']}: " if p["by"] else "") + p["why"])
     elif action == "accept":
         n = doc_lead.accept(*args)
         print("it is the document's last version now" + (f"; it replaced {n} piece(s) written since" if n else ""))

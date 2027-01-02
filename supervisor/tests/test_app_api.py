@@ -2697,6 +2697,60 @@ class DocsTest(AppTest):
         self.error(self.api("/app/v1/archive"), 503, "archive_unavailable")
         self.assertIsNone(self.get("/app/v1/docs/wisp")["archive"])
 
+    def test_who_sees_which_section_of_the_archive(self):
+        """§10.15 and §18.6: sections, who sees them, a move only as it was shown, a text another instance proposes."""
+        from supervisor import archive, archive_access
+        archive._taken.clear()
+        post = lambda path, data: self.get(f"/app/v1/{path}", method="POST", data=data)
+        give = lambda **data: self.api("/app/v1/access/wisp", "POST", {"grant": "archive", "action": "grant", **data})
+        self.doc("plan.md", "one\n")
+        doc = post("archive/add", {"instance": "wisp", "path": "plan.md"})["id"]
+        first = self.get("/app/v1/archive")
+        [own] = first["sections"]
+        self.assertEqual((first["can_share"], first["readers"], own["readers"], own["own"]), (True, [], [], False))
+        there = post("archive/section", {"title": "House"})["id"]
+        self.error(self.api("/app/v1/archive/section", "POST", {"title": "house"}), 409, "refused")
+        self.assertEqual(post("archive/section", {"id": there, "title": "Home"}), {"id": there})
+        for bad in ({}, {"what": there}, {"what": there, "level": "own"}, {"what": there, "all": True, "level": "read"},
+                    {"what": "--off", "level": "read"}, {"what": there, "level": "read", "action": "revoke"}):
+            self.error(give(**bad), 400, "bad_request")
+        for args in self.ran_archive(give, there):
+            self.assertEqual(args, ["archive", "access", "wisp", there, "read"])
+        archive_access.change_access("wisp", there, "read")
+        archive_access.change_access("wisp", "*", "propose")
+        seen = self.get("/app/v1/archive")
+        self.assertEqual(seen["readers"], [{"instance": "wisp", "level": "propose"}])
+        self.assertEqual({s["title"]: s["readers"] for s in seen["sections"]},
+                         {t: [{"instance": "wisp", "level": "propose", "via": "all"}] for t in ("Home", "wisp")})
+        access = self.get("/app/v1/access/wisp")["archive"]
+        self.assertEqual((access["all"], {s["title"]: s["level"] for s in access["sections"]}), ("propose", {"Home": "read", "wisp": None}))
+        shown = self.get(f"/app/v1/archive/move?id={doc}&section={there}")
+        self.assertEqual((shown["to"], shown["gains"], shown["loses"], shown["keeps_file"]), ("Home", [], [], "wisp"))
+        archive_access.change_access("wisp", "*", None)
+        self.error(self.api("/app/v1/archive/move", "POST", {"id": doc, "section": there, "token": shown["token"]}), 409, "changed")
+        shown = self.get(f"/app/v1/archive/move?id={doc}&section={there}")
+        self.assertEqual(shown["gains"], [{"instance": "wisp", "level": "read"}])
+        post("archive/move", {"id": doc, "section": there, "token": shown["token"]})
+        self.error(self.api("/app/v1/archive/section", "POST", {"id": there, "delete": True}), 409, "refused")
+        post("archive/section", {"id": own["id"], "delete": True})
+        self.assertEqual([s["id"] for s in self.get("/app/v1/archive")["sections"]], [there])
+        self.error(self.api(f"/app/v1/archive/move?id={doc}&section=sec_x"), 404, "not_found")
+        archive_access.change_access("wisp", there, "propose")
+        mark = archive_access.read("wisp", doc).split("version ")[1].split()[0]
+        archive_access.save("wisp", doc, mark, [{"old": "one", "new": "two"}])
+        [waits] = self.get("/app/v1/archive")["documents"][0]["waiting"]
+        self.assertEqual((waits["by"], self.get(f"/app/v1/archive/waiting?id={doc}&waiting={waits['id']}")["by"]), ("wisp", "wisp"))
+        archive._path().write_bytes(b"broken" * 999)
+        self.assertIsNone(self.get("/app/v1/access/wisp")["archive"])
+
+    def ran_archive(self, give, there):
+        from supervisor import actions
+        ran = []
+        with mock.patch.object(actions, "run_now", lambda args, *a, **k: (ran.append(args) or (True, ""))):
+            self.assertEqual(give(what=there, level="read").status, 200)
+        self.assertEqual(len(ran), 1)
+        return ran
+
     def test_a_document_whose_version_in_the_archive_counts(self):
         """§10.15: lead, a text of the instance that waits, taken and discarded, and back to the file."""
         from supervisor import archive, doc_lead, docs

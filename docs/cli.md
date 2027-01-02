@@ -749,6 +749,12 @@ shaft docs <name> comments [PATH] [--sync]
 shaft archive [list]
 shaft archive add <name> PATH
 shaft archive folder <name> [FOLDER] [--off]
+shaft archive access <name> [(SECTION|all) (read|propose|write|off)]
+shaft archive sections
+shaft archive section TITLE
+shaft archive section SECTION TITLE
+shaft archive section SECTION --off
+shaft archive move ID SECTION [--yes]
 shaft archive show|versions ID [N]
 shaft archive trash|untrash ID
 shaft archive delete ID --yes
@@ -819,6 +825,11 @@ ones by themselves, until `--off`. `versions ID N` prints that version. `delete`
 says which file a document continues in. `check` reads all of the archive back. Restoring a file listed by
 `backups` keeps the previous archive in `.supervisor/archive/before/` for four weeks and takes in what the
 documents' histories still have. Documents deleted for good here stay deleted.
+
+`sections` lists section ids, document counts and readers. `section TITLE` makes a section and prints its id.
+`section SECTION TITLE` renames it and `section SECTION --off` deletes it if it has no documents, including in the trash.
+`access <name>` lists grants. Add a section id or `all` and a level to give access, or use `off` to take that grant back.
+`all` includes sections made later. `move` shows how access would change and who keeps the file. Add `--yes` to move it.
 
 `export FOLDER` takes in recent changes and writes a new folder. Open its Markdown files without SHAFT. It must be in
 an existing folder where no instance can read: in your home folder or on another disk, outside SHAFT's own folder, any

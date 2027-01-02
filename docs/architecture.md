@@ -358,7 +358,8 @@ interfaces, and notification setup, and `supervisor/apns.py` for native push del
 ### The document archive
 
 `supervisor/archive.py` keeps the documents the operator chose, or those of a folder they keep, in one SQLite file,
-`.supervisor/archive/archive.db`. Only that module opens it, and only the operator reads it: there is no broker tool.
+`.supervisor/archive/archive.db`. The operator can read the whole archive. Instances use broker tools for the sections
+the operator grants.
 
 The instance's file still decides. `doc_history` records each version, and the archive copies from there every version,
 comment and shown name: on each scheduler turn, before a document is shown, and before history drops a version. If the
@@ -435,6 +436,21 @@ says was deleted for good is also noted beside the archive, so it stays deleted 
 A folder restore checks the files and the store constraints before replacing an empty or missing archive. It uses
 the same verified swap as a backup restore. IDs and generations survive, so a restored document keeps following
 its file on the same Mac. On a Mac without that instance generation, the document shows its instance as deleted.
+
+#### Who sees what
+
+Each document is in one section. The operator can give an instance a section or the whole archive, including sections
+made later. There are no grants by default. Grants in the instance's tool settings count only for that generation and
+that archive. Restoring a backup or an exported folder drops the grants.
+
+`archive_access.py` is the only gate from the broker to the archive. It checks access on every call and gives the same
+answer for a missing document as for one the instance may not see. Moving a document can change who sees it. Its writer
+keeps its own file, with later changes, in any section. The tools are off in exams and trial replays. In jobs they are
+read-only.
+
+Changes from other instances go through `doc_lead.contribute`. With `write` a change can become a version where the
+archive's version counts and the changes can be brought together. Proposals wait for the operator, as do edits that
+conflict or go to a document that still follows its file.
 
 ## Measuring improvement and autonomy
 

@@ -411,3 +411,22 @@ class SectionTest(AccessTest):
             archive.command("restore", [str(folder)], yes=True)
         self.assertEqual((aa.rights("moth"), self.one(self.id)["section"]), ({}, there))
         self.assertIn("There", [s["title"] for s in aa.sections()])
+
+    def test_the_operators_commands(self):
+        def run(action, *args, **kw):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                archive.command(action, list(args), **kw)
+            return out.getvalue()
+        there = run("section", "There").strip()
+        self.assertIn(f"{there}  There: read", run("access", "moth", there, "read"))
+        self.assertIn("later: propose", run("access", "moth", "all", "propose"))
+        self.assertIn("moth: propose", run("sections"))
+        with contextlib.redirect_stderr(io.StringIO()) as told:
+            run("access", "moth", there)
+            self.assertIn("wisp wrote it and keeps its file", run("move", self.id, there))
+        self.assertEqual(told.getvalue().splitlines(), ["say what it may do: read, propose, write or off",
+                                                        "this moves 'plan.md' to There: add --yes"])
+        self.assertIn("moved", run("move", self.id, there, yes=True))
+        self.assertIn("renamed", run("section", there, "Here"))
+        self.assertIn("deleted", run("section", self.sec, off=True))
+        self.assertIn("later: no", run("access", "moth", "all", "off"))
