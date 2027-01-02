@@ -38,6 +38,7 @@ import contextvars
 import hashlib
 import json
 import math
+import re
 import time
 import urllib.error
 import urllib.request
@@ -178,11 +179,13 @@ def prompt_size(r: dict) -> int:
 
 
 def spent_today(instance: str, until: datetime | None = None) -> float:
+    """With what sorting its documents in the archive cost: one limit holds for both."""
     if not USAGE.exists():
         return 0.0
     today = (until.date() if until else date.today()).isoformat()
     total = 0.0
-    for ts, usd in ledger.spend(USAGE, instance):     # what was appended since the last call, not the whole file
+    # what was appended since the last call, not the whole file
+    for ts, usd in ledger.spend(USAGE, instance) + ledger.spend(USAGE, f"{instance}@archive"):
         if ts.startswith(today) and (until is None or datetime.fromisoformat(ts) < until):
             total += usd or 0.0
     return total
@@ -341,8 +344,11 @@ def _record(instance: str, model: str, tokens_in, tokens_out, usd: float | None,
         model = label
     head = model.split(" (", 1)[0]
     cost = round(usd, 6) if usd is not None else None
-    if error and instance.endswith("@archive"):   # a provider's refusal may quote the operator's documents (archive_sort)
-        error = str(error).partition(":")[0][:80]
+    if instance.endswith("@archive"):   # what a provider writes may quote the operator's documents (archive_sort)
+        error = error and re.match(r"(HTTP \d{3}|\w{1,20})?", str(error))[0] or error and "failed"
+        stop = stop if stop in (None, "stop", "length", "end_turn", "max_tokens", "content_filter", "refusal") else "other"
+        tokens_in, tokens_out = (n if isinstance(n, (int, float)) else None for n in (tokens_in, tokens_out))
+        cache, extra = ({k: v for k, v in (d or {}).items() if isinstance(v, (int, float))} for d in (cache, extra))
     plan_or_hosted = " (fallback " not in model and (planchannel.serves(head) or selfhosted.serves(head))
     if cost is not None or not plan_or_hosted:
         ledger.record_charge(cost)

@@ -57,8 +57,7 @@ struct ArchiveLists: View {
 
     private var count: Int {
         if route == .working { return browser.workingCount }
-        if let topic { return browser.documents(in: topic).count }
-        return browser.documents.count
+        return months.reduce(0) { $0 + $1.documents.count }
     }
 
     var body: some View {
@@ -299,8 +298,8 @@ struct ArchiveLists: View {
                     filters.labels.person = name
                 default: break
                 }
+                if label.kind == .topic { renameTopic(name) }     // first: a page of the old name closes
                 await refresh()
-                if label.kind == .topic { renameTopic(name) }
             } catch {
                 labelProblem = APIError.from(error)?.message
             }

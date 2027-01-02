@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import select
+import signal
 import sqlite3
 import time
 from contextlib import closing
@@ -10,6 +12,8 @@ from unittest import mock
 
 from supervisor import archive, archive_about as about, archive_access as aa, archive_intake as intake, archive_sort as sort, core
 from supervisor.tests import test_archive_intake
+
+ASK = sort._ask
 
 
 class Base(test_archive_intake.Base):
@@ -262,12 +266,14 @@ class AskTest(test_archive_intake.Base):
             self.assertEqual(self.ask(), "{}")
         self.assertEqual((call.call_args[0][0], call.call_args[0][1]["model"]), ("wisp@archive", "openrouter/a"))
         with self.route(model="codex/x"), mock.patch.object(sort.planchannel, "channel_for") as channel, \
-                mock.patch.object(sort.planchannel, "efforts", return_value=(("low", "high"), None)):
+                mock.patch.object(sort.planchannel, "efforts", return_value=(("low", "high"), None)), \
+                mock.patch.object(sort.planchannel, "save_rate") as saved:
             channel.return_value.complete.side_effect = sort.planchannel.ChannelFailure("the words of a document")
             with self.assertRaises(sort.Wait) as e:
                 self.ask()
         self.assertNotIn("words", str(e.exception))
         channel.return_value.close.assert_called_once()
+        saved.assert_called_once_with(None, "codex")                 # how much of the plan is used, for the next process
 
     def test_an_address_that_is_not_this_macs_gets_nothing(self):
         for url in ("http://example.com:8080/v1", "https://127.0.0.1:8080/v1", "http://127.0.0.1:1/v1", "http://127.0.0.1@example.com:8080/v1"):
@@ -287,8 +293,10 @@ class AskTest(test_archive_intake.Base):
     def test_the_words_of_a_document_in_a_refusal_are_not_kept(self):
         with mock.patch.object(sort.cloudllm, "USAGE", self.base / "usage.jsonl"):
             sort.cloudllm._record(sort._usage("wisp"), "openrouter/a", None, None, 0.0, 0.0, None, "HTTP 400: the words of a document")
+            sort.cloudllm._record(sort._usage("wisp"), "openrouter/a", "words", 5, 0.0, 0.0, "the words", None, extra={"x": "words", "y": 2})
         kept = (self.base / "usage.jsonl").read_text()
         self.assertIn("HTTP 400", kept)
+        self.assertIn('"y": 2', kept)
         self.assertNotIn("words", kept)
 
 
@@ -302,6 +310,8 @@ class PaceTest(Base):
         self.fill()
         self.now = time.time()
         self.enter(mock.patch.object(sort.time, "time", lambda: self.now))
+
+        self.real_ask = ASK
 
         def counted(name, route, text):
             sort._begin(name, route)
@@ -335,6 +345,138 @@ class PaceTest(Base):
             for better in ({"elapsed_percent": 80}, {"used_percent": 30}, {"expired": True}):
                 with mock.patch.dict(window, better):
                     self.assertEqual(len(sort._ready()), 2)
+
+    def refusing(self, spoilt, how):
+        """The model refuses whatever holds this document: the real _ask, over a provider that answers the rest."""
+        def complete(who, body, *_):
+            sort_text = body["messages"][1]["content"]
+            if f'"{spoilt}"' in sort_text:
+                raise how
+            return {"choices": [{"message": {"content": self.answer("wisp", None, sort_text)}, "finish_reason": "stop"}]}
+        self.enter(mock.patch.object(sort, "_ask", self.real_ask))
+        self.enter(mock.patch.object(core, "secrets_env", dict))
+        self.enter(mock.patch.object(sort.cloudllm, "complete", complete))
+        self.models["moth"] = ""
+
+    def go_on(self, turns, step):
+        for _ in range(turns):
+            sort.run()
+            self.now += step
+
+    def sorted_but(self, rel):
+        self.assertEqual({p for p, d in self.of("wisp").items() if not d["about"]}, {rel})
+
+    def test_a_document_the_model_refuses_does_not_hold_the_others_and_is_let_be_after_three_times(self):
+        """One refusal kept the whole instance waiting, and then the same eight were asked about again, for ever."""
+        for how in (sort.cloudllm.CloudError(502, "cloud model refused (None)"), sort.cloudllm.CloudError(502, "cloud model call failed: HTTP 400: no")):
+            with self.subTest(str(how)):
+                with archive._db(write=True) as db:
+                    db.execute("DELETE FROM sorting")
+                self.refusing("3.md", how)
+                self.go_on(30, sort.PAUSE_S)
+                self.sorted_but("3.md")
+                self.assertEqual(len(self.due("wisp")), 0)
+                self.assertEqual(sort._held(), {})
+        doc = self.of("wisp")["3.md"]["id"]
+        about.change_labels(doc, [("topic", "Home")], [])                # by hand
+        self.assertEqual({n for k, n, _ in self.labels("3.md") if k == "topic"}, {"Home"})
+
+    def test_one_that_makes_the_model_fail_is_told_from_a_model_that_is_down(self):
+        self.refusing("3.md", sort.cloudllm.CloudError(502, "cloud model call failed: network: reset"))
+        self.go_on(40, sort.REST_S)
+        self.sorted_but("3.md")
+
+    def test_while_the_model_is_down_no_document_is_given_up(self):
+        down = sort.cloudllm.CloudError(502, "cloud model call failed: HTTP 503: busy")
+        self.refusing("3.md", down)
+        with mock.patch.object(sort.cloudllm, "complete", side_effect=down):
+            self.go_on(60, sort.REST_S)
+        with archive._db() as db:
+            self.assertEqual(sort.rows(db), {})
+        self.assertEqual(len(self.due("wisp")), 20)
+
+    def due(self, name):
+        with archive._db() as db:
+            return sort._due(db, name)
+
+    def test_a_paid_call_of_unknown_cost_counts_and_one_of_a_plan_does_not(self):
+        today = datetime.now().isoformat()
+        self.enter(mock.patch.object(sort.cloudllm, "USAGE", self.base / "usage.jsonl"))
+        (self.base / "usage.jsonl").write_text("".join(json.dumps({"ts": today, "instance": "wisp@archive", "usd": None}) + "\n" for _ in range(4)))
+        with self.assertRaisesRegex(sort.Wait, "share"):
+            sort._may("wisp")
+        self.models["wisp"] = "codex/x"
+        with mock.patch.object(sort.usage, "plan_allowance", lambda plan: {"windows": []}):
+            sort._may("wisp")
+
+    def test_what_sorting_costs_counts_towards_the_instances_own_limit(self):
+        today = datetime.now().isoformat()
+        self.enter(mock.patch.object(sort.cloudllm, "USAGE", self.base / "usage.jsonl"))
+        (self.base / "usage.jsonl").write_text("".join(json.dumps({"ts": today, "instance": n, "usd": u}) + "\n"
+                                                       for n, u in (("wisp", 1.0), ("wisp@archive", 0.5), ("moth", 9.0))))
+        self.assertEqual(sort.cloudllm.spent_today("wisp"), 1.5)
+        self.assertEqual(sort.cloudllm.spent_today("wisp@archive"), 0.5)
+
+    def test_a_plan_on_pace_is_asked(self):
+        self.models.update(wisp="codex/x", moth="codex/x")
+        window = {"expired": False, "used_percent": 60, "elapsed_percent": 60}
+        with mock.patch.object(sort.usage, "plan_allowance", lambda plan: {"windows": [window]}):
+            self.assertEqual(len(sort._ready()), 2)
+
+    def test_an_answer_that_says_nothing_is_asked_again_smaller_at_the_next_turn_not_at_once(self):
+        self.models["moth"] = ""
+        sizes = []
+
+        def nothing(name, route, text):
+            sort._begin(name, route)
+            sizes.append(text.count('"file"'))
+            return "no"
+        with mock.patch.object(sort, "_ask", nothing):
+            sort.run()
+            self.assertEqual(sizes, [sort.BATCH])
+            for _ in range(3):
+                self.now += sort.PAUSE_S
+                sort.run()
+        self.assertEqual(sizes, [8, 4, 2, 1])
+
+    def test_a_server_of_the_operators_is_never_taken_for_a_provider(self):
+        self.models["moth"] = "claude-box/a"
+        with mock.patch.dict(sort.selfhosted.SERVERS, {"claude-box": {"url": "http://box.example/v1"}}):
+            self.assertEqual(sort._route("moth")[0], "server claude-box")
+
+    def test_a_damaged_note_of_who_waits_stops_nobody(self):
+        for bad in ('{"moth": null}', '{"moth": {"why": "x", "until": "soon"}}', "[]", "{"):
+            for file in ("sorting.json", "sorting-pace.json"):
+                (archive._root() / file).write_text(bad)
+            self.assertEqual(len(sort._ready()), 2)
+            sort.state()
+
+    def test_one_instance_that_cannot_be_looked_at_does_not_stop_the_others(self):
+        due = sort._due
+
+        def broken(db, name):
+            if name == "moth":
+                raise UnicodeDecodeError("utf-8", b"x", 0, 1, "bad")
+            return due(db, name)
+        with mock.patch.object(sort, "_due", broken):
+            self.assertEqual(sort._ready(), ["wisp"])
+
+    def test_a_model_that_never_answers_is_ended_and_closed(self):
+        closed = []
+
+        def hung(name, route, text):
+            sort._begin(name, route)
+            try:
+                select.select([], [], [], 30)
+            finally:
+                closed.append(name)
+        began = time.monotonic()
+        with mock.patch.object(sort, "_ask", hung):
+            self.assertEqual(sort.run_within(1), 0)
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual(len(closed), 1)
+        self.assertIn(closed[0], sort._held())
+        self.assertEqual(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)
 
     def test_a_model_changed_meanwhile_gets_no_question_made_for_another(self):
         seen = []

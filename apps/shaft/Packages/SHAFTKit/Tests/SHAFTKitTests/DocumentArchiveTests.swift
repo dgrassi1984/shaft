@@ -205,7 +205,7 @@ struct DocumentArchiveTests {
         #expect(matches.documents.map(\.id) == ["about", "title", "server"])
         #expect(matches.working.map(\.id) == ["working-newest", "working-older"])
         #expect(matches.passages["server"]?.first?.match == "soil")
-        #expect(browser.search("notes.md", text: nil).documents.isEmpty)
+        #expect(browser.search("notes.md", text: nil).documents.count == browser.documents.count)
         #expect(browser.search(" ", text: text).documents.isEmpty)
     }
 
@@ -816,7 +816,8 @@ struct DocumentArchiveTests {
               "enters":false,"left_out":[{"kind":"folder","path":""}],"out":[
                {"path":"one.md","title":"One","why":"future_reason","text":null},
                {"path":"two.md","title":"Two","why":"failed","text":"Could not read the file."},
-               {"path":"three.md","title":"Three","why":"doubt","text":null,"of":"trash"}]}]}
+               {"path":"three.md","title":"Three","why":"doubt","text":null,"of":"trash"},
+               {"path":"four.md","title":"Four","why":"doubt","text":null,"of":"moved"}]}]}
             """)
         let instance = try #require(intake.instances.first)
         #expect(intake.on)
@@ -824,9 +825,9 @@ struct DocumentArchiveTests {
         #expect(!instance.enters)
         #expect(instance.waiting == 1)
         #expect(instance.leftOut.first?.kind == .folder)
-        #expect(instance.out.map(\.why) == [.unknown, .failed, .doubt])
+        #expect(instance.out.map(\.why) == [.unknown, .failed, .doubt, .doubt])
         #expect(instance.out[1].text == "Could not read the file.")
-        #expect(instance.out.last?.of == .trash)
+        #expect(instance.out.suffix(2).map(\.of) == [.trash, .moved])
         #expect(intake.lowSpace == true)
     }
 

@@ -2730,6 +2730,16 @@
           }
         }
       }
+    },
+    "It may be a document from a section you chose, moved here. Let it in as a new one?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Potrebbe essere un documento di una sezione scelta da te, spostato qui. Farlo entrare come nuovo?"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -364,6 +364,8 @@ struct DocumentArchiveScreen: View {
                 browser = ArchiveBrowser(result)
                 turn += 1
             }
+            // A topic without documents has no page: its last one went elsewhere, or it was renamed on another device.
+            if case .topic(let key)? = path.last, browser?.documents(in: .named(key)).isEmpty != false { pop() }
             pass += 1
             read.succeed()
         } catch {

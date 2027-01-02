@@ -161,6 +161,69 @@ class FillTest(Base):
         self.fill()
         self.assertEqual({p: d["id"] for p, d in self.of("wisp").items()}, {"new/b.md": doc})
 
+    def shared(self, text, rel="a.md"):
+        """A document the operator put where another instance reads, and its file is then gone."""
+        self.instance("moth")
+        self.doc(text, rel)
+        self.fill()
+        doc, sec = self.of("wisp")[rel]["id"], aa.create_section("Together")
+        aa.move(doc, sec, aa.move_preview(doc, sec)["token"])
+        aa.change_access("moth", sec, "read")
+        return doc, sec
+
+    def section_of(self, rel):
+        return self.of("wisp")[rel]["section"]
+
+    def test_another_file_with_the_same_few_words_is_not_taken_for_one_that_others_read(self):
+        """It was taken for the shared one, moved: whoever read that read all that came after in the other."""
+        doc, sec = self.shared("# Notes\n")
+        self.file("a.md").unlink()
+        self.doc("# Notes\n", "diary.md", age=90_000)
+        self.fill()
+        self.fill()
+        self.assertEqual([(d["path"], d["why"], d["of"]) for d in self.state()["out"]], [("diary.md", "doubt", "moved")])
+        self.assertEqual(set(self.of("wisp")), {"a.md"})
+        self.doc("# Notes\nprivate\n", "diary.md")
+        self.fill()
+        self.assertEqual(self.texts(doc), ["# Notes\n"])
+        self.assertEqual(self.why(), {"diary.md": "doubt"})
+        intake.leave_out("wisp", "document", "diary.md", False)          # one of its own
+        self.fill()
+        self.assertNotEqual(self.section_of("diary.md"), sec)
+        self.assertEqual(self.texts(doc), ["# Notes\n"])
+
+    def test_the_operator_may_say_that_it_was_moved_after_all(self):
+        doc, sec = self.shared("# Notes\n")
+        self.file("a.md").rename(self.file("b.md"))
+        self.fill()
+        self.assertEqual(self.why(), {"b.md": "doubt"})
+        archive.moved(doc, "b.md")
+        self.fill()
+        self.assertEqual((self.why(), self.section_of("b.md"), self.of("wisp")["b.md"]["id"]), ({}, sec, doc))
+
+    def test_one_let_in_before_anything_else_changed_is_one_of_its_own(self):
+        doc, sec = self.shared("# Notes\n")
+        self.file("a.md").rename(self.file("b.md"))
+        self.fill()
+        intake.leave_out("wisp", "document", "b.md", False)
+        self.fill()
+        self.fill()
+        self.assertEqual(self.why(), {})
+        self.assertNotEqual((self.of("wisp")["b.md"]["id"], self.section_of("b.md")), (doc, sec))
+
+    def test_a_long_text_of_one_file_only_goes_on_where_others_read_it_and_of_two_does_not(self):
+        text = " ".join(f"word{i}" for i in range(40)) + "\n"
+        doc, sec = self.shared(text)
+        self.file("a.md").rename(self.file("b.md"))
+        self.fill()
+        self.assertEqual((self.of("wisp")["b.md"]["id"], self.section_of("b.md")), (doc, sec))
+        self.file("b.md").rename(self.file("c.md"))
+        self.doc(text, "d.md", age=90_000)
+        self.fill()
+        self.fill()
+        self.assertEqual(self.of("wisp")["b.md"]["id"], doc)             # its file is gone, and it stays as it was
+        self.assertEqual([d["of"] for d in self.state()["out"]], ["moved"])
+
     def test_an_instance_being_deleted_is_left_alone(self):
         self.doc("a\n")
         self.fill()

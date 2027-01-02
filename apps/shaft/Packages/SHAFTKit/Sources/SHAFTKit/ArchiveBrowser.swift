@@ -140,7 +140,7 @@ public struct ArchiveBrowser: Sendable {
         let passages = Dictionary(text?.results.map { ($0.id, $0.passages) } ?? [],
                                   uniquingKeysWith: { first, _ in first })
         func matches(_ doc: ArchivedDocument) -> Bool {
-            doc.shownTitle.localizedStandardContains(term)
+            doc.matchesArchiveQuery(term) || doc.title.localizedStandardContains(term)
                 || doc.about?.localizedStandardContains(term) == true
                 || passages[doc.id] != nil
         }
