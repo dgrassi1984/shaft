@@ -99,7 +99,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_INBOX_PER_HOUR` | `30` | messages per hour the API's inbox (doorbell) accepts for one instance | [api.py](../supervisor/api.py) |
 | `SHAFT_INBOX_WAKES_PER_HOUR` | `4` | wakes per hour inbox messages may start for one instance | [api.py](../supervisor/api.py) |
 | `SHAFT_VOICE_SESSION_IDLE_S` | `300` | seconds a voice conversation keeps its instance's process up between spoken turns (its model session and memory stay warm); 0: none, every spoken turn starts its own process | [api.py](../supervisor/api.py) |
-| `SHAFT_TYPED_SESSION_IDLE_S` | `300` | seconds to keep a process between streamed typed web replies (one per instance, three in all); 0: every typed reply starts its own process | [api.py](../supervisor/api.py) |
+| `SHAFT_TYPED_SESSION_IDLE_S` | `300` | seconds to keep a process between streamed typed web replies (one per instance, three in all; past 90 only the last used, while the Mac has memory to spare); 0: every typed reply starts its own process | [api.py](../supervisor/api.py) |
 | `SHAFT_CYCLES_WHILE_TYPING` | `on` | an instance's cycle also goes on beside a typed reply in the apps and web chat, where `SHAFT_CYCLES_WHILE_TALKING` lets it; off: it pauses for the reply, unless the operator also talks with the instance | [api.py](../supervisor/api.py) |
 | `SHAFT_LIVE_TEXT` | `on` | show a typed reply in the apps and web chat while the model writes it | [api.py](../supervisor/api.py) |
 | `SHAFT_PREPARE_TYPED` | `on` | prepare a typed session while the operator writes in the apps | [api.py](../supervisor/api.py) |
@@ -377,6 +377,7 @@ The spoken turns of one conversation share one warm process (supervisor setting 
 between turns; [API](web-and-api.md#v1-wire-contract)); a change to `config.env` starts a new one at the next turn, so a
 changed setting is never answered with the old one.
 Streamed typed replies in the apps and web chat keep a separate process for `SHAFT_TYPED_SESSION_IDLE_S` (300 s).
+Past 90 s only the last one used stays, and none when macOS reports memory pressure.
 Set it to 0 to start a new process for every typed reply. The API keeps one typed process per instance and three
 in all. It ends the least recently used quiet process that would make room. If all candidates are busy, the reply
 runs in a process of its own.

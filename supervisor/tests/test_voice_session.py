@@ -429,7 +429,7 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         self.assertIsNone(runner._access(self.name))
 
     def test_a_typed_session_never_answers_with_access_taken_away(self):
-        """Bug guarded: held back a release: a typed conversation kept a folder no longer shared for its 90 seconds."""
+        """Bug guarded: held back a release: a typed conversation kept a folder no longer shared for its idle time."""
         s = self.warm()
         s.typed = True
         self.ask(s, "hello")
@@ -1417,6 +1417,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         self.turn(messages, voice=False)
         s = self.session()
         asked = (self.root / ".tmp/requests.jsonl").read_text()
+        self.enterContext(mock.patch.object(api, "memory_short", return_value=False))
         s.last -= 290
         api.Handler.voice.sweep()
         self.assertTrue(s.alive())
@@ -1426,6 +1427,39 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         s.last -= 301
         api.Handler.voice.sweep()
         self.assertFalse(s.alive())
+
+    def test_a_typed_process_goes_at_90_seconds_when_memory_is_short_or_another_was_used_since(self):
+        """Five minutes of a gigabyte each are for a Mac with memory to spare, and for one process."""
+        self.turn([{"role": "user", "content": "hi"}], voice=False)
+        sessions, s = api.Handler.voice, self.session()
+        names = {self.name}
+        with mock.patch.object(api, "memory_short", return_value=True) as short:
+            s.last -= 85
+            self.assertIsNone(sessions.why_end(s, names))
+            short.assert_not_called()
+            s.last -= 10
+            self.assertIn("90s", sessions.why_end(s, names))
+        other = mock.Mock(typed=True, closed=False, last=s.last + 1)
+        with mock.patch.object(api, "memory_short", return_value=False):
+            self.assertIsNone(sessions.why_end(s, names))
+            with mock.patch.dict(sessions.sessions, {("other", True): other}):
+                self.assertIn("90s", sessions.why_end(s, names))
+                other.last = s.last - 1                        # used before this one: that one goes
+                self.assertIsNone(sessions.why_end(s, names))
+                other.last, other.typed = s.last + 1, False     # a spoken conversation's has its own time
+                self.assertIsNone(sessions.why_end(s, names))
+
+    def test_the_system_says_whether_memory_is_short(self):
+        for level, short in ((1, False), (2, True), (4, True)):
+            def sysctl(name, out, *_, level=level):
+                out._obj.value = level
+                return 0
+            with self.subTest(level=level), mock.patch.object(api.ctypes, "CDLL") as lib:
+                lib.return_value.sysctlbyname = sysctl
+                self.assertIs(api.memory_short(), short)
+        with mock.patch.object(api.ctypes, "CDLL") as lib:
+            lib.return_value.sysctlbyname = lambda *_: -1        # not said
+            self.assertFalse(api.memory_short())
 
     def test_stop_while_a_typed_reply_is_launched_never_asks_it(self):
         """Bug guarded: Stop pressed before the agent's process existed had nothing to signal, and the agent then

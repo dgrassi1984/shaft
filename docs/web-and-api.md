@@ -288,7 +288,8 @@ invalid values treated as `{"on":"unknown"}`. The instance reads it with the cur
 Warm-up and the kept system prompt omit it.
 
 **Typed session.** A streamed typed reply on `X-Shaft-Channel: web` can reuse its conversation's process for
-`SHAFT_TYPED_SESSION_IDLE_S` (300 seconds by default, 0 to disable). The API keeps at most one per instance and
+`SHAFT_TYPED_SESSION_IDLE_S` (300 seconds by default, 0 to disable). Past 90 seconds only the last
+one used stays, and none when macOS reports memory pressure: each can hold about a gigabyte. The API keeps at most one per instance and
 three across all instances. It ends the least recently used quiet one that makes room. If none can, the reply runs
 in its own process. Speech has a separate process. Both end with the conversation, model change, pause, update,
 deletion or API shutdown. Each typed reply has the usual time and call limits. It checks its prompt sources every
