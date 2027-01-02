@@ -16,6 +16,7 @@ import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from datetime import datetime, timedelta
+from urllib.parse import unquote
 
 from .core import jsonl_lines
 from .docs import LETTERS
@@ -27,7 +28,7 @@ KINDS = ("followed_up", "edited", "sent", "no_link", "open")
 
 
 def _plain(text: str) -> str:
-    text = re.sub(r"\[([^\]\n]+)\]\((?:[^\s()]|\([^\s()]*\))*\)", r"\1", text)
+    text = re.sub(r"\[([^\[\]\n]+)\](?:\((?:\\\S|[^\s()\\]|\([^\s()]*+\))*+\)|\([^\s)]*\))", r"\1", text)
     text = re.sub(r"[*`]|(?<!\w)_|_(?!\w)", "", text)
     return " ".join(text.split())
 
@@ -133,7 +134,7 @@ def records(name: str, now: datetime | None = None, since: datetime | None = Non
         paths = {att["path"] for att in attached if isinstance(att, dict) and isinstance(att.get("path"), str)} \
             if isinstance(attached, list) else set()
         text = row.get("text")
-        named = set(NAMED.findall(unicodedata.normalize("NFC", text))) if isinstance(text, str) else set()
+        named = set(NAMED.findall(unicodedata.normalize("NFC", unquote(text)))) if isinstance(text, str) else set()
         for path in paths:
             marker = "notes/docs/"
             named.add(unicodedata.normalize("NFC", path[path.index(marker):] if marker in path else path))

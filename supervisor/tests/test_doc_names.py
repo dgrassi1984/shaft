@@ -135,6 +135,8 @@ class NameTest(test_archive_intake.Base):
         text = "(vedi notes/docs/a.md, notes/docs/b c.md) e 'notes/docs/d.md', non notes/docs/x, notes/docs/e.md"
         self.assertEqual(outcomes.NAMED.findall(text), [f"notes/docs/{n}.md" for n in ("a", "b c", "d", "e")])
         self.assertEqual(outcomes._plain("[il piano](notes/docs/piano%20(1).md) è qui"), "il piano è qui")
+        for link in (r"[x](https://example.test/a\(b)", "[x](a(b)", "[x](a(b)c)", "[x](u)"):
+            self.assertEqual(outcomes._plain(link), "x")
         matured._paths(f'cat "notes/docs/Verbale dell’incontro (1).md"', found := set())
         self.assertIn("notes/docs/Verbale dell’incontro (1).md", found)
         self.assertEqual(matured.TOKEN.findall("cat notes/docs/योजना.md; ls"), ["notes/docs/योजना.md"])
