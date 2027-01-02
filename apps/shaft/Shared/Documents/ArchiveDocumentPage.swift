@@ -269,7 +269,8 @@ struct ArchivedDocumentView: View {
     @ViewBuilder
     private func archiveText(_ detail: ArchivedDocumentDetail) -> some View {
         if detail.canLabel {
-            ArchiveSelectionPage(text: AgentMarkdown.withoutTitle(detail.text, title: detail.document.shownTitle), sha: detail.document.sha, pages: pages) { anchor, sha in
+            let (heading, text) = AgentMarkdown.splitTitle(detail.text, title: detail.document.shownTitle)
+            ArchiveSelectionPage(text: text, heading: heading, sha: detail.document.sha, pages: pages) { anchor, sha in
                 guard !writing else { return }
                 writeProblem = nil
                 linking = .citation(anchor: anchor, sha: sha)
@@ -422,7 +423,7 @@ struct ArchivedDocumentView: View {
         let request = generation
         do {
             let result = try await client.archiveDoc(id)
-            let source = AgentMarkdown.withoutTitle(result.text, title: result.document.shownTitle)
+            let source = AgentMarkdown.splitTitle(result.text, title: result.document.shownTitle).text
             let rendered = await Task.detached(priority: .userInitiated) {
                 DocumentVersionText.cleanPages(source)
             }.value

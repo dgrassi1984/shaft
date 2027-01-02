@@ -435,6 +435,8 @@ struct ArchiveCitationView: View {
 
 struct ArchiveSelectionPage: View {
     let text: String
+    /// The words of the heading left out of `text`: a citation is of the whole document.
+    let heading: String
     let sha: String
     let pages: [String]
     let cite: (CommentAnchor, String) -> Void
@@ -450,7 +452,7 @@ struct ArchiveSelectionPage: View {
                     let rendered = RenderedText.plain(AgentMarkdown.documentBody(text))
                     if let anchor = DocumentSelection.anchor(selecting: range, in: shown, rendered: rendered) {
                         problem = false
-                        cite(anchor, sha)
+                        cite(Anchoring.anchor(anchor, under: heading, placed: true), sha)
                     } else {
                         problem = true
                     }
@@ -459,12 +461,12 @@ struct ArchiveSelectionPage: View {
             ArchiveWebSelection(text: text, pages: pages, title: title) { anchor in
                 if let anchor {
                     problem = false
-                    cite(anchor, sha)
+                    cite(Anchoring.anchor(anchor, under: heading, placed: false), sha)
                 } else {
                     problem = true
                 }
             }
-            .id(sha)
+            .id("\(sha) \(heading)")     // the editor reads its text once
             #endif
             if problem {
                 Text("Choose text within a paragraph, list item or table cell to cite it.", tableName: "DocumentArchive")

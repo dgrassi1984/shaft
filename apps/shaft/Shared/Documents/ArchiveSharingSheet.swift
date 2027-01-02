@@ -194,6 +194,8 @@ struct ArchiveMoveSheet: View {
     @State private var preview: ArchiveMovePreview?
     @State private var updated = false
     @State private var working = false
+    /// The move itself is under way: a slow list can be left, this cannot.
+    @State private var moving = false
     @State private var problem: String?
 
     var body: some View {
@@ -241,7 +243,7 @@ struct ArchiveMoveSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Text("Cancel", tableName: "DocumentArchive") }
-                        .disabled(working && preview != nil)     // only while it moves: a slow list can be left
+                        .disabled(moving)
                 }
                 if let preview {
                     ToolbarItem(placement: .confirmationAction) {
@@ -252,7 +254,7 @@ struct ArchiveMoveSheet: View {
             }
         }
         .sheetFrame(minWidth: 480, minHeight: 420)
-        .interactiveDismissDisabled(working && preview != nil)
+        .interactiveDismissDisabled(moving)
         .task { loadSections() }
     }
 
@@ -279,6 +281,8 @@ struct ArchiveMoveSheet: View {
 
     private func confirm(_ shown: ArchiveMovePreview) {
         run(reloadOnMissing: true) {
+            moving = true
+            defer { moving = false }
             // If fetching the replacement fails, the stale preview is no longer actionable.
             preview = nil
             updated = false

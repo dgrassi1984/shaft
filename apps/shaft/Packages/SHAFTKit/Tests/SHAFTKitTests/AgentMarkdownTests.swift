@@ -6,14 +6,39 @@ import Testing
 struct AgentMarkdownTests {
     /// A page that shows a document's title above its text said it twice.
     @Test func aFirstHeadingThatRepeatsTheTitleIsLeftOut() {
-        func rest(_ source: String, _ title: String = "Roof quotes") -> String { AgentMarkdown.withoutTitle(source, title: title) }
+        func rest(_ source: String, _ title: String = "Roof quotes") -> String { AgentMarkdown.splitTitle(source, title: title).text }
         #expect(rest("# Roof quotes\n\nText") == "\n\nText")
         #expect(rest("---\na: b\n---\n\n# **roof**  Quotes #\r\nText") == "\r\nText")
         #expect(rest("# Roof quotes") == "")
         #expect(AgentMarkdown.documentBody(rest("# Roof quotes\n---\nText\n---\nMore")) == "\n---\nText\n---\nMore")
-        for kept in ["# Roof quotes 2026\n\nText", "## Roof quotes\n\nText", "Roof quotes\n\nText", "", "---\na: b\n---\nText"] {
+        for kept in ["# Roof quotes 2026\n\nText", "## Roof quotes\n\nText", "Roof quotes\n\nText", "", "---\na: b\n---\nText",
+                     "# [Roof quotes](https://example.com)\n\nText", "    # Roof quotes\n\nText", "\t# Roof quotes\n\nText"] {
             #expect(rest(kept) == kept)
         }
+        #expect(AgentMarkdown.repeats("# roof quotes", title: "Roof quotes"))
+        #expect(AgentMarkdown.repeats(" Roof  quotes ", title: "Roof quotes"))
+        #expect(!AgentMarkdown.repeats("Roof quotes are in", title: "Roof quotes"))
+    }
+
+    /// Words cited in a page without its heading were sent with nothing before them, and the heading has them too.
+    @Test func wordsCitedUnderAHiddenHeadingAreFoundInTheWholeDocument() throws {
+        let source = "# Report\n\nReport\n\nA line long enough to fill what is kept around the words.\n\nReport"
+        let whole = RenderedText.plain(source) as NSString
+        let (heading, text) = AgentMarkdown.splitTitle(source, title: "Report")
+        let shown = RenderedText.plain(text)
+        let first = try #require(Anchoring.anchor(in: shown, range: (shown as NSString).range(of: "Report")))
+        let last = try #require(Anchoring.anchor(in: shown, range: (shown as NSString).range(of: "Report", options: .backwards)))
+        for (made, at) in [(first, 7), (last, whole.range(of: "Report", options: .backwards).location)] {
+            let placed = Anchoring.anchor(made, under: heading, placed: true)
+            #expect(placed.start == at)
+            #expect(Anchoring.locate(placed, in: whole as String)?.location == at)
+            var unplaced = made
+            unplaced.start = 0
+            unplaced = Anchoring.anchor(unplaced, under: heading, placed: false)
+            #expect(unplaced.start == 0)
+            #expect(Anchoring.locate(unplaced, in: whole as String)?.location == at)
+        }
+        #expect(Anchoring.anchor(first, under: "", placed: true) == first)
     }
 
     /// What the operator approves reaches the renderer as the server wrote it.

@@ -180,7 +180,7 @@ struct ArchiveHome<Actions: View>: View {
     }
 
     private func recentCards(_ documents: [ArchivedDocument]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 310 : 235),
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: cardWidth),
                                      spacing: Design.Space.s12)], spacing: Design.Space.s12) {
             ForEach(documents) { doc in
                 ArchivePageLink(route: .document(doc.id)) {
@@ -208,11 +208,13 @@ struct ArchiveHome<Actions: View>: View {
                                      spacing: Design.Space.s12)], spacing: Design.Space.s12, content: contents)
     }
 
+    private var cardWidth: CGFloat { textSize.isAccessibilitySize ? 310 : 235 }
+
     private var narrow: Bool {
         #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .phone { return true }
         #endif
-        return width > 0 && width < 2 * 235 + Design.Space.s12     // two cards
+        return width > 0 && width < 2 * cardWidth + Design.Space.s12
     }
 
     private func topicTile(_ title: Text, count: Int, route: ArchiveRoute) -> some View {
