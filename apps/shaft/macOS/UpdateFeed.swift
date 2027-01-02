@@ -48,3 +48,27 @@ enum UpdateFeed: Equatable {
         }
     }
 }
+
+struct UpdateReminder {
+    enum Outcome {
+        case dismiss
+        case skip
+        case install
+    }
+
+    private(set) var ready: String?
+    private var outcome: Outcome?
+
+    mutating func found(_ displayVersion: String, userInitiated: Bool) {
+        if !userInitiated { ready = displayVersion }
+    }
+
+    mutating func record(_ outcome: Outcome) {
+        self.outcome = outcome
+    }
+
+    mutating func finish(successfully: Bool) {
+        if successfully, outcome == .skip || outcome == .install { ready = nil }
+        outcome = nil
+    }
+}
