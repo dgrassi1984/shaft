@@ -409,6 +409,7 @@ private struct ArchiveCitationView: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.canvas)
         .modifier(ArchivePageTitle(title: citation?.document.title ?? String(localized: "Citation", table: "DocumentArchive")) {})
         .task { await load() }
